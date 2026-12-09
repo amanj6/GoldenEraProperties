@@ -268,10 +268,21 @@ def fetch_link_metadata(url: str, timeout: float = 8.0) -> dict:
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise LinkError("Please paste a full web address starting with https://")
-    if TRANSPORT is None and not _is_public_host(parts.hostname or ""):
-        raise LinkError("That address is not a public website.")
     with _client(timeout) as c:
-        r = c.get(url, headers={"User-Agent": A.USER_AGENT, "Accept": "text/html"}, follow_redirects=True)
+        # Follow redirects by hand so every hop is checked: a public page must not
+        # be able to send the app to a device on the home network.
+        current = url
+        for _hop in range(6):
+            hp = urlsplit(current)
+            if hp.scheme not in ("http", "https") or not _is_public_host(hp.hostname or ""):
+                raise LinkError("That address is not a public website.")
+            r = c.get(current, headers={"User-Agent": A.USER_AGENT, "Accept": "text/html"}, follow_redirects=False)
+            if r.is_redirect and r.headers.get("location"):
+                current = str(r.url.join(r.headers["location"]))
+                continue
+            break
+        else:
+            raise LinkError("That address redirects too many times.")
         r.raise_for_status()
         body = r.content[:2_000_000].decode(r.encoding or "utf-8", errors="replace")
     p = _MetaParser()
