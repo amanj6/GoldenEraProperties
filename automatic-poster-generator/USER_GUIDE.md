@@ -15,9 +15,24 @@ window open. On the phone, tap the Golden Era icon (same Wi‑Fi as the laptop).
 4. Press **Next: Check before posting**. Read each line and tick the box. If the caption
    has words in [square brackets], replace them with your own words first.
 5. Press **I have checked everything – make the final image**.
-6. **On the laptop:** press **Download picture**, then **Copy caption**, then **Open Meta
-   Business Suite**. Create the post there, add the picture, paste the caption and publish.
+6. **On the laptop:** press **📁 Save to my Downloads folder** (or **Download**), then
+   **Copy caption**, then **Open Meta Business Suite**. Create the post there, add the
+   picture (all the slides, for a swipe post), paste the caption and publish.
 7. Come back and open the post in **My saved posts** and press **Mark as posted** so the app remembers.
+
+## Swipe posts, client stories and videos
+
+* **🖐 Swipe post:** several pictures in one post. People swipe through them. Above the
+  poster in the editor, tap a small picture to change that slide. Post **all the slides
+  together, in order**: in Meta Business Suite choose all the pictures at once.
+* **⭐ Clients & team** (home screen): add what a happy client said, a team member or a
+  deal you closed. Only add it when the person has agreed. Then press **Make a post**.
+* **📰 This week's news:** once a week the suggestions include a swipe post with this
+  week's Dubai property stories. Open each story and check it, like any news post.
+* **🎬 Short video:** after the check, press **Make a short video**, wait up to a minute,
+  then save or download it. Add music inside Instagram.
+* **📁 Save to my Downloads folder** (on the laptop): puts the pictures and the caption in
+  one folder, ready for Meta Business Suite.
 
 ## Developer poster (put our logo on a developer's image)
 

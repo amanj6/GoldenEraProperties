@@ -14,12 +14,6 @@ PALETTES: dict[str, dict] = {
         "gold": "#A98235", "gold_light": "#C9A24B", "gold_text": "#7A5B1F", "footer": "#1B1B1F", "footer_ink": "#F3EBDA",
         "sky": ["#E9E2D3", "#F4E6CF", "#E8C79A"], "panel": "#FFFDF8",
     },
-    "emerald_gold": {
-        "name": "Deep green & gold", "dark": True,
-        "bg": "#0E3A2D", "bg2": "#17543F", "ink": "#F7F3E8", "muted": "#C6D8CC",
-        "gold": "#D2AC57", "gold_light": "#EBCF8B", "footer": "#0A2A20", "footer_ink": "#F3EBDA",
-        "sky": ["#0C2E24", "#2F5E4A", "#D9A86A"], "panel": "#123F31",
-    },
     "slate_cream": {
         "name": "Slate, cream & gold", "dark": True,
         "bg": "#323C46", "bg2": "#47525E", "ink": "#F4EDDE", "muted": "#D3CCBD",
@@ -45,6 +39,15 @@ PALETTES: dict[str, dict] = {
         "sky": ["#101014", "#34303A", "#C78A55"], "panel": "#202024",
     },
 }
+
+
+# the colours suggestions use: a recognisable set with enough variety to keep the feed lively
+SIGNATURE = ["navy_gold", "burgundy_cream", "sand_charcoal", "slate_cream", "charcoal_gold"]
+
+
+def signature(settings: dict | None) -> list[str]:
+    ids = [p for p in ((settings or {}).get("signature_palettes") or SIGNATURE) if p in PALETTES]
+    return ids or list(SIGNATURE)
 
 
 def get_palette(pid: str | None) -> dict:

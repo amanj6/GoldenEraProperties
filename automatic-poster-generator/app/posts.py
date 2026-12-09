@@ -1,10 +1,12 @@
 """Saved posts: drafts, approval checklist, export, calendar and post log."""
 from __future__ import annotations
 
-import re
-
 import io
+import re
+import shutil
+import zipfile
 from datetime import date
+from pathlib import Path
 
 from PIL import Image
 
@@ -41,6 +43,10 @@ def create(data: dict) -> dict:
         "source": data.get("source") or {}, "created_at": now, "updated_at": now, "version": 1,
     }
     db.insert("posts", row)
+    tr = (row["source"] or {}).get("trust") if isinstance(row["source"], dict) else None
+    if tr and tr.get("table") and tr.get("id"):
+        from . import trust
+        trust.mark_used(tr["table"], tr["id"])
     if row["topic_id"]:
         db.execute("INSERT INTO topic_usage(topic_id,last_saved,saved_count) VALUES(?,?,1) ON CONFLICT(topic_id) "
                    "DO UPDATE SET last_saved=excluded.last_saved, saved_count=saved_count+1", (row["topic_id"], now))
@@ -84,6 +90,7 @@ def update(pid: str, data: dict, version: int | None) -> dict:
         db.update("posts", "id", pid, fields)
     if "composition" in data:
         refresh_thumb(pid)
+        video_path(pid).unlink(missing_ok=True)   # the video no longer matches the design
     return get(pid)
 
 
@@ -114,29 +121,55 @@ def checklist(pid: str) -> dict:
     items = checklist_for(p, s)
     review = p.get("review") or {}
     problems = []
-    if "[" in (p.get("caption") or "") and "]" in (p.get("caption") or ""):
+    if _PLACEHOLDER.search(p.get("caption") or ""):
         problems.append("The caption still contains a [placeholder]. Replace it with your own words.")
+    if any(_PLACEHOLDER.search(v) for v in _text_values(p.get("composition") or {})):
+        problems.append("The poster still contains a [placeholder]. Replace it with your own words or figures.")
     if review.get("needs_date") and not review.get("confirmed_date"):
         problems.append("The news date is unknown. Enter the article's date (from the source) below.")
-    _, info = engine.render(p["composition"], s)
+    _, info = engine.render_all(p["composition"], s)
     return {"items": items, "problems": problems, "warnings": info["warnings"], "review": review,
+            "slides": len((p.get("composition") or {}).get("slides") or []),
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}
 
 
-_CREDIT_RE = re.compile(r"\n*^Photo: .*via Wikimedia Commons.*$", re.M)
+_CREDIT_RE = re.compile(r"\n*^Photos?: .*via Wikimedia Commons.*$", re.M)
+_PLACEHOLDER = re.compile(r"\[[^\]\n]{1,60}\]")
+
+
+def _all_texts(comp: dict) -> list:
+    return [comp.get("text") or {}] + [s.get("text") or {} for s in comp.get("slides") or []]
+
+
+def _text_values(comp: dict) -> list[str]:
+    out = []
+    for t in _all_texts(comp):
+        for v in t.values():
+            out += [str(x) for x in v] if isinstance(v, list) else [str(v)]
+    return out
+
+
+def photo_ids(comp: dict) -> list[str]:
+    """Every library photo the design uses, in order, without repeats."""
+    out = []
+    for bg in [comp.get("background") or {}] + [s.get("background") or {} for s in comp.get("slides") or []]:
+        if bg.get("kind") == "photo" and bg.get("photo_id") and bg["photo_id"] not in out:
+            out.append(bg["photo_id"])
+    return out
 
 
 def with_photo_credit(caption: str, comp: dict) -> str:
-    """Remove any old app-made photo credit and add the one for the current photo
+    """Remove any old app-made photo credit and add one line per photo used
     (CC BY licences require crediting the photographer)."""
     caption = _CREDIT_RE.sub("", caption).rstrip()
-    bg = comp.get("background") or {}
-    if bg.get("kind") != "photo":
-        return caption
     from .content import photos
-    p = photos.get(bg.get("photo_id") or "")
-    credit = photos.caption_credit(p) if p else None
-    return f"{caption}\n\n{credit}" if credit else caption
+    credits = []
+    for pid in photo_ids(comp):
+        p = photos.get(pid)
+        c = photos.caption_credit(p) if p else None
+        if c and c not in credits:
+            credits.append(c)
+    return caption + "".join(f"\n\n{c}" if i == 0 else f"\n{c}" for i, c in enumerate(credits))
 
 
 def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> dict:
@@ -166,30 +199,110 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
     return get(pid)
 
 
-def render_export(pid: str, fmt: str | None = None) -> str:
-    p = get(pid)
-    s = db.get_settings()
-    im, _ = engine.render(p["composition"], s)
-    fmt = (fmt or s.get("export_format") or "png").lower()
-    ext = "jpg" if fmt in ("jpg", "jpeg") else "png"
-    name = storage.export_filename(p["title"] or "post", pid, ext)
-    path = config.data_path("exports", name)
+def _save_image(im: Image.Image, path: Path, ext: str) -> None:
     if ext == "png":
         im.save(path, "PNG", optimize=True)
     else:
         im.save(path, "JPEG", quality=95, subsampling=0)
+
+
+def render_export(pid: str, fmt: str | None = None) -> str:
+    """Single poster: one image file. Swipe post: a folder with 01.png, 02.png, ..."""
+    p = get(pid)
+    s = db.get_settings()
+    fmt = (fmt or s.get("export_format") or "png").lower()
+    ext = "jpg" if fmt in ("jpg", "jpeg") else "png"
+    comp = p["composition"]
+    if engine.is_carousel(comp):
+        images, _ = engine.render_all(comp, s)
+        folder_name = storage.export_filename(p["title"] or "post", pid, "x")[:-2]
+        folder = config.data_path("exports", folder_name)
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, im in enumerate(images, 1):
+            _save_image(im, folder / f"{i:02d}.{ext}", ext)
+        return f"exports/{folder_name}"
+    im, _ = engine.render(comp, s)
+    name = storage.export_filename(p["title"] or "post", pid, ext)
+    _save_image(im, config.data_path("exports", name), ext)
     return f"exports/{name}"
 
 
-def export_bytes(pid: str) -> tuple[bytes, str, str]:
+def _ready_export(pid: str) -> Path:
     p = get(pid)
-    if p["status"] not in ("ready", "posted") or not p.get("export_file"):
+    if not p or p["status"] not in ("ready", "posted") or not p.get("export_file"):
         raise NotReady("Please complete 'Check before posting' first.")
     path = (config.DATA_DIR / p["export_file"]).resolve()
     if not path.exists():
         path = config.DATA_DIR / render_export(pid)
+    return path
+
+
+def slide_files(pid: str) -> list[Path]:
+    path = _ready_export(pid)
+    if path.is_dir():
+        return sorted(f for f in path.iterdir() if f.suffix in (".png", ".jpg"))
+    return [path]
+
+
+def export_bytes(pid: str) -> tuple[bytes, str, str]:
+    """The poster image, or for a swipe post a zip of all the slides."""
+    path = _ready_export(pid)
+    if path.is_dir():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+            for f in slide_files(pid):
+                z.write(f, f"{path.name}/{f.name}")
+        return buf.getvalue(), f"{path.name}.zip", "application/zip"
     mime = "image/png" if path.suffix == ".png" else "image/jpeg"
     return path.read_bytes(), path.name, mime
+
+
+def slide_bytes(pid: str, n: int) -> tuple[bytes, str, str]:
+    files = slide_files(pid)
+    if not 1 <= n <= len(files):
+        raise KeyError(n)
+    f = files[n - 1]
+    base = _ready_export(pid)
+    name = f"{base.name}_{f.name}" if base.is_dir() else f.name
+    return f.read_bytes(), name, "image/png" if f.suffix == ".png" else "image/jpeg"
+
+
+def video_path(pid: str) -> Path:
+    return config.data_path("exports", f"video_{pid}.mp4")
+
+
+def make_video(pid: str) -> Path:
+    """Short 9:16 video (for Reels / Stories) of a checked post."""
+    _ready_export(pid)
+    from .render import video
+    p = get(pid)
+    out = video_path(pid)
+    video.make_video(p["composition"], db.get_settings(), out)
+    return out
+
+
+def downloads_dir() -> Path:
+    return Path.home() / "Downloads" / "Golden Era"
+
+
+def save_to_downloads(pid: str) -> Path:
+    """Copy the checked post (slides, caption and video if made) into the laptop's
+    Downloads folder, so Meta Business Suite can pick the files directly."""
+    files = slide_files(pid)
+    p = get(pid)
+    base = _ready_export(pid)
+    folder = downloads_dir() / (base.stem if base.is_file() else base.name)
+    folder.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        shutil.copy2(f, folder / (f.name if base.is_dir() else f.name))
+    caption = (p.get("caption") or "").rstrip()
+    tags = (p.get("hashtags") or "").strip()
+    (folder / "caption.txt").write_text(caption + (f"\n\n{tags}" if tags else "") + "\n", encoding="utf-8")
+    v = video_path(pid)
+    if v.exists():
+        shutil.copy2(v, folder / f"{folder.name}.mp4")
+    return folder
 
 
 def mark_posted(pid: str, posted_date: str | None) -> dict:
@@ -254,8 +367,12 @@ def insights() -> dict:
                        "action) and look again after several weeks. A pattern does not prove cause."}
 
 
-def preview_jpeg(comp: dict, width: int = 540) -> tuple[bytes, dict]:
-    im, info = engine.render(comp, db.get_settings())
+def preview_jpeg(comp: dict, width: int = 540, slide: int | None = None) -> tuple[bytes, dict]:
+    if slide is not None and engine.is_carousel(comp):
+        slide = max(0, min(len(comp["slides"]) - 1, slide))
+        im, info = engine.render_slide(comp, slide, db.get_settings())
+    else:
+        im, info = engine.render(comp, db.get_settings())
     return engine.preview_bytes(im, width), info
 
 

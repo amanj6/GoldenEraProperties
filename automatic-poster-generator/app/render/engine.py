@@ -8,6 +8,7 @@ user sees is exactly what is downloaded.
 from __future__ import annotations
 
 import copy
+import re
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
@@ -34,7 +35,21 @@ LAYOUTS = {
     "checklist": "Checklist",
     "services": "Trust & services",
     "question": "Buyer question",
+    # swipe-post (carousel) slides
+    "cover": "Swipe post: cover",
+    "step": "Swipe post: step",
+    "stat": "Swipe post: figure",
+    "end": "Swipe post: last slide",
+    # trust posts
+    "testimonial": "Client testimonial",
+    "review": "Google review",
+    "team": "Meet the team",
+    "deal": "Deal closed",
 }
+SLIDE_LAYOUTS = ("cover", "step", "stat", "end")
+TRUST_LAYOUTS = ("testimonial", "review", "team", "deal")
+# layouts whose main text is not a scroll-stopping headline (no "keep it short" nudge)
+NO_HEADLINE_NUDGE = {"step", "end", "testimonial", "review", "team", "stat"}
 
 SMALL_TEXT_PX = 26  # at 1080 px wide; below this text is hard to read on a phone
 
@@ -50,12 +65,17 @@ class Ctx:
         self.settings = settings
         self.W, self.H = size
         self.pal = get_palette(comp.get("palette"))
-        self.canvas = Image.new("RGBA", size, hex_rgb(self.pal["bg"]) + (255,))
+        self.overlay = bool(comp.get("_overlay"))   # video mode: leave the full-bleed photo out
+        self.under: Image.Image | None = None       # the photo that goes under the overlay (video mode)
+        self.under_src: tuple | None = None
+        self.canvas = Image.new("RGBA", size, hex_rgb(self.pal["bg"]) + (0 if self.overlay else 255,))
         self.draw = ImageDraw.Draw(self.canvas)
         self.warnings: list[dict] = []
         self.min_px: int | None = None
         self.footer_h = int(self.H * 0.105) if comp.get("show_footer", True) else 0
         self.content_bottom = self.H - self.footer_h
+        if comp.get("_slide") and not self.footer_h:
+            self.content_bottom = self.H - 120   # inner swipe slides: room for the brand line and dots
         self.M = int(self.W * 0.065)  # side margin
         self.used_photo: dict | None = None
 
@@ -126,8 +146,11 @@ def _region_mean(ctx: Ctx, box) -> tuple[int, int, int]:
     x0, y0, x1, y1 = [int(v) for v in box]
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(ctx.W, max(x0 + 1, x1)), min(ctx.H, max(y0 + 1, y1))
-    region = ctx.canvas.crop((x0, y0, x1, y1)).convert("RGB").resize((8, 8))
-    px = list(region.getdata())
+    region = ctx.canvas.crop((x0, y0, x1, y1))
+    if ctx.under is not None:
+        region = Image.alpha_composite(ctx.under.crop((x0, y0, x1, y1)).convert("RGBA"), region)
+    region = region.convert("RGB").resize((8, 8))
+    px = list(getattr(region, "get_flattened_data", region.getdata)())
     n = len(px)
     return tuple(sum(p[i] for p in px) // n for i in range(3))  # type: ignore[return-value]
 
@@ -212,18 +235,29 @@ def background_image(ctx: Ctx, size) -> Image.Image:
             if "focus" not in bg and meta:
                 focus = tuple(meta.get("focus") or (0.5, 0.5))
             ctx.used_photo = meta
-            return cover(im, size, focus)
+            return _maybe_under(ctx, im, size, focus)
         ctx.warn("missing_background", "The chosen photo could not be found, so a drawn background is used.")
     if bg.get("kind") == "asset" and bg.get("asset_id"):
         im = storage.load_asset_image(bg["asset_id"])
         if im is not None:
-            return cover(im, size, focus)
+            return _maybe_under(ctx, im, size, focus)
         ctx.warn("missing_background", "The chosen picture could not be found, so a drawn background is used.")
     gen = bg.get("gen") or "skyline_dusk"
     seed = int(bg.get("seed") or 1)
     # Generate at canvas size for crispness, then crop to the requested box.
     base = backgrounds.generate(gen, ctx.comp.get("palette") or "navy_gold", seed, (ctx.W, ctx.H))
     return cover(base, size, focus)
+
+
+def _maybe_under(ctx: Ctx, im: Image.Image, size, focus) -> Image.Image:
+    """Normally the cropped photo. In video mode a full-canvas photo is left out
+    (transparent) so the video can move it slowly behind the words."""
+    out = cover(im, size, focus)
+    if ctx.overlay and tuple(int(v) for v in size) == (ctx.W, ctx.H) and ctx.under is None:
+        ctx.under = out
+        ctx.under_src = (im, focus)
+        return Image.new("RGBA", (ctx.W, ctx.H), (0, 0, 0, 0))
+    return out
 
 
 def background_is_ai(ctx: Ctx) -> bool:
@@ -444,6 +478,9 @@ def draw_footer(ctx: Ctx) -> None:
     row_h = (ctx.footer_h - 4) / 2
     items_top = [(i, t) for i, t in ((_icon_phone, phone), (_icon_mail, email)) if t]
     items_bot = [(_icon_globe, web)] if web else []
+    orn = str(s.get("orn") or "").strip()
+    if orn and contact.get("show_orn", True):
+        items_bot.append((None, f"RERA ORN {orn}"))
     for row, items in enumerate((items_top, items_bot)):
         if not items:
             continue
@@ -461,8 +498,11 @@ def draw_footer(ctx: Ctx) -> None:
         cy = y0 + 4 + row_h * row + row_h / 2 + (6 if row == 0 else -6)
         asc, desc = f.getmetrics()
         for k, (icon, t) in enumerate(items):
-            icon(d, x + size * 0.6, cy, size * 0.6, gold)
-            d.text((x + size * 1.6, cy - (asc + desc) / 2 + 2), t, font=f, fill=col)
+            if icon is None:   # plain text item (e.g. licence number)
+                d.text((x + size * 0.6, cy - (asc + desc) / 2 + 2), t, font=f, fill=col)
+            else:
+                icon(d, x + size * 0.6, cy, size * 0.6, gold)
+                d.text((x + size * 1.6, cy - (asc + desc) / 2 + 2), t, font=f, fill=col)
             x += _width(t, f) + size * 1.9
             if k < len(items) - 1:
                 d.line([(x + size * 1.1, cy - size * 0.6), (x + size * 1.1, cy + size * 0.6)], fill=gold, width=2)
@@ -830,29 +870,500 @@ def L_question(ctx: Ctx):
     cta_pill(ctx, t.get("cta", ""), M, ctx.content_bottom - int(H * 0.11), max_w=col_w)
 
 
+# ------------------------------------------------------- WhatsApp QR and stars
+
+def whatsapp_number(settings: dict, comp: dict | None = None) -> str:
+    contact = (comp or {}).get("contact") or {}
+    # only a number the user has confirmed is on WhatsApp (never assume the phone number is)
+    raw = contact.get("whatsapp") or settings.get("whatsapp") or ""
+    digits = re.sub(r"\D", "", str(raw))
+    return digits[2:] if digits.startswith("00") else digits
+
+
+def whatsapp_url(settings: dict, comp: dict | None = None) -> str:
+    n = whatsapp_number(settings, comp)
+    return f"https://wa.me/{n}" if len(n) >= 8 else ""
+
+
+@lru_cache(maxsize=32)
+def qr_image(data: str, px: int) -> Image.Image:
+    """Crisp QR code (whole pixels per module) no larger than px."""
+    import qrcode
+    q = qrcode.QRCode(border=0, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=1)
+    q.add_data(data)
+    q.make(fit=True)
+    im = q.make_image(fill_color="black", back_color="white").convert("RGB")
+    k = max(1, px // im.width)
+    return im.resize((im.width * k, im.height * k), Image.NEAREST)
+
+
+def qr_card(ctx: Ctx, data: str, x: int, y: int, side: int, label: str = "", *, center: bool = False) -> tuple[int, int]:
+    """White card with a QR code and a short label. Returns (width, height)."""
+    q = qr_image(data, side)
+    pad = max(14, side // 12)
+    label_h = 44 if label else 0
+    f = font("sans_b", 24)
+    lw = _width(label, f) + 2 * pad if label else 0
+    cw = int(max(q.width + 2 * pad, lw))
+    ch = q.height + 2 * pad + label_h
+    if center:
+        x = (ctx.W - cw) // 2
+    shadow = Image.new("RGBA", ctx.canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle([x + 3, y + 6, x + cw + 3, y + ch + 6], radius=16, fill=(0, 0, 0, 90))
+    ctx.canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(8)))
+    d = ImageDraw.Draw(ctx.canvas)
+    d.rounded_rectangle([x, y, x + cw, y + ch], radius=16, fill=(255, 255, 255))
+    ctx.canvas.paste(q, (x + (cw - q.width) // 2, y + pad))
+    if label:
+        tw = _width(label, f)
+        d.text((x + (cw - tw) / 2, y + pad + q.height + 8), label, font=f, fill=(20, 20, 20))
+    if q.width < 120:
+        ctx.warn("qr_small", "A QR code may be too small to scan. Make it larger.")
+    return cw, ch
+
+
+def draw_whatsapp_corner(ctx: Ctx) -> None:
+    """Optional 'Chat on WhatsApp' QR in the top-right corner of single posters."""
+    if ctx.comp.get("_slide") or ctx.comp.get("layout") in ("end", "review"):
+        return
+    if not ctx.comp.get("whatsapp_qr", ctx.settings.get("show_whatsapp_qr", False)):
+        return
+    url = whatsapp_url(ctx.settings, ctx.comp)
+    if not url:
+        ctx.warn("whatsapp_missing", "Add the WhatsApp number in Settings to show the WhatsApp QR code.")
+        return
+    side = 156
+    qr_card(ctx, url, ctx.W - ctx.M - side - 28, int(ctx.H * 0.03), side, "Chat on WhatsApp")
+
+
+def _star(d: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill, outline=None) -> None:
+    import math
+    pts = []
+    for k in range(10):
+        ang = -math.pi / 2 + k * math.pi / 5
+        rr = r if k % 2 == 0 else r * 0.45
+        pts.append((cx + rr * math.cos(ang), cy + rr * math.sin(ang)))
+    d.polygon(pts, fill=fill, outline=outline)
+
+
+def draw_stars(ctx: Ctx, rating: float, cy: int, r: int = 22) -> None:
+    n = max(0, min(5, int(round(float(rating)))))
+    gap = r * 2.5
+    x0 = ctx.W / 2 - gap * 2
+    d = ImageDraw.Draw(ctx.canvas)
+    for k in range(5):
+        _star(d, x0 + k * gap, cy, r, ctx.c("gold_light") if k < n else None, outline=ctx.c("gold"))
+
+
+# ---------------------------------------------------------- swipe-post slides
+
+def draw_slide_marks(ctx: Ctx) -> None:
+    sl = ctx.comp.get("_slide")
+    if not sl:
+        return
+    i, n = int(sl[0]), int(sl[1])
+    text = f"{i + 1} / {n}"
+    f = font("sans_b", 26)
+    tw = _width(text, f, 2)
+    pw, ph = int(tw + 44), 50
+    x, y = ctx.W - ctx.M - pw, int(ctx.H * 0.04)
+    layer = Image.new("RGBA", ctx.canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rounded_rectangle([x, y, x + pw, y + ph], radius=ph // 2, fill=(0, 0, 0, 120),
+                                            outline=ctx.c("gold") + (255,), width=2)
+    ctx.canvas.alpha_composite(layer)
+    asc, desc = f.getmetrics()
+    draw_tracked(ImageDraw.Draw(ctx.canvas), (x + 22, y + (ph - asc - desc) / 2 + 1), text, f, (255, 255, 255), 2)
+    ctx.track_size(26)
+    if ctx.footer_h:
+        return
+    # inner slides: quiet brand line and progress dots instead of the contact footer
+    d = ImageDraw.Draw(ctx.canvas)
+    brand = (ctx.settings.get("company_short") or "Golden Era Properties").upper()
+    fb = font("sans_b", 26)
+    bw = _width(brand, fb, 6)
+    by = ctx.H - 100
+    ensure_contrast(ctx, ((ctx.W - bw) / 2, by, (ctx.W + bw) / 2, by + 30), ctx.gold_text, False)
+    d = ImageDraw.Draw(ctx.canvas)
+    draw_tracked(d, ((ctx.W - bw) / 2, by), brand, fb, ctx.gold_text, 6)
+    gap, r = 30, 7
+    x0 = ctx.W / 2 - gap * (n - 1) / 2
+    for k in range(n):
+        cx, cy = x0 + k * gap, ctx.H - 44
+        if k == i:
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=ctx.c("gold"))
+        else:
+            d.ellipse([cx - r + 2, cy - r + 2, cx + r - 2, cy + r - 2], outline=ctx.c("gold"), width=2)
+
+
+def L_cover(ctx: Ctx):
+    """First slide: real photo, big hook, gold 'swipe' cue."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+    tint = ctx.c("bg")
+    if is_photo(ctx):
+        ctx.canvas.alpha_composite(eased_fade((W, H), [(0.0, 200), (0.2, 70), (0.34, 12), (0.5, 140), (0.66, 228),
+                                                        (1.0, 240)], tint))
+    else:
+        ctx.canvas.alpha_composite(vertical_fade((W, H), 70, 235, tint))
+    draw_logo_and_wordmark(ctx, on_photo=True)
+    white, gold = (255, 255, 255), ctx.c("gold_light")
+    cue_y = ctx.content_bottom - 96
+    y = int(H * 0.46)
+    if t.get("kicker"):
+        d = ImageDraw.Draw(ctx.canvas)
+        d.line([(M, y + 15), (M + 70, y + 15)], fill=ctx.c("gold"), width=4)
+        y = text_box(ctx, t["kicker"], "sans_b", (M + 90, y, W - 2 * M - 90, 34), max_size=28, min_size=22,
+                     color=gold, tracking=6, upper=True, max_lines=1) + 22
+    y = text_box(ctx, t.get("headline"), "serif", (M, y, W - 2 * M, int(H * 0.21)), max_size=126, min_size=62,
+                 color=white, line_h=1.0, max_lines=3)
+    if t.get("accent"):
+        y = text_box(ctx, t["accent"], "serif_i", (M, y + 4, W - 2 * M, int(H * 0.08)), max_size=96, min_size=50,
+                     color=gold, line_h=1.0, max_lines=1)
+    if t.get("body") and cue_y - y - 40 > 50:
+        text_box(ctx, t["body"], "sans", (M, y + 24, int(W * 0.8), cue_y - y - 40), max_size=36, min_size=28,
+                 color=(240, 236, 228), line_h=1.25, max_lines=2)
+    # swipe cue
+    cue = (t.get("swipe") or "Swipe").upper()
+    f = font("sans_k", 30)
+    tw = _width(cue, f, 6)
+    d = ImageDraw.Draw(ctx.canvas)
+    ax1 = W - M
+    ax0 = ax1 - 64
+    tx = ax0 - 22 - tw
+    cy = cue_y + 26
+    d.line([(M, cy), (tx - 30, cy)], fill=ctx.c("gold") + (255,), width=2)
+    draw_tracked(d, (tx, cy - 19), cue, f, gold, 6)
+    d.line([(ax0, cy), (ax1, cy)], fill=gold, width=4)
+    d.line([(ax1 - 18, cy - 14), (ax1, cy), (ax1 - 18, cy + 14)], fill=gold, width=4, joint="curve")
+    ctx.track_size(30)
+
+
+def L_step(ctx: Ctx):
+    """Inner slide: one idea, big gold number."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+    if is_photo(ctx):
+        photo_wash(ctx, 0.1, 0.34, 150, 242)
+    else:
+        ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (170,)))
+    draw_logo_and_wordmark(ctx)
+    ink, gold = ctx.c("ink"), ctx.gold_text
+    i = int((ctx.comp.get("_slide") or [1, 0])[0])
+    num = str(t.get("number") or f"{max(1, i):02d}")
+    y = int(H * 0.19)
+    y = text_box(ctx, num, "serif", (M - 6, y, W - 2 * M, 220), max_size=220, min_size=120, color=gold, line_h=0.9,
+                 max_lines=1, auto_contrast=False) + 26
+    d = ImageDraw.Draw(ctx.canvas)
+    d.line([(M, y), (M + 150, y)], fill=ctx.c("gold"), width=4)
+    y += 40
+    if t.get("kicker"):
+        y = text_box(ctx, t["kicker"], "sans_b", (M, y, W - 2 * M, 34), max_size=26, min_size=22, color=gold,
+                     tracking=5, upper=True, max_lines=1) + 18
+    y = text_box(ctx, t.get("headline"), "serif", (M, y, W - 2 * M, int(H * 0.18)), max_size=86, min_size=48,
+                 color=ink, line_h=1.05, max_lines=3) + 30
+    bottom = ctx.content_bottom - 30
+    points = [p for p in (t.get("points") or []) if p][:4]
+    if t.get("body") and bottom - y > 60:
+        y = text_box(ctx, t["body"], "sans", (M, y, W - 2 * M, min(bottom - y, int(H * 0.2))), max_size=40,
+                     min_size=28, color=ctx.c("muted"), line_h=1.32) + 26
+    if points and bottom - y > 60:
+        row_h = min(96, (bottom - y) // len(points))
+        for k, p in enumerate(points):
+            ry = y + k * row_h
+            d = ImageDraw.Draw(ctx.canvas)
+            cx, cy = M + 12, ry + row_h // 2 - 4
+            d.polygon([(cx, cy - 10), (cx + 10, cy), (cx, cy + 10), (cx - 10, cy)], fill=ctx.c("gold"))
+            text_box(ctx, p, "sans", (M + 44, ry, W - 2 * M - 44, row_h - 10), max_size=36, min_size=26, color=ink,
+                     valign="middle", line_h=1.15)
+
+
+def L_end(ctx: Ctx):
+    """Last slide: what to do next, WhatsApp QR, contacts in the footer."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+    if is_photo(ctx):
+        photo_wash(ctx, 0.0, 0.24, 178, 242)
+    else:
+        ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (185,)))
+    draw_logo_and_wordmark(ctx)
+    ink, gold = ctx.c("ink"), ctx.gold_text
+    y = int(H * 0.2)
+    y = text_box(ctx, t.get("headline") or "Questions?", "serif", (M, y, W - 2 * M, int(H * 0.1)), max_size=96,
+                 min_size=52, color=ink, align="center", line_h=1.02, max_lines=2)
+    accent = t.get("accent", "Message us")
+    if accent:
+        y = text_box(ctx, accent, "serif_i", (M, y + 2, W - 2 * M, int(H * 0.08)),
+                     max_size=86, min_size=46, color=gold, align="center", max_lines=1)
+    if t.get("body"):
+        y = text_box(ctx, t["body"], "sans", (M + 30, y + 22, W - 2 * M - 60, int(H * 0.1)), max_size=36,
+                     min_size=27, color=ctx.c("muted"), align="center", line_h=1.28, max_lines=3)
+    cta_y = ctx.content_bottom - int(H * 0.105)
+    url = whatsapp_url(ctx.settings, ctx.comp)
+    room = cta_y - 40 - (y + 34)
+    if url and t.get("show_qr", True) and room > 200:
+        side = min(250, room - 70)
+        qr_card(ctx, url, 0, y + 34, side, "Scan to chat on WhatsApp", center=True)
+    cta_pill(ctx, t.get("cta", ""), 0, cta_y, center=True)
+
+
+# ----------------------------------------------------------------- trust posts
+
+def L_testimonial(ctx: Ctx, review: bool = False):
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    if is_photo(ctx):
+        ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+        photo_wash(ctx, 0.0, 0.22, 190, 246)
+    else:
+        ctx.canvas.paste(backgrounds.vgradient((W, H), [ctx.c("bg2"), ctx.c("bg"), ctx.c("bg")]), (0, 0))
+    draw_logo_and_wordmark(ctx)
+    ink, gold = ctx.c("ink"), ctx.gold_text
+    y = int(H * 0.2)
+    kicker = t.get("kicker") or ("Google review" if review else "What our clients say")
+    y = text_box(ctx, kicker, "sans_b", (M, y, W - 2 * M, 34), max_size=27, min_size=22, color=gold, tracking=6,
+                 upper=True, align="center", max_lines=1) + 26
+    rating = t.get("rating")
+    if rating and (review or t.get("rating_source") == "google"):
+        draw_stars(ctx, float(rating), y + 22)
+        y += 70
+    d = ImageDraw.Draw(ctx.canvas)
+    qf = font("serif", 200)
+    qw = _width("“", qf)
+    d.text(((W - qw) / 2, y - 30), "“", font=qf, fill=ctx.c("gold"))
+    y += 120
+    cta_y = ctx.content_bottom - int(H * 0.105)
+    quote = t.get("quote") or t.get("headline") or ""
+    qh = max(120, min(int(H * 0.3), cta_y - y - 220))
+    y = text_box(ctx, quote, "serif_i", (M + 30, y, W - 2 * M - 60, qh), max_size=66, min_size=34, color=ink,
+                 align="center", line_h=1.2) + 34
+    d = ImageDraw.Draw(ctx.canvas)
+    d.line([(W / 2 - 50, y), (W / 2 + 50, y)], fill=ctx.c("gold"), width=3)
+    y += 26
+    if t.get("name"):
+        y = text_box(ctx, t["name"], "sans_b", (M, y, W - 2 * M, 44), max_size=36, min_size=28, color=ink,
+                     align="center", tracking=3, upper=True, max_lines=1) + 8
+    if t.get("context"):
+        text_box(ctx, t["context"], "sans", (M, y, W - 2 * M, 80), max_size=31, min_size=26, color=ctx.c("muted"),
+                 align="center", max_lines=2)
+    link = ctx.settings.get("google_review_url") if review else ""
+    if link:
+        side = 150
+        cw = side + 2 * 14
+        qr_card(ctx, link, W - M - cw - 10, cta_y - 120, side, "Our reviews")
+        cta_pill(ctx, t.get("cta", ""), M, cta_y, max_w=W - 2 * M - cw - 50)
+    else:
+        cta_pill(ctx, t.get("cta", ""), 0, cta_y, center=True)
+
+
+def L_review(ctx: Ctx):
+    L_testimonial(ctx, review=True)
+
+
+def _portrait(ctx: Ctx) -> Image.Image | None:
+    pr = ctx.comp.get("portrait") or {}
+    if pr.get("photo_id"):
+        from ..content import photos
+        return photos.load(pr["photo_id"])
+    if pr.get("asset_id"):
+        return storage.load_asset_image(pr["asset_id"])
+    return None
+
+
+def L_team(ctx: Ctx):
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(backgrounds.vgradient((W, H), [ctx.c("bg2"), ctx.c("bg"), ctx.c("bg")]), (0, 0))
+    draw_logo_and_wordmark(ctx)
+    ink, gold = ctx.c("ink"), ctx.gold_text
+    y = int(H * 0.19)
+    y = text_box(ctx, t.get("kicker") or "Meet the team", "sans_b", (M, y, W - 2 * M, 34), max_size=27, min_size=22,
+                 color=gold, tracking=6, upper=True, align="center", max_lines=1) + 82
+    dia = int(W * 0.32)
+    cx0 = (W - dia) // 2
+    d = ImageDraw.Draw(ctx.canvas)
+    for k, ring in enumerate((dia // 2 + 26, dia // 2 + 52)):
+        c = W // 2, y + dia // 2
+        d.ellipse([c[0] - ring, c[1] - ring, c[0] + ring, c[1] + ring], outline=ctx.c("gold") + (255,),
+                  width=2 if k else 5)
+    im = _portrait(ctx)
+    mask = Image.new("L", (dia, dia), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, dia - 1, dia - 1], fill=255)
+    if im is not None:
+        ctx.canvas.paste(cover(im, (dia, dia), tuple((ctx.comp.get("portrait") or {}).get("focus") or (0.5, 0.3))),
+                         (cx0, y), mask)
+    else:
+        disc = Image.new("RGB", (dia, dia), ctx.c("panel"))
+        ctx.canvas.paste(disc, (cx0, y), mask)
+        initials = "".join(w[0] for w in (t.get("name") or "?").split()[:2]).upper()
+        text_box(ctx, initials, "serif", (cx0, y, dia, dia), max_size=150, min_size=60, color=gold, align="center",
+                 valign="middle", auto_contrast=False)
+        ctx.warn("team_photo", "No photo chosen for this person yet: initials are shown instead.")
+    y += dia + 70
+    y = text_box(ctx, t.get("name") or t.get("headline") or "", "serif", (M, y, W - 2 * M, 96), max_size=82,
+                 min_size=46, color=ink, align="center", max_lines=1) + 10
+    if t.get("role"):
+        y = text_box(ctx, t["role"], "sans_b", (M, y, W - 2 * M, 40), max_size=30, min_size=24, color=gold,
+                     tracking=5, upper=True, align="center", max_lines=1) + 20
+    if t.get("languages"):
+        y = text_box(ctx, "Speaks: " + t["languages"], "sans", (M, y, W - 2 * M, 46), max_size=34, min_size=26,
+                     color=ink, align="center", max_lines=1) + 8
+    if t.get("brn"):
+        y = text_box(ctx, f"BRN {t['brn']}", "sans", (M, y, W - 2 * M, 36), max_size=28, min_size=26,
+                     color=ctx.c("muted"), align="center", max_lines=1) + 8
+    cta_y = ctx.content_bottom - int(H * 0.105)
+    if t.get("body") and cta_y - y - 40 > 50:
+        text_box(ctx, t["body"], "sans_i", (M + 40, y + 10, W - 2 * M - 80, cta_y - y - 40), max_size=32, min_size=26,
+                 color=ctx.c("muted"), align="center", line_h=1.25, max_lines=2)
+    cta_pill(ctx, t.get("cta", ""), 0, cta_y, center=True)
+
+
+def L_deal(ctx: Ctx):
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+    tint = ctx.c("bg")
+    if is_photo(ctx):
+        ctx.canvas.alpha_composite(eased_fade((W, H), [(0.0, 200), (0.2, 70), (0.36, 12), (0.52, 150), (0.68, 232),
+                                                        (1.0, 242)], tint))
+    else:
+        ctx.canvas.alpha_composite(vertical_fade((W, H), 70, 235, tint))
+    draw_logo_and_wordmark(ctx, on_photo=True)
+    y = int(H * 0.5)
+    badge = (t.get("kicker") or "Deal closed").upper()
+    f = font("sans_k", 32)
+    tw = _width(badge, f, 4)
+    bw, bh = int(tw + 110), 74
+    mask = Image.new("L", (bw, bh), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=bh // 2, fill=255)
+    ctx.canvas.paste(gold_gradient((bw, bh), ctx.pal), (M, y), mask)
+    d = ImageDraw.Draw(ctx.canvas)
+    # tick mark
+    d.line([(M + 30, y + 38), (M + 42, y + 50), (M + 64, y + 24)], fill=(24, 22, 20), width=6, joint="curve")
+    draw_tracked(d, (M + 84, y + 18), badge, f, (24, 22, 20), 4)
+    ctx.track_size(32)
+    y += bh + 30
+    y = text_box(ctx, t.get("headline"), "serif", (M, y, W - 2 * M, int(H * 0.17)), max_size=100, min_size=54,
+                 color=(255, 255, 255), line_h=1.02, max_lines=2) + 14
+    if t.get("details"):
+        y = text_box(ctx, t["details"], "sans_b", (M, y, W - 2 * M, 50), max_size=36, min_size=28,
+                     color=ctx.c("gold_light"), max_lines=1) + 18
+    cta_y = ctx.content_bottom - int(H * 0.105)
+    if t.get("body") and cta_y - y - 30 > 50:
+        text_box(ctx, t["body"], "sans", (M, y, int(W * 0.84), cta_y - y - 30), max_size=34, min_size=27,
+                 color=(240, 236, 228), line_h=1.25, max_lines=2)
+    cta_pill(ctx, t.get("cta", ""), M, cta_y)
+
+
 LAYOUT_FUNCS = {
     "skyline": L_skyline, "editorial": L_editorial, "insight": L_insight, "neighbourhood": L_neighbourhood,
     "lifestyle": L_lifestyle, "checklist": L_checklist, "services": L_services, "question": L_question,
+    "cover": L_cover, "step": L_step, "stat": L_insight, "end": L_end,
+    "testimonial": L_testimonial, "review": L_review, "team": L_team, "deal": L_deal,
 }
 
 
+def is_carousel(comp: dict) -> bool:
+    return bool(comp.get("slides"))
+
+
+def slide_comp(comp: dict, i: int) -> dict:
+    """One slide of a swipe post as a normal composition. Palette, logo, contact and
+    (unless a slide chooses its own) the photo are shared by every slide."""
+    slides = comp.get("slides") or []
+    n = len(slides)
+    s = slides[i]
+    out = {k: copy.deepcopy(v) for k, v in comp.items() if k not in ("slides", "text", "layout", "_slide")}
+    for k, v in s.items():
+        if k != "text":
+            out[k] = copy.deepcopy(v)
+    out["text"] = dict(s.get("text") or {})
+    out["layout"] = s.get("layout") or ("cover" if i == 0 else "end" if i == n - 1 else "step")
+    out["_slide"] = [i, n]
+    inner = 0 < i < n - 1
+    if "show_footer" not in s:
+        out["show_footer"] = (not inner) and comp.get("show_footer", True)
+    if inner:
+        if "logo" not in s:
+            lg = dict(comp.get("logo") or {})
+            lg["w"] = min(float(lg.get("w", 0.13)), 0.085)
+            out["logo"] = lg
+        if "show_wordmark" not in s:
+            out["show_wordmark"] = False
+        if "qr" not in s:
+            out.pop("qr", None)    # permit QR on the first and last slide
+    return out
+
+
+def _render_one(comp: dict, settings: dict, size) -> tuple[Image.Image, dict, Ctx]:
+    ctx = Ctx(comp, settings, size)
+    LAYOUT_FUNCS.get(comp.get("layout", "skyline"), L_skyline)(ctx)
+    draw_qr(ctx)
+    draw_whatsapp_corner(ctx)
+    draw_illustrative_tag(ctx)
+    draw_photo_credit(ctx)
+    draw_footer(ctx)
+    draw_slide_marks(ctx)
+    hl = str((comp.get("text") or {}).get("headline") or "")
+    if comp.get("layout") not in NO_HEADLINE_NUDGE and (len(hl.split()) > 9 or len(hl) > 60):
+        ctx.warn("long_headline", "Tip: short headlines stop the scroll. Try 9 words or fewer.")
+    if ctx.min_px is not None and ctx.min_px < SMALL_TEXT_PX:
+        ctx.warn("small_text", "Some text is quite small and may be hard to read on a phone. Consider shortening it.")
+    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size)}
+    return ctx.canvas, info, ctx
+
+
+def _size(comp: dict, size):
+    return size or config.EXPORT_SIZES.get(comp.get("format", "portrait"), config.EXPORT_SIZES["portrait"])
+
+
 def render(comp: dict, settings: dict, size: tuple[int, int] | None = None) -> tuple[Image.Image, dict]:
-    """Render a composition. Returns (RGB image, info with warnings)."""
+    """Render a composition. Returns (RGB image, info with warnings).
+    For a swipe post this is the first slide (the cover), as shown in the feed."""
     comp = copy.deepcopy(comp)
     if comp.get("layout") == "developer":
         from .developer import render_developer
         return render_developer(comp, settings, size)
-    if size is None:
-        size = config.EXPORT_SIZES.get(comp.get("format", "portrait"), config.EXPORT_SIZES["portrait"])
-    ctx = Ctx(comp, settings, size)
-    LAYOUT_FUNCS.get(comp.get("layout", "skyline"), L_skyline)(ctx)
-    draw_qr(ctx)
-    draw_illustrative_tag(ctx)
-    draw_photo_credit(ctx)
-    draw_footer(ctx)
-    if ctx.min_px is not None and ctx.min_px < SMALL_TEXT_PX:
-        ctx.warn("small_text", "Some text is quite small and may be hard to read on a phone. Consider shortening it.")
-    return ctx.canvas.convert("RGB"), {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size)}
+    if is_carousel(comp) and "_slide" not in comp:
+        comp = slide_comp(comp, 0)
+    canvas, info, _ = _render_one(comp, settings, _size(comp, size))
+    return canvas.convert("RGB"), info
+
+
+def render_slide(comp: dict, i: int, settings: dict, size=None) -> tuple[Image.Image, dict]:
+    if not is_carousel(comp):
+        return render(comp, settings, size)
+    return render(slide_comp(comp, i), settings, size)
+
+
+def render_all(comp: dict, settings: dict, size=None) -> tuple[list[Image.Image], dict]:
+    """Every slide (or the single poster). Warnings are labelled with their slide."""
+    if not is_carousel(comp):
+        im, info = render(comp, settings, size)
+        return [im], info
+    images, warnings = [], []
+    n = len(comp["slides"])
+    for i in range(n):
+        im, info = render_slide(comp, i, settings, size)
+        images.append(im)
+        for w in info["warnings"]:
+            warnings.append({"code": w["code"], "slide": i + 1, "message": f"Slide {i + 1}: {w['message']}"})
+    return images, {"warnings": warnings, "slides": n}
+
+
+def render_overlay(comp: dict, settings: dict, size=None) -> tuple[Image.Image, Image.Image | None, tuple | None]:
+    """Video mode: the poster without its full-bleed photo (RGBA) plus that photo
+    (source image and focus), so the photo can move slowly behind the words.
+    If the layout has no full-bleed photo, the photo part is None."""
+    comp = copy.deepcopy(comp)
+    comp["_overlay"] = True
+    canvas, _, ctx = _render_one(comp, settings, _size(comp, size))
+    if ctx.under_src is None:   # nothing to move separately: use the finished poster
+        flat, _ = render({k: v for k, v in comp.items() if k != "_overlay"}, settings, size)
+        return flat.convert("RGBA"), None, None
+    return canvas, ctx.under, ctx.under_src
 
 
 def preview_bytes(im: Image.Image, width: int = 540, quality: int = 82) -> bytes:

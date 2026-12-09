@@ -61,7 +61,10 @@ def test_suggest_checks_news_before_ranking(monkeypatch):
     assert out["news"]["state"] == "ok"
     assert len(out["ideas"]) == 4
     news_ideas = [i for i in out["ideas"] if i["kind"] == "news"]
-    assert len(news_ideas) == 2
+    # 3 recent stories: one news poster plus the weekly "this week in Dubai property" swipe post
+    assert len(news_ideas) == 1
+    roundup = [i for i in out["ideas"] if i.get("topic_id") == suggest.ROUNDUP_ID]
+    assert len(roundup) == 1 and len(roundup[0]["source"]["stories"]) == 3
     for i in news_ideas:
         assert i["source"]["url"].startswith("https://")
         assert i["source"]["published"]                     # real date from the feed
@@ -177,7 +180,8 @@ def test_derived_posts_keep_the_source(client, monkeypatch):
     r = client.post(f"/api/news/{item['id']}/derive")
     assert r.status_code == 200
     made = r.json()["posts"]
-    assert len(made) == 3
+    assert len(made) == 4                                    # news post, questions, services, swipe post
+    assert any(m["composition"].get("slides") for m in made)
     for p in made:
         full = client.get(f"/api/posts/{p['id']}").json()
         assert full["source"]["url"] == item["url"]

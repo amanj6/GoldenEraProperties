@@ -155,6 +155,8 @@ const routes = [
   [/^#\/help$/, viewHelp],
   [/^#\/news$/, viewNews],
   [/^#\/welcome$/, viewWelcome],
+  [/^#\/trust$/, viewTrust],
+  [/^#\/swipe$/, viewSwipeLibrary],
 ];
 let leaveGuard = null;
 async function route() {
@@ -201,6 +203,8 @@ async function viewHome() {
         h('span', { class: 'ico', 'aria-hidden': 'true' }, '🗂️'),
         h('span', {}, 'My saved posts', h('small', {}, 'Download, copy captions, mark as posted')))),
     h('div', { class: 'home-more' },
+      h('a', { class: 'btn', href: '#/swipe' }, '🖐 Swipe posts'),
+      h('a', { class: 'btn', href: '#/trust' }, '⭐ Clients & team'),
       h('a', { class: 'btn', href: '#/week' }, '📅 My week'),
       h('a', { class: 'btn', href: '#/replies' }, '💬 Reply templates'),
       h('a', { class: 'btn', href: '#/news' }, '📰 Paste a news link'),
@@ -275,8 +279,8 @@ async function viewWelcome() {
 }
 
 // ------------------------------------------------------------ suggestions
-async function renderPreview(comp, width = 540) {
-  const r = await POST('/api/render', { composition: comp, width });
+async function renderPreview(comp, width = 540, slide = null) {
+  const r = await POST('/api/render', { composition: comp, width, slide });
   return r;
 }
 
@@ -345,6 +349,13 @@ function sourceSummary(sources) {
 
 function sourceBox(src, review) {
   if (!src) return null;
+  if (src.stories && src.stories.length) {
+    return h('div', { class: 'source-box' },
+      review ? h('div', {}, h('strong', {}, '⚠ ', review.label || 'Review each story')) : null,
+      h('div', {}, h('strong', {}, `${src.stories.length} stories from real news websites`)),
+      h('ol', {}, src.stories.map((s) => h('li', {}, s.title, h('br'), h('span', { class: 'small' }, `${s.publisher}, ${s.published_display || 'date unknown'} · `),
+        h('a', { href: s.url, target: '_blank', rel: 'noopener' }, 'Open ↗')))));
+  }
   return h('div', { class: 'source-box' },
     review ? h('div', {}, h('strong', {}, '⚠ ', review.label || 'Review headline and source')) : null,
     h('div', {}, h('strong', {}, src.publisher), src.historical ? ' (dated report)' : ''),
@@ -371,9 +382,11 @@ function ideaCard(idea) {
   };
   return h('article', { class: 'card idea' },
     pv,
-    h('div', { class: 'row' }, h('span', { class: 'badge ' + (idea.kind === 'news' ? 'news' : 'evergreen') }, idea.label),
+    h('div', { class: 'row' }, h('span', { class: 'badge ' + ({ news: 'news', carousel: 'swipe', trust: 'trust' }[idea.kind] || 'evergreen') },
+      idea.kind === 'carousel' ? '🖐 ' : idea.kind === 'trust' ? '⭐ ' : '', idea.label),
       h('span', { class: 'small' }, idea.category_name)),
     h('h3', {}, idea.title),
+    idea.slides ? h('p', { class: 'small' }, `The cover is shown. People swipe through all ${idea.slides} slides.`) : null,
     h('div', { class: 'why' }, 'Why suggested: ', idea.why || '—'),
     sourceBox(idea.source, idea.kind === 'news' ? idea.review : null),
     h('button', { class: 'btn primary', onclick: use }, 'Use this one'));
@@ -389,7 +402,16 @@ const LAYOUT_FIELDS = {
   checklist: ['kicker', 'headline', 'points', 'cta'],
   services: ['headline', 'accent', 'points', 'body', 'cta'],
   question: ['kicker', 'headline', 'body', 'cta'],
+  cover: ['kicker', 'headline', 'accent', 'body'],
+  step: ['number', 'kicker', 'headline', 'body', 'points'],
+  stat: ['kicker', 'figure', 'figure_label', 'headline', 'body', 'source_line'],
+  end: ['headline', 'accent', 'body', 'cta'],
+  testimonial: ['kicker', 'quote', 'name', 'context', 'cta'],
+  review: ['quote', 'name', 'context', 'rating', 'cta'],
+  team: ['name', 'role', 'languages', 'brn', 'body', 'cta'],
+  deal: ['kicker', 'headline', 'details', 'body', 'cta'],
 };
+const SLIDE_ONLY = ['step', 'stat', 'end'];
 const FIELD_LABELS = {
   kicker: ['Small line above the headline', 'e.g. BUYER GUIDE'],
   headline: ['Headline', 'Keep it short: one clear idea'],
@@ -401,6 +423,15 @@ const FIELD_LABELS = {
   figure_label: ['What the number means', 'Include the period, e.g. Q1 2026'],
   area: ['Area name', 'e.g. Dubai Marina'],
   source_line: ['Source line', 'Publisher, date and period'],
+  number: ['Big number', 'Leave empty to number the slides automatically'],
+  quote: ['What the client said', 'Their own words. Shorter is stronger.'],
+  name: ['Name', 'First name and initial is enough, with their OK'],
+  context: ['About them', 'e.g. Bought a 2-bedroom in Dubai Marina, 2026'],
+  rating: ['Google stars (1–5)', 'Only their real Google rating'],
+  role: ['Role', 'e.g. Property consultant'],
+  languages: ['Languages spoken', 'e.g. English · Hindi · Arabic'],
+  brn: ['BRN (broker number)', 'From the RERA broker card'],
+  details: ['Details line', 'e.g. 2-bedroom apartment · November 2026'],
 };
 
 const Editor = { post: null, comp: null, caption: '', hashtags: '', hist: [], hi: -1, dirty: false, saving: false, logoAspect: 1.17 };
@@ -413,9 +444,18 @@ async function viewEditor(id) {
   Object.assign(Editor, { post, comp: clone(post.composition), caption: post.caption || '', hashtags: post.hashtags || '', hist: [], hi: -1, dirty: false });
   Editor.hist.push(snapshot()); Editor.hi = 0;
   Editor.logoAspect = (S.status.logo && S.status.logo.aspect) || 1.17;
-  const t = Editor.comp.text = Editor.comp.text || {};
+  Editor.comp.text = Editor.comp.text || {};
+  Editor.si = 0;
+  const isCar = () => Array.isArray(Editor.comp.slides) && Editor.comp.slides.length > 0;
+  const target = () => (isCar() ? Editor.comp.slides[Math.min(Editor.si, Editor.comp.slides.length - 1)] : Editor.comp);
+  const titleOf = () => {
+    const t0 = (isCar() ? Editor.comp.slides[0].text : Editor.comp.text) || {};
+    return ([t0.headline || t0.name || t0.quote, t0.accent].filter(Boolean).join(' ') || Editor.post.title || 'Post').slice(0, 120);
+  };
 
   const img = h('img', { alt: 'Poster preview' });
+  const strip = h('div', { class: 'slide-strip', role: 'group', 'aria-label': 'Slides' });
+  const stripTools = h('div', { class: 'row slide-tools' });
   const stage = h('div', { class: 'stage' }, img);
   const warnBox = h('div', { 'aria-live': 'polite' });
   const saveState = h('div', { class: 'save-state', 'aria-live': 'polite' }, 'All changes saved ✓');
@@ -429,12 +469,34 @@ async function viewEditor(id) {
 
   const refresh = debounce(async () => {
     try {
-      const r = await renderPreview(Editor.comp, 720);
+      const r = await renderPreview(Editor.comp, 720, isCar() ? Editor.si : null);
       img.src = r.image;
       warnBox.replaceChildren(...(r.info.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message)));
       placeHandle();
     } catch (e) { warnBox.replaceChildren(errorBox(e)); }
   }, 250);
+  const refreshStrip = debounce(async () => {
+    if (!isCar()) { strip.replaceChildren(); stripTools.replaceChildren(); return; }
+    drawTools();
+    try {
+      const r = await POST('/api/render/slides', { composition: Editor.comp, width: 160 });
+      strip.replaceChildren(...r.slides.map((sl, i) => h('button', {
+        class: 'slide-thumb', 'aria-pressed': String(i === Editor.si), 'aria-label': 'Edit slide ' + (i + 1),
+        onclick: () => selectSlide(i) }, h('img', { src: sl.image, alt: '' }), h('span', {}, String(i + 1)))));
+    } catch (e) { /* the big preview shows the error */ }
+  }, 500);
+  function selectSlide(i) { Editor.si = i; buildPanels(); refresh(); refreshStrip(); }
+  function drawTools() {
+    const sl = Editor.comp.slides, n = sl.length, i = Editor.si;
+    const move = (d) => { const j = i + d; if (j < 0 || j >= n) return; [sl[i], sl[j]] = [sl[j], sl[i]]; Editor.si = j; changed(true); };
+    stripTools.replaceChildren(
+      h('strong', {}, `Slide ${i + 1} of ${n}`),
+      h('button', { class: 'btn small', disabled: i === 0 || null, onclick: () => move(-1) }, '← Move'),
+      h('button', { class: 'btn small', disabled: i === n - 1 || null, onclick: () => move(1) }, 'Move →'),
+      h('button', { class: 'btn small', disabled: n >= 10 || null, onclick: () => { sl.splice(i + 1, 0, { layout: 'step', text: { headline: 'New slide' } }); Editor.si = i + 1; changed(true); } }, '＋ Add a slide'),
+      h('button', { class: 'btn small', disabled: n >= 10 || null, onclick: () => { sl.splice(i + 1, 0, clone(sl[i])); Editor.si = i + 1; changed(true); } }, 'Copy this slide'),
+      h('button', { class: 'btn small danger', disabled: n <= 2 || null, onclick: () => { if (!confirm('Remove this slide?')) return; sl.splice(i, 1); Editor.si = Math.max(0, i - 1); changed(true); } }, 'Remove'));
+  }
   const save = debounce(doSave, 900);
   async function doSave() {
     if (Editor.saving) { save(); return; }
@@ -443,7 +505,7 @@ async function viewEditor(id) {
     try {
       const p = await PUT('/api/posts/' + Editor.post.id, {
         composition: Editor.comp, caption: Editor.caption, hashtags: Editor.hashtags,
-        title: (Editor.comp.text.headline || Editor.post.title || 'Post').slice(0, 120), version: Editor.post.version,
+        title: titleOf(), version: Editor.post.version,
       });
       Editor.post = p; Editor.dirty = false;
       saveState.textContent = 'All changes saved ✓ (' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + ')';
@@ -461,7 +523,7 @@ async function viewEditor(id) {
   }, 500);
   function changed(rebuild = false) {
     Editor.dirty = true; saveState.textContent = 'Changes not saved yet…';
-    refresh(); save(); pushHist();
+    refresh(); save(); pushHist(); refreshStrip();
     if (rebuild) buildPanels();
   }
   function syncUndo() { undoBtn.disabled = Editor.hi <= 0; redoBtn.disabled = Editor.hi >= Editor.hist.length - 1; }
@@ -471,13 +533,16 @@ async function viewEditor(id) {
     Editor.hi = ni;
     const snap = clone(Editor.hist[ni]);
     Editor.comp = snap.comp; Editor.caption = snap.caption; Editor.hashtags = snap.hashtags;
-    Editor.dirty = true; refresh(); save(); buildPanels(); syncUndo();
+    if (isCar()) Editor.si = Math.min(Editor.si, Editor.comp.slides.length - 1);
+    Editor.dirty = true; refresh(); save(); buildPanels(); syncUndo(); refreshStrip();
   }
   leaveGuard = () => !Editor.dirty || confirm('Your latest change is still saving. Leave anyway?');
 
   // logo drag
   function placeHandle() {
     const lg = Editor.comp.logo || (Editor.comp.logo = { x: 0.06, y: 0.03, w: 0.13 });
+    // inner swipe slides use a small fixed logo: no drag handle there
+    logoHandle.hidden = isCar() && Editor.si > 0 && Editor.si < Editor.comp.slides.length - 1;
     const W = stage.clientWidth, H = img.clientHeight || W * 1.25;
     logoHandle.style.left = lg.x * W + 'px';
     logoHandle.style.top = lg.y * H + 'px';
@@ -521,17 +586,19 @@ async function viewEditor(id) {
     sourceBox(Editor.post.source, null)) : null;
 
   function buildPanels() {
-    const c = Editor.comp; const tx = c.text = c.text || {};
-    const used = LAYOUT_FIELDS[c.layout] || LAYOUT_FIELDS.skyline;
+    const c = Editor.comp; const tg = target(); const tx = tg.text = tg.text || {};
+    const lay = tg.layout || (isCar() ? 'step' : 'skyline');
+    const used = LAYOUT_FIELDS[lay] || LAYOUT_FIELDS.skyline;
     const words = h('div', { class: 'inner' });
+    if (isCar()) words.appendChild(h('p', { class: 'notice info' }, `These are the words on slide ${Editor.si + 1}. Choose another slide above the picture. Colours, photo, logo and contact details are shared by all slides.`));
     for (const k of used) {
       const [lab, hint] = FIELD_LABELS[k];
       let inp;
       if (k === 'points') {
         inp = h('textarea', { rows: 5 }); inp.value = (tx.points || []).join('\n');
         inp.oninput = () => { tx.points = inp.value.split('\n').map((x) => x.trim()).filter(Boolean); changed(); };
-      } else if (k === 'body') {
-        inp = h('textarea', { rows: 3 }); inp.value = tx[k] || '';
+      } else if (k === 'body' || k === 'quote') {
+        inp = h('textarea', { rows: k === 'quote' ? 4 : 3 }); inp.value = tx[k] || '';
         inp.oninput = () => { tx[k] = inp.value; changed(); };
       } else {
         inp = h('input', { type: 'text', value: tx[k] || '' });
@@ -539,12 +606,33 @@ async function viewEditor(id) {
       }
       words.appendChild(h('label', { class: 'field' }, lab, h('span', { class: 'hint' }, hint), inp));
     }
+    if (lay === 'review') tx.rating_source = 'google';
+    if (lay === 'team') words.appendChild(portraitPicker(c, changed));
     words.appendChild(h('p', { class: 'small' }, 'Words for other layouts are kept, in case you switch back.'));
+    if (!isCar() && !['team'].includes(lay)) {
+      words.appendChild(h('details', {}, h('summary', {}, '🖐 Turn this into a swipe post (several slides)'),
+        h('p', { class: 'small' }, 'Swipe posts (carousels) get more engagement than single pictures, and people save them. This keeps your words on the first slide and adds a slide for your point and a last slide with how to contact you.'),
+        h('button', { class: 'btn small', onclick: () => {
+          const cover = {}; for (const k of ['kicker', 'headline', 'accent', 'body']) if (tx[k]) cover[k] = tx[k];
+          const pts = (tx.points || []).slice(0, 5);
+          c.slides = [{ layout: 'cover', text: cover },
+            ...(pts.length ? pts.map((p0) => ({ layout: 'step', text: { headline: p0 } })) : [{ layout: 'step', text: { headline: 'Your first point', body: '' } }]),
+            { layout: 'end', text: { headline: 'Questions?', accent: 'Message us', cta: tx.cta || 'Save this post' } }];
+          c.layout = 'cover'; Editor.si = 0; changed(true); toast('Now a swipe post ✓ – edit each slide');
+        } }, 'Make it a swipe post')));
+    }
 
-    const layoutChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Layout' },
-      Object.entries(S.meta.layouts).map(([id, name]) => h('button', { class: 'chip', 'aria-pressed': String(c.layout === id), onclick: () => { c.layout = id; changed(true); } }, name)));
-    const palChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Colours' },
-      Object.entries(S.meta.palettes).map(([id, p]) => h('button', { class: 'swatch', title: p.name, 'aria-label': p.name, 'aria-pressed': String(c.palette === id), style: { background: p.bg }, onclick: () => { c.palette = id; changed(true); } }, h('i', { style: { background: p.gold } }))));
+    const layoutChips = h('div', { class: 'chips', role: 'group', 'aria-label': isCar() ? `Layout of slide ${Editor.si + 1}` : 'Layout' },
+      Object.entries(S.meta.layouts).filter(([id]) => isCar() || !SLIDE_ONLY.includes(id)).map(([id, name]) =>
+        h('button', { class: 'chip', 'aria-pressed': String(lay === id), onclick: () => { tg.layout = id; if (!isCar()) c.layout = id; changed(true); } }, name)));
+    const sig = S.meta.signature_palettes || Object.keys(S.meta.palettes);
+    const swatch = ([id, p]) => h('button', { class: 'swatch', title: p.name, 'aria-label': p.name, 'aria-pressed': String(c.palette === id), style: { background: p.bg }, onclick: () => { c.palette = id; changed(true); } }, h('i', { style: { background: p.gold } }));
+    const pals = Object.entries(S.meta.palettes);
+    const palChips = h('div', {},
+      h('div', { class: 'chips', role: 'group', 'aria-label': 'Our colours' }, pals.filter(([id]) => sig.includes(id)).map(swatch)),
+      h('details', {}, h('summary', {}, 'More colours'),
+        h('p', { class: 'small' }, 'Using the same few colours on every post makes your page easy to recognise.'),
+        h('div', { class: 'chips', role: 'group', 'aria-label': 'More colours' }, pals.filter(([id]) => !sig.includes(id)).map(swatch))));
     const bg = c.background || (c.background = { kind: 'generated', gen: 'skyline_dusk', seed: 1 });
     const genChips = h('div', { class: 'chips' },
       Object.entries(S.meta.backgrounds).map(([id, name]) => h('button', { class: 'chip', 'aria-pressed': String(bg.kind === 'generated' && bg.gen === id), onclick: () => { c.background = { kind: 'generated', gen: id, seed: bg.seed || 1 }; changed(true); } }, name)));
@@ -573,9 +661,9 @@ async function viewEditor(id) {
         h('p', { class: 'small' }, 'Real photos shared by photographers for free use. The app adds the photographer’s name to the picture and caption as their licence requires.'));
     }).catch(() => dubaiPics.replaceChildren(h('p', { class: 'small' }, 'Could not load the photos.')));
     const look = h('div', { class: 'inner' },
-      h('h3', {}, 'Layout'), layoutChips,
+      h('h3', {}, isCar() ? `Layout of slide ${Editor.si + 1}` : 'Layout'), layoutChips,
       h('h3', {}, 'Colours'), palChips,
-      h('h3', {}, '📷 Dubai photos'), dubaiPics,
+      h('h3', {}, isCar() ? '📷 Dubai photo (all slides)' : '📷 Dubai photos'), dubaiPics,
       h('details', {}, h('summary', {}, 'Drawn backgrounds (no photo)'), genChips,
         h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => { c.background = { kind: 'generated', gen: bg.gen || 'skyline_dusk', seed: Math.floor(Math.random() * 9999) }; changed(); } }, '🎲 New variation'))),
       h('details', {}, h('summary', {}, 'Older uploaded and AI pictures'), myPics),
@@ -648,7 +736,7 @@ async function viewEditor(id) {
     h('h1', {}, 'Make it yours'),
     banner,
     h('div', { class: 'editor' },
-      h('div', { class: 'preview-wrap' }, stage,
+      h('div', { class: 'preview-wrap' }, strip, stripTools, stage,
         h('div', { class: 'toolbar' }, undoBtn, redoBtn,
           h('button', { class: 'btn small', 'aria-pressed': 'false', onclick: (e) => { phoneView = !phoneView; stage.classList.toggle('phone', phoneView); e.target.setAttribute('aria-pressed', String(phoneView)); setTimeout(placeHandle, 50); } }, '📱 Phone size'),
           h('button', { class: 'btn small', 'aria-pressed': 'false', onclick: (e) => { gridView = !gridView; gridOverlay.classList.toggle('hidden', !gridView); e.target.setAttribute('aria-pressed', String(gridView)); } }, '▦ Profile grid (approx.)')),
@@ -658,7 +746,32 @@ async function viewEditor(id) {
     h('div', { class: 'sticky-next' },
       h('button', { class: 'btn gold', onclick: async () => { await doSave(); location.hash = '#/check/' + Editor.post.id; } }, 'Next: Check before posting →')),
   );
-  buildPanels(); syncUndo(); refresh();
+  buildPanels(); syncUndo(); refresh(); refreshStrip();
+}
+
+function portraitPicker(c, changed) {
+  const box = h('div', {}, h('p', { class: 'small' }, 'Loading photos…'));
+  const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const perm = h('input', { type: 'checkbox' });
+  const up = async () => {
+    if (!file.files[0]) { toast('Choose a photo first.'); return; }
+    if (!perm.checked) { toast('Please tick the permission box first.', 4000); return; }
+    const fd = new FormData(); fd.append('file', file.files[0]); fd.append('area', 'Team'); fd.append('permission', 'true');
+    try { const r = await UPLOAD('/api/photos/upload', fd); c.portrait = { photo_id: r.photo.id }; changed(true); toast('Photo added ✓'); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  GET('/api/photos').then((r) => {
+    const own = r.photos.filter((p) => p.own);
+    box.replaceChildren(own.length ? h('div', { class: 'thumbs' }, own.map((p) => h('button', {
+      'aria-pressed': String(!!c.portrait && c.portrait.photo_id === p.id), 'aria-label': p.title,
+      onclick: () => { c.portrait = { photo_id: p.id }; changed(true); } }, h('img', { src: `/api/photos/${encodeURIComponent(p.id)}/thumb?w=200`, alt: '' }))))
+      : h('p', { class: 'small' }, 'No photos of the team yet. Add one below.'));
+  }).catch(() => box.replaceChildren(h('p', { class: 'small' }, 'Could not load the photos.')));
+  return h('div', { class: 'card', style: { marginTop: '10px' } }, h('h3', {}, '🙂 Photo of this person'), box,
+    h('details', {}, h('summary', {}, '➕ Add a headshot'),
+      h('label', { class: 'field' }, 'Photo (a clear face, plain background is best)', file),
+      h('label', { class: 'field' }, perm, ' This person agreed to their photo being used on our posts.'),
+      h('button', { class: 'btn small', onclick: up }, 'Add photo')));
 }
 
 function uploadPicture(c, changed, areas) {
@@ -725,7 +838,15 @@ async function viewCheck(id) {
   const [post, cl] = await Promise.all([GET('/api/posts/' + id), GET(`/api/posts/${id}/checklist`)]);
   const img = h('img', { alt: 'Final poster preview' });
   const phoneImg = h('img', { alt: 'Poster at phone size', style: { width: '300px', maxWidth: '100%', border: '1px solid #ccc', borderRadius: '8px' } });
-  renderPreview(post.composition, 1080).then((r) => { img.src = r.image; phoneImg.src = r.image; });
+  const car = !!(post.composition.slides && post.composition.slides.length);
+  const slideGrid = h('div', { class: 'slide-grid' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }));
+  if (car) {
+    POST('/api/render/slides', { composition: post.composition, width: 400 }).then((r) => slideGrid.replaceChildren(
+      ...r.slides.map((sl, i) => h('figure', {}, h('img', { src: sl.image, alt: 'Slide ' + (i + 1) }), h('figcaption', {}, 'Slide ' + (i + 1))))))
+      .catch((e) => slideGrid.replaceChildren(errorBox(e)));
+  } else {
+    renderPreview(post.composition, 1080).then((r) => { img.src = r.image; phoneImg.src = r.image; });
+  }
   const boxes = cl.items.map((it) => {
     const cb = h('input', { type: 'checkbox', value: it.id });
     return [cb, h('li', {}, h('label', {}, cb, h('span', {}, it.text)))];
@@ -738,11 +859,17 @@ async function viewCheck(id) {
     const checked = boxes.filter(([cb]) => cb.checked).map(([cb]) => cb.value);
     if (checked.length < boxes.length) { msg.replaceChildren(h('div', { class: 'notice warn' }, 'Please tick every box. If something is not right, go back and edit.')); return; }
     if (dateInp && !dateInp.value) { msg.replaceChildren(h('div', { class: 'notice warn' }, 'Please enter the article’s date from the source.')); return; }
+    const btn = document.activeElement;
+    if (btn && btn.tagName === 'BUTTON') btn.disabled = true;
+    msg.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }),
+      car ? ` Making the final ${post.composition.slides.length} pictures… this takes a few seconds.` : ' Making the final picture…'));
     try {
       const p = await POST(`/api/posts/${id}/approve`, { checked, confirmed_date: dateInp ? dateInp.value : null });
+      msg.replaceChildren();
       after.replaceChildren(readyActions(p));
       after.scrollIntoView({ behavior: 'smooth' });
     } catch (e) { msg.replaceChildren(errorBox(e)); }
+    if (btn && btn.tagName === 'BUTTON') btn.disabled = false;
   };
   setView(
     backLink('#/edit/' + id, 'Back to editing'),
@@ -750,8 +877,8 @@ async function viewCheck(id) {
     h('p', { class: 'lead' }, 'Look at the final picture and tick each check. These are your checks: the app does not verify facts, prices or legal rules.'),
     h('div', { class: 'grid2' },
       h('div', {},
-        h('div', { class: 'stage' }, img),
-        h('h3', {}, 'How it looks on a phone'), phoneImg,
+        car ? [h('h3', {}, `All ${post.composition.slides.length} slides, in order`), slideGrid]
+          : [h('div', { class: 'stage' }, img), h('h3', {}, 'How it looks on a phone'), phoneImg],
         ...(cl.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message))),
       h('div', {},
         sourceBox(post.source && post.source.url ? post.source : null, null),
@@ -769,13 +896,57 @@ async function viewCheck(id) {
 function readyActions(p) {
   return h('div', { class: 'card', style: { marginTop: '16px', borderColor: 'var(--ok)' } },
     h('h2', {}, '✓ Ready to post'),
-    h('p', {}, 'On the laptop: download the picture, copy the caption, then open Meta Business Suite and create the post there.'),
-    h('div', { class: 'row' },
-      h('a', { class: 'btn gold', href: `/api/posts/${p.id}/download`, download: '' }, '⬇ Download picture (1080 px)'),
-      h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags'),
-      h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗')),
+    postActions(p),
     h('p', { class: 'small' }, 'After you have posted it, come back and press “Mark as posted” on the post page.'),
     h('a', { class: 'btn small', href: '#/post/' + p.id }, 'Go to the post page'));
+}
+
+function postActions(p) {
+  const car = !!(p.composition && p.composition.slides && p.composition.slides.length);
+  const n = car ? p.composition.slides.length : 1;
+  const local = S.status.is_laptop;
+  const savedBox = h('div', { 'aria-live': 'polite' });
+  const saveDl = async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await POST(`/api/posts/${p.id}/save-to-downloads`, { open: true });
+      savedBox.replaceChildren(h('div', { class: 'notice ok' }, h('strong', {}, '✓ Saved. '), 'The folder has opened. In Meta Business Suite, choose ',
+        h('em', {}, car ? 'all the slide pictures' : 'the picture'), ' from: ', h('code', {}, r.folder),
+        '. The caption is in caption.txt in the same folder.'));
+    } catch (err) { savedBox.replaceChildren(errorBox(err)); }
+    e.target.disabled = false;
+  };
+  const vidBox = h('div', { 'aria-live': 'polite' });
+  const showVideo = () => vidBox.replaceChildren(
+    h('video', { src: `/api/posts/${p.id}/video?t=${Date.now()}`, controls: true, playsinline: true, muted: true, class: 'reel' }),
+    h('div', { class: 'row' },
+      h('a', { class: 'btn', href: `/api/posts/${p.id}/video?download=true`, download: '' }, '⬇ Download the video'),
+      local ? h('span', { class: 'small' }, 'Press “Save to my Downloads folder” again to put the video there too.') : null),
+    h('p', { class: 'small' }, 'Add music inside Instagram or Meta Business Suite, where licensed songs are free to use.'));
+  const makeVid = async (e) => {
+    e.target.disabled = true;
+    vidBox.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }),
+      ` Making the video… this takes about ${car ? 'half a minute to a minute' : '10 seconds'}. Please keep this page open.`));
+    try { await POST(`/api/posts/${p.id}/video`); showVideo(); toast('Video ready ✓'); }
+    catch (err) { vidBox.replaceChildren(errorBox(err)); }
+    e.target.disabled = false;
+  };
+  if (p.has_video) setTimeout(showVideo, 0);
+  return h('div', {},
+    h('p', {}, car ? `This is a swipe post with ${n} slides. Post all of them together, in order, as one post.` : 'Download the picture, copy the caption, then create the post in Meta Business Suite.'),
+    h('div', { class: 'row' },
+      local ? h('button', { class: 'btn gold', onclick: saveDl }, '📁 Save to my Downloads folder') : null,
+      h('a', { class: local ? 'btn' : 'btn gold', href: `/api/posts/${p.id}/download`, download: '' }, car ? `⬇ Download all ${n} slides (zip)` : '⬇ Download picture (1080 px)'),
+      h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags'),
+      h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗')),
+    savedBox,
+    car ? h('details', {}, h('summary', {}, 'Download one slide at a time (easier on a phone)'),
+      h('div', { class: 'row' }, Array.from({ length: n }, (_, i) => h('a', { class: 'btn small', href: `/api/posts/${p.id}/slides/${i + 1}`, download: '' }, `Slide ${i + 1}`)))) : null,
+    h('details', { class: 'section', open: p.has_video || null }, h('summary', {}, '🎬 Short video for Reels (optional)'),
+      h('div', { class: 'inner' },
+        h('p', { class: 'small' }, 'Makes a tall video (9:16) where the Dubai photo moves slowly behind the words' + (car ? ', one slide after another' : '') + '. Reels reach more new people than pictures.'),
+        h('button', { class: 'btn', onclick: makeVid }, p.has_video ? '🎬 Make the video again' : '🎬 Make a short video'),
+        vidBox)));
 }
 
 // ----------------------------------------------------------------- gallery
@@ -832,13 +1003,16 @@ async function viewPost(id) {
     h('h1', {}, p.title || 'Post'),
     h('div', { class: 'grid2' },
       h('div', {}, h('img', { src: `/api/posts/${id}/thumb?v=${p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
+        p.composition && p.composition.slides ? h('p', { class: 'small' }, `🖐 Swipe post: cover shown, ${p.composition.slides.length} slides in total.`) : null,
         h('p', {}, h('span', { class: 'badge ' + p.status }, STATUS_LABEL[p.status]), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : '')),
       h('div', {},
         h('div', { class: 'row' },
           h('a', { class: 'btn primary', href: editHref }, '✏️ Edit'),
-          ready ? h('a', { class: 'btn gold', href: `/api/posts/${id}/download`, download: '' }, '⬇ Download picture') : h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting'),
-          h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')),
-        ready ? null : h('p', { class: 'small' }, 'Download becomes available after “Check before posting”.'),
+          ready ? null : h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting'),
+          ready ? null : h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')),
+        ready ? (isDev ? h('div', { class: 'row' }, h('a', { class: 'btn gold', href: `/api/posts/${id}/download`, download: '' }, '⬇ Download picture'),
+          h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')) : postActions(p))
+          : h('p', { class: 'small' }, 'Download becomes available after “Check before posting”.'),
         h('h2', {}, 'Caption'),
         h('div', { class: 'card', style: { whiteSpace: 'pre-wrap' } }, p.caption || '(no caption)', '\n\n', p.hashtags || ''),
         p.source && p.source.url ? sourceBox(p.source, null) : null,
@@ -1132,6 +1306,7 @@ async function viewSettings() {
         inp('wordmark_1', 'Name line 1', 'text', 'Shown next to the logo'), inp('wordmark_2', 'Name line 2'), inp('wordmark_3', 'City line'),
         inp('company_name', 'Full company name'),
         h('button', { class: 'btn primary', onclick: saveCompany }, 'Save company details'))),
+    brandSection(s),
     h('details', { class: 'section' }, h('summary', {}, '🦅 Logo'),
       h('div', { class: 'inner' }, logoImg,
         h('p', { class: 'small' }, st.logo.uploaded ? 'Your uploaded logo is used.' : (st.logo.present ? 'The Golden Era crest supplied with the app is used (512 px). Upload a larger transparent PNG for the sharpest result.' : 'A clearly marked placeholder is shown until you upload the logo.')),
@@ -1242,6 +1417,159 @@ async function insightsSection() {
 }
 
 // ------------------------------------------------------------------- help
+// ------------------------------------------------------- brand & trust details
+function brandSection(s) {
+  const f = {};
+  const inp = (k, label, hint, type = 'text') => { f[k] = h('input', { type, value: s[k] ?? '' }); return h('label', { class: 'field' }, label, hint ? h('span', { class: 'hint' }, hint) : null, f[k]); };
+  const qr = h('input', { type: 'checkbox' }); qr.checked = !!s.show_whatsapp_qr;
+  const sig = new Set(s.signature_palettes || S.meta.signature_palettes || []);
+  const palBoxes = Object.entries(S.meta.palettes).map(([id, p]) => {
+    const cb = h('input', { type: 'checkbox', value: id }); cb.checked = sig.has(id);
+    return h('label', { class: 'pal-pick' }, cb, h('span', { class: 'swatch', style: { background: p.bg }, 'aria-hidden': 'true' }, h('i', { style: { background: p.gold } })), ' ', p.name);
+  });
+  const save = async () => {
+    const pals = palBoxes.map((l) => l.querySelector('input')).filter((c) => c.checked).map((c) => c.value);
+    if (pals.length < 2) { toast('Please keep at least two colours ticked.', 4000); return; }
+    await PUT('/api/settings', { orn: f.orn.value, whatsapp: f.whatsapp.value, google_review_url: f.google_review_url.value,
+      show_whatsapp_qr: qr.checked, signature_palettes: pals });
+    await loadStatus(); S.meta = await GET('/api/meta'); toast('Saved ✓');
+  };
+  return h('details', { class: 'section' }, h('summary', {}, '⭐ Brand look & trust details'),
+    h('div', { class: 'inner' },
+      h('h3', {}, 'Our colours'),
+      h('p', { class: 'small' }, 'Big brands use the same few colours on every post so people recognise them at a glance. Suggestions only use the colours ticked here; the others stay available under “More colours” in the editor.'),
+      h('div', { class: 'pal-list' }, palBoxes),
+      h('h3', {}, 'Licence and contact'),
+      inp('orn', 'RERA office number (ORN)', 'Shown small in the contact bar, e.g. “RERA ORN 12345”. Leave empty to hide.'),
+      inp('whatsapp', 'WhatsApp number', 'Only if this number really is on WhatsApp. It adds a “Scan to chat on WhatsApp” code to the last slide of swipe posts. Leave empty for no code.', 'tel'),
+      h('label', { class: 'field' }, qr, ' Also show a small WhatsApp code on single posters (the last slide of a swipe post always has one)'),
+      inp('google_review_url', 'Link to our Google reviews', 'From your Google Business Profile (“Ask for reviews” gives a short link).', 'url'),
+      h('button', { class: 'btn primary', onclick: save }, 'Save')));
+}
+
+async function viewTrust() {
+  const d = await GET('/api/trust');
+  const areas = (await GET('/api/photos')).areas.filter((a) => a !== 'Team' && a !== 'Other');
+  const makePost = async (table, id) => {
+    try { const p = await POST(`/api/trust/${table}/${id}/post`); location.hash = '#/edit/' + p.id; } catch (e) { toast(e.message, 5000); }
+  };
+  const remove = async (table, id) => { if (confirm('Remove this from the list?')) { await DEL(`/api/trust/${table}/${id}`); viewTrust(); } };
+  const agree = async (table, id) => { await PUT(`/api/trust/${table}/${id}`, { consent: true }); toast('Saved ✓'); viewTrust(); };
+  const itemCard = (table, it, title, sub) => h('div', { class: 'card trust-item' },
+    h('div', {}, h('strong', {}, title), sub ? h('div', { class: 'small' }, sub) : null,
+      it.consent ? h('span', { class: 'badge ready' }, '✓ Agreed to be shown' + (it.consent_date ? ' (' + fmtDate(it.consent_date) + ')' : ''))
+        : h('span', { class: 'badge draft' }, 'Not agreed yet'),
+      it.last_used ? h('span', { class: 'small' }, ' · last post ' + fmtDate(it.last_used)) : null),
+    h('div', { class: 'row' },
+      it.consent ? h('button', { class: 'btn small primary', onclick: () => makePost(table, it.id) }, 'Make a post')
+        : h('button', { class: 'btn small', onclick: () => agree(table, it.id) }, 'They have agreed now'),
+      h('button', { class: 'btn small danger', onclick: () => remove(table, it.id) }, 'Remove')));
+  const consentBox = (text) => { const cb = h('input', { type: 'checkbox' }); return [cb, h('label', { class: 'field' }, cb, ' ', text)]; };
+
+  // testimonials
+  const tq = h('textarea', { rows: 3, placeholder: 'e.g. They explained every step and were honest with us.' });
+  const tn = h('input', { type: 'text', placeholder: 'e.g. Priya S.' });
+  const tc = h('input', { type: 'text', placeholder: 'e.g. Bought a 2-bedroom in Dubai Marina, 2026' });
+  const tsrc = h('select', {}, Object.entries(d.sources).map(([k, v]) => h('option', { value: k }, v)));
+  const trate = h('select', {}, h('option', { value: '' }, 'No stars'), [5, 4, 3, 2, 1].map((n) => h('option', { value: String(n) }, '★'.repeat(n))));
+  const rateField = h('label', { class: 'field', hidden: true }, 'Their Google star rating', trate);
+  tsrc.onchange = () => { rateField.hidden = tsrc.value !== 'google'; };
+  const [tcons, tconsL] = consentBox('The client agreed that we can share these words and their name publicly.');
+  const addT = async () => {
+    try { await POST('/api/trust/testimonials', { quote: tq.value, name: tn.value, context: tc.value, source: tsrc.value, rating: tsrc.value === 'google' ? trate.value : '', consent: tcons.checked }); toast('Added ✓'); viewTrust(); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  // team
+  const mn = h('input', { type: 'text' }), mr = h('input', { type: 'text', placeholder: 'e.g. Property consultant' });
+  const ml = h('input', { type: 'text', placeholder: 'e.g. English · Hindi · Arabic' }), mb = h('input', { type: 'text', placeholder: 'From the RERA broker card' });
+  const mf = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const [mcons, mconsL] = consentBox('This person agreed to their photo and details being posted.');
+  const addM = async () => {
+    try {
+      let photo_id = '';
+      if (mf.files[0]) {
+        if (!mcons.checked) { toast('Please tick that the person agreed before adding their photo.', 5000); return; }
+        const fd = new FormData(); fd.append('file', mf.files[0]); fd.append('area', 'Team'); fd.append('permission', 'true');
+        photo_id = (await UPLOAD('/api/photos/upload', fd)).photo.id;
+      }
+      await POST('/api/trust/team', { name: mn.value, role: mr.value, languages: ml.value, brn: mb.value, photo_id, consent: mcons.checked });
+      toast('Added ✓'); viewTrust();
+    } catch (e) { toast(e.message, 5000); }
+  };
+  // deals
+  const da = h('input', { type: 'text', list: 'areaList', placeholder: 'e.g. Dubai Marina' });
+  const dt = h('input', { type: 'text', placeholder: 'e.g. 2-bedroom apartment' });
+  const dm = h('input', { type: 'month', max: todayISO().slice(0, 7) });
+  const dk = h('select', {}, Object.entries(d.deal_kinds).map(([k, v]) => h('option', { value: k }, v)));
+  const [dcons, dconsL] = consentBox('The client agreed that we can mention this deal (no price, unit number or name unless they agreed).');
+  const addD = async () => {
+    const month = dm.value ? new Date(dm.value + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : '';
+    try { await POST('/api/trust/deals', { area: da.value, property_type: dt.value, month, kind: dk.value, consent: dcons.checked }); toast('Added ✓'); viewTrust(); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  const list = (table, items, fmt) => items.length ? h('div', { class: 'trust-list' }, items.map((it) => itemCard(table, it, ...fmt(it)))) : h('p', { class: 'small' }, 'Nothing added yet.');
+  setView(
+    backLink('#/', 'Home'),
+    h('h1', {}, 'Our clients & team'),
+    h('p', { class: 'lead' }, 'People choose an agent mainly on reputation and honesty. Real client words, real deals and real faces are the strongest posts you can make.'),
+    h('p', { class: 'small' }, 'Only add what people have agreed to share. Nothing is posted automatically; each post still goes through “Check before posting”.'),
+    h('datalist', { id: 'areaList' }, areas.map((a) => h('option', { value: a }))),
+    h('details', { class: 'section', open: true }, h('summary', {}, `💬 What clients say (${d.testimonials.length})`),
+      h('div', { class: 'inner' },
+        list('testimonials', d.testimonials, (it) => [`“${it.quote}”`, [it.name, it.context, d.sources[it.source]].filter(Boolean).join(' · ') + (it.rating ? ' · ' + '★'.repeat(Math.round(it.rating)) : '')]),
+        h('h3', {}, 'Add what a client said'),
+        h('label', { class: 'field' }, 'Their words', h('span', { class: 'hint' }, 'Copy them exactly. A WhatsApp message or Google review is fine.'), tq),
+        h('label', { class: 'field' }, 'Name to show', tn), h('label', { class: 'field' }, 'About them (optional)', tc),
+        h('label', { class: 'field' }, 'Where did they say it?', tsrc), rateField, tconsL,
+        h('button', { class: 'btn primary', onclick: addT }, 'Add'))),
+    h('details', { class: 'section' }, h('summary', {}, `🙂 Our team (${d.team.length})`),
+      h('div', { class: 'inner' },
+        list('team', d.team, (it) => [it.name, [it.role, it.languages, it.brn ? 'BRN ' + it.brn : ''].filter(Boolean).join(' · ')]),
+        h('h3', {}, 'Add a team member'),
+        h('label', { class: 'field' }, 'Name', mn), h('label', { class: 'field' }, 'Role', mr),
+        h('label', { class: 'field' }, 'Languages spoken', h('span', { class: 'hint' }, 'Buyers in Dubai come from many countries: languages are a real reason to call you.'), ml),
+        h('label', { class: 'field' }, 'BRN (broker number)', mb),
+        h('label', { class: 'field' }, 'Headshot (optional)', mf), mconsL,
+        h('button', { class: 'btn primary', onclick: addM }, 'Add'))),
+    h('details', { class: 'section' }, h('summary', {}, `🔑 Deals closed (${d.deals.length})`),
+      h('div', { class: 'inner' },
+        list('deals', d.deals, (it) => [[d.deal_kinds[it.kind] || it.kind, it.area].join(' – '), [it.property_type, it.month].filter(Boolean).join(' · ')]),
+        h('h3', {}, 'Add a deal'),
+        h('label', { class: 'field' }, 'Area', da), h('label', { class: 'field' }, 'Property type', dt),
+        h('label', { class: 'field' }, 'Month', dm), h('label', { class: 'field' }, 'What happened', dk), dconsL,
+        h('button', { class: 'btn primary', onclick: addD }, 'Add'))),
+  );
+}
+
+async function viewSwipeLibrary() {
+  const d = await GET('/api/carousels');
+  const make = async (id, btn) => {
+    if (btn) { btn.disabled = true; btn.textContent = 'Making it…'; }
+    try { const p = await POST(`/api/carousels/${id}/post`); location.hash = '#/edit/' + p.id; }
+    catch (e) { toast(e.message, 6000); if (btn) { btn.disabled = false; btn.textContent = 'Use this one'; } }
+  };
+  const card = (c) => h('div', { class: 'card' },
+    h('div', { class: 'row' }, h('span', { class: 'badge swipe' }, `🖐 ${c.slides} slides`), h('span', { class: 'small' }, c.category_name),
+      c.template ? h('span', { class: 'badge news' }, 'Needs your figures') : null),
+    h('h3', {}, c.title),
+    h('p', { class: 'small' }, 'For ', c.audience.toLowerCase()),
+    h('button', { class: 'btn primary', onclick: (e) => make(c.id, e.currentTarget) }, 'Use this one'));
+  const weekBtn = h('button', { class: 'btn primary', onclick: (e) => make('news-week', e.currentTarget) }, '📰 Make this week’s news swipe post');
+  setView(
+    backLink('#/', 'Home'),
+    h('h1', {}, 'Swipe posts'),
+    h('p', { class: 'lead' }, 'A swipe post (carousel) is several pictures in one post. People swipe through them and save them for later, so they usually get more engagement than a single picture.'),
+    h('p', { class: 'small' }, 'Each one starts with a strong cover, has one idea per slide, and ends with how to contact you. You can change every word. “What should I post today?” also suggests one every time, and once a week a news swipe post when there are enough new stories.'),
+    h('div', { class: 'card' }, h('h2', {}, 'This week in Dubai property'),
+      h('p', {}, 'Checks the news now and puts up to 4 of this week’s stories in one swipe post: one slide per story, each with its publisher and date.'),
+      weekBtn),
+    h('h2', {}, 'Ready-made guides'),
+    h('div', { class: 'swipe-list' }, d.carousels.map(card)),
+    h('h2', {}, 'Made from our post ideas'),
+    h('p', { class: 'small' }, 'Each of these turns one of our post ideas into a swipe post, one point per slide.'),
+    h('div', { class: 'swipe-list' }, (d.from_topics || []).map(card)));
+}
+
 function viewHelp() {
   setView(backLink('#/settings', 'Settings'), h('h1', {}, 'How to use Golden Era Posters'),
     h('div', { class: 'card' },
