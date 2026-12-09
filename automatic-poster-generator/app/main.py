@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import backup, auth, config, db, netinfo, posts, storage, suggest, trust
 from .content import photos as photo_lib
-from .content.carousels import CAROUSELS
+from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
 from .content.replies import DEFAULT_REPLIES
 from .news import adapters as news_adapters
@@ -533,15 +533,31 @@ def _open_folder(folder: Path) -> None:
 
 @app.get("/api/carousels")
 def list_carousels():
-    return {"carousels": [{"id": c["id"], "title": c["title"], "category": c["category"],
-                           "category_name": CATEGORY_NAMES[c["category"]], "slides": len(c["slides"]),
-                           "template": c.get("template", False), "audience": c["audience"]}
-                          for c in CAROUSELS.values()]}
+    def out(c):
+        return {"id": c["id"], "title": c["title"], "category": c["category"],
+                "category_name": CATEGORY_NAMES[c["category"]], "slides": len(c["slides"]),
+                "template": c.get("template", False), "audience": c["audience"], "generated": c.get("generated", False)}
+    return {"carousels": [out(c) for c in CAROUSELS.values()],
+            "from_topics": [out(c) for c in TOPIC_CAROUSELS.values()]}
+
+
+@app.post("/api/carousels/news-week/post")
+def news_week_post():
+    """'This week in Dubai property' from the stories found recently (checks the news first)."""
+    settings = db.get_settings()
+    news.refresh(settings)
+    fresh = [r for r in news.rank(settings) if r["fresh"] or r["age_days"] is None]
+    rng = random.Random()
+    items = suggest._roundup_items(fresh)
+    if len(items) < 3:
+        err(400, f"Only {len(items)} recent news stor{'y' if len(items) == 1 else 'ies'} found this week: a news swipe post needs at least 3. Try again in a few days.")
+    idea = suggest.news_roundup_idea(items, suggest._Picker(rng), rng)
+    return _save_ideas([idea], db.new_id(), kind="create")[0]
 
 
 @app.post("/api/carousels/{cid}/post")
 def carousel_post(cid: str):
-    c = CAROUSELS.get(cid)
+    c = find_carousel(cid)
     if not c:
         err(404, "That swipe post could not be found.")
     rng = random.Random()

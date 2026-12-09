@@ -123,9 +123,13 @@ These copy what the most successful real estate brands do (see the
 
 * **🖐 Swipe posts (Instagram carousels):** a cover, one idea per slide and a last slide
   with how to contact you. Every set of suggestions includes one, and *Swipe posts* on the
-  home screen lists 12 ready-made ones: buying steps, off-plan checks, costs, buying from
+  home screen lists 12 ready-made ones (buying steps, off-plan checks, costs, buying from
   abroad, rental yield, service charges, area guides, handover, rent or buy, and a
-  market-update template. The template has [placeholders] and can't be checked until you
+  market-update template) plus 18 made automatically from the post ideas, one point per
+  slide. Once a week, when the news check finds at least 3 recent stories, the suggestions
+  include **"This week in Dubai property"**: one slide per real story with its publisher and
+  date, and every link in the caption. *Swipe posts → Make this week's news swipe post*
+  makes one on demand. The template has [placeholders] and can't be checked until you
   replace them with figures from the source. In the editor, the slide strip above the
   picture lets you choose, move, add, copy and remove slides. Colours, photo, logo and
   contact details are shared by all slides.
@@ -135,16 +139,17 @@ These copy what the most successful real estate brands do (see the
   there is material, the suggestions include one trust post, and the same client story is
   not suggested again for 60 days.
 * **🎬 Short video (Reels):** after "Check before posting", press *Make a short video*.
-  It makes a 1080 × 1920 MP4 where the Dubai photo zooms slowly behind the words, with
-  each slide shown in turn. It takes 10–60 seconds and needs no internet. There is no
+  It makes a 1080 × 1920 MP4: the Dubai photo zooms and drifts behind the words, the words
+  rise in on each slide, and a gold progress bar runs along the top. Posters whose photo
+  sits in a box float in front of the moving photo. It takes 10–60 seconds and needs no internet. There is no
   music: add it inside Instagram, where licensed songs are free to use. The video uses
   the free `imageio-ffmpeg` package, which `Setup (run once).bat` installs. If it is
   missing, the posters still work.
 * **📁 Save to my Downloads folder** (laptop only) puts the pictures, the video if made,
   and `caption.txt` in one folder, ready to choose in Meta Business Suite.
 * **Brand look** (*Settings → ⭐ Brand look & trust details*):
-  * Choose the signature colours that suggestions use. The default is navy, charcoal and
-    deep green with gold, plus ivory.
+  * Choose the signature colours that suggestions use. The default is navy, burgundy, sand,
+    slate and charcoal, each with gold. Ivory is under "More colours" in the editor.
   * Add the RERA ORN, shown small in the contact bar.
   * Add the WhatsApp number for the "Scan to chat on WhatsApp" code. The code only
     appears when a WhatsApp number is set; the phone number is never assumed to be on
@@ -270,7 +275,7 @@ and confirm you are allowed to use it. The app never logs in to or automates Cha
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 99 tests, no network needed (feeds and Cloudflare are mocked)
+.venv/bin/python -m pytest -q          # 109 tests, no network needed (feeds and Cloudflare are mocked)
 GEP_NO_BROWSER=1 .venv/bin/python -m app.run
 ```
 

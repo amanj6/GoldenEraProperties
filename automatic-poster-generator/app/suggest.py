@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import db, trust
 from .content import photos as photo_lib
-from .content.carousels import CAROUSELS
+from .content.carousels import CAROUSELS, TOPIC_CAROUSELS
 from .content.library import CATEGORY_NAMES, TOPICS
 from .news import drafts
 from .news import service as news
@@ -79,7 +79,7 @@ class _Picker:
         pool = [p for p in ids if p not in self.used_palettes and p not in self.recent_palettes] or \
                [p for p in ids if p not in self.used_palettes] or ids
         light = [p for p in pool if not PALETTES[p]["dark"]]
-        if light and not dark_only and self.rng.random() < 0.7:
+        if light and not dark_only and self.rng.random() < 0.35:
             pool = light   # light colours only suit layouts without a photo wash: use them there
         choice = self.rng.choice(pool)
         self.used_palettes.add(choice)
@@ -170,19 +170,98 @@ def carousel_idea(c: dict, picker: _Picker, rng: random.Random, why: str) -> dic
 
 
 def _pick_carousel(rng: random.Random) -> tuple[dict, str] | None:
+    """A ready-made or library-made swipe post not used recently; ready-made ones are a little preferred."""
     usage = {u["topic_id"]: u for u in db.query("SELECT * FROM topic_usage")}
     recent = {r["topic_id"] for r in _recent_posts(20) if r.get("topic_id")}
     best = None
-    for c in CAROUSELS.values():
+    for c in list(CAROUSELS.values()) + list(TOPIC_CAROUSELS.values()):
         if c.get("template") or c["id"] in recent:
             continue
         u = usage.get(c["id"]) or {}
-        score = rng.random() + (1.0 if not u.get("last_suggested") else 0.0) - 0.2 * (u.get("suggested_count") or 0)
+        score = rng.random() + (1.0 if not u.get("last_suggested") else 0.0) - 0.2 * (u.get("suggested_count") or 0) \
+            - (0.15 if c.get("generated") else 0.0)
         if best is None or score > best[0]:
             best = (score, c)
     if not best:
         return None
     return best[1], "Swipe posts get more engagement than single pictures and people save them for later"
+
+
+ROUNDUP_ID = "news-roundup"
+
+
+def _roundup_items(fresh: list[dict]) -> list[dict]:
+    """Up to 4 recent stories from different publishers where possible, for a weekly news swipe post."""
+    out, titles, pubs = [], set(), set()
+    for allow_same in (False, True):
+        for it in fresh:
+            if len(out) >= 4:
+                break
+            if (it.get("age_days") or 0) > 10:
+                continue
+            key = it["title"].lower()[:60]
+            if key in titles or (it["publisher"] in pubs and not allow_same):
+                continue
+            out.append(it)
+            titles.add(key)
+            pubs.add(it["publisher"])
+    return out
+
+
+def _days_since_roundup() -> int | None:
+    r = db.one("SELECT created_at FROM posts WHERE deleted=0 AND topic_id=? ORDER BY created_at DESC LIMIT 1",
+               (ROUNDUP_ID,))
+    if not r:
+        return None
+    return int((datetime.now(timezone.utc) - datetime.fromisoformat(r["created_at"])).total_seconds() // 86400)
+
+
+def _short(text: str, n: int) -> str:
+    text = " ".join((text or "").split())
+    if len(text) <= n:
+        return text
+    cut = text[:n].rsplit(" ", 1)[0].rstrip(",;:-–")
+    return cut + "…"
+
+
+def news_roundup_idea(items: list[dict], picker: _Picker, rng: random.Random) -> dict:
+    """'This week in Dubai property': one slide per real story, each with its publisher and date."""
+    n = len(items)
+    slides = [{"layout": "cover", "text": {"kicker": "Dubai property news", "headline": "This week in Dubai property",
+                                           "accent": f"{n} stories", "body": "Swipe for the headlines, with their sources."}}]
+    for it in items:
+        when = drafts.fmt_date(it.get("published_at")) if it.get("published_at") else "date unknown"
+        text = {"kicker": f"{it['publisher']} · {when}", "headline": _short(it["title"], 90)}
+        first = _short((it.get("summary") or "").split(". ")[0], 150)
+        if first and first.lower()[:40] != it["title"].lower()[:40]:
+            text["body"] = first
+        slides.append({"layout": "step", "text": text})
+    slides.append({"layout": "end", "text": {"headline": "What does it mean", "accent": "for you?",
+                                             "body": "Message us and we will explain what these stories could mean for your plans.",
+                                             "cta": "Save this post"}})
+    comp = base_comp("cover", picker.palette(True), "skyline_dusk", rng.randint(1, 9999), {})
+    comp["slides"] = slides
+    use_photo(comp, picker, " ".join(i["title"] for i in items), "news")
+    lines = [f"• {i['title']} ({i['publisher']}, {drafts.fmt_date(i.get('published_at')) if i.get('published_at') else 'date unknown'}) {i['url']}"
+             for i in items]
+    caption = ("This week in Dubai property: the headlines worth knowing.\n\n" + "\n".join(lines) +
+               "\n\n[Add one sentence in your own words: which story matters most for our clients, and why?]"
+               "\n\nQuestions about what this could mean for you? Send us a message.")
+    first = items[0]
+    return {
+        "key": f"roundup:{first['id']}", "kind": "carousel", "label": f"Swipe post · news of the week · {len(slides)} slides",
+        "category": "news", "category_name": CATEGORY_NAMES["news"], "title": "This week in Dubai property",
+        "why": f"{n} recent stories from real news websites, in one swipe post",
+        "audience": "Everyone following the Dubai market",
+        "source": {"publisher": first["publisher"], "url": first["url"], "published": first.get("published_at"),
+                   "published_display": drafts.fmt_date(first.get("published_at")), "title": first["title"],
+                   "date_known": bool(first.get("published_at")),
+                   "stories": [{"publisher": i["publisher"], "url": i["url"], "title": i["title"],
+                                "published_display": drafts.fmt_date(i.get("published_at"))} for i in items]},
+        "review": {"status": "needs_review", "label": "Open each story and check the headline and date"},
+        "composition": comp, "caption": caption, "hashtags": ["#DubaiPropertyNews", "#DubaiRealEstate", "#GoldenEraProperties"],
+        "topic_id": ROUNDUP_ID, "news_id": None, "art": None, "slides": len(slides),
+    }
 
 
 def _days_since_trust_post() -> int | None:
@@ -309,9 +388,14 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
     ideas: list[dict] = []
     used_titles: set[str] = set()
     publishers: set[str] = set()
+    # once a week, when there are at least 3 recent stories: a "this week in Dubai property" swipe post
+    roundup = _roundup_items(fresh)
+    since = _days_since_roundup()
+    use_roundup = len(roundup) >= 3 and (since is None or since >= 6)
+    max_news = 1 if use_roundup else 2
     for allow_same_publisher in (False, True):   # prefer variety of publishers, then fill
         for item in fresh:
-            if len([i for i in ideas if i["kind"] == "news"]) >= 2:
+            if len([i for i in ideas if i["kind"] == "news"]) >= max_news:
                 break
             nt = item["title"].lower()[:60]
             if nt in used_titles:
@@ -322,8 +406,10 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
             used_titles.add(nt)
             publishers.add(item["publisher"])
     # a swipe post and (when the trust library has material) a trust post, then evergreen ideas
-    pick = _pick_carousel(rng)
-    if pick and len(ideas) < 4:
+    pick = None if use_roundup else _pick_carousel(rng)
+    if use_roundup and len(ideas) < 4:
+        ideas.append(news_roundup_idea(roundup, picker, rng))
+    elif pick and len(ideas) < 4:
         ideas.append(carousel_idea(pick[0], picker, rng, pick[1]))
     if len(ideas) < 4:
         t_idea = trust_idea(picker, rng, settings)

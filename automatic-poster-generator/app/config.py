@@ -71,7 +71,7 @@ DEFAULT_SETTINGS = {
     "ai_auto_generate": False,
     "export_format": "png",
     # Brand look: suggestions use only these colour schemes (others stay in the editor)
-    "signature_palettes": ["navy_gold", "charcoal_gold", "emerald_gold", "ivory_ink"],
+    "signature_palettes": ["navy_gold", "burgundy_cream", "sand_charcoal", "slate_cream", "charcoal_gold"],
     "orn": "",                 # RERA office registration number, shown small in the footer when set
     "whatsapp": "",            # number for "Scan to chat on WhatsApp" (empty = no WhatsApp code)
     "google_review_url": "",   # link for "Read our reviews on Google"

@@ -189,3 +189,53 @@ carousel("car-market-template", MARKET, AUD_INV,
          photo="sheikh zayed road", template=True)
 
 CAROUSELS = {c["id"]: c for c in C}
+
+
+# ------------------------------------------------- swipe posts made from the topic library
+# Every library idea with three or more points also becomes a swipe post: a cover, the idea
+# in a sentence or two, the points, and the last slide. Same reviewed wording as the posters.
+
+POINTS_TITLE = {COMPANY: "How we help", EDUCATION: "What to check", LOCATION: "What to look at",
+                MARKET: "Keep in mind"}
+
+
+def from_topic(t: dict) -> dict | None:
+    points = [p for p in t.get("points") or [] if p]
+    if len(points) < 3 or t.get("source") or t.get("figure"):
+        return None
+    head = t["headline"].rstrip()
+    points = points[:5]
+    body = t.get("body") or ""
+    cover = {"kicker": t.get("kicker") or t.get("area") or POINTS_TITLE.get(t["category"], ""), "headline": head,
+             "accent": t.get("accent") or f"{len(points)} things to know",
+             "body": body if body and len(body) <= 140 else "Swipe through, and save it for later."}
+    slides = [{"layout": "cover", "text": cover}]
+    for k, p in enumerate(points, 1):     # one idea per slide, in big type
+        slides.append({"layout": "step", "text": {"number": f"{k:02d}", "kicker": POINTS_TITLE.get(t["category"], ""),
+                                                  "headline": p}})
+    slides.append({"layout": "end", "text": {"headline": "Questions?", "accent": "Message us",
+                                             "body": f"{t['cta']}: we are happy to help." if t.get("cta") else
+                                             "We are happy to help.", "cta": "Save this post"}})
+    title = head + (" " + t["accent"] if t.get("accent") else "")
+    caption = (t.get("caption") or title) + "\n\nSwipe through, and save this post for later."
+    return dict(id=f"car-topic-{t['id']}", category=t["category"], audience=t["audience"], title=title,
+                slides=slides, caption=caption, hashtags=list(t.get("hashtags") or []),
+                photo=" ".join(str(t.get(k) or "") for k in ("area", "headline", "art")), template=False,
+                generated=True)
+
+
+def _topic_carousels() -> dict:
+    from .library import TOPICS
+    out = {}
+    for t in TOPICS.values():
+        c = from_topic(t)
+        if c:
+            out[c["id"]] = c
+    return out
+
+
+TOPIC_CAROUSELS = _topic_carousels()
+
+
+def find(cid: str) -> dict | None:
+    return CAROUSELS.get(cid) or TOPIC_CAROUSELS.get(cid)

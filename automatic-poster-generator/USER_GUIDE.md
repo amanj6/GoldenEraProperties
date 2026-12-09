@@ -27,6 +27,8 @@ window open. On the phone, tap the Golden Era icon (same Wi‑Fi as the laptop).
   together, in order**: in Meta Business Suite choose all the pictures at once.
 * **⭐ Clients & team** (home screen): add what a happy client said, a team member or a
   deal you closed. Only add it when the person has agreed. Then press **Make a post**.
+* **📰 This week's news:** once a week the suggestions include a swipe post with this
+  week's Dubai property stories. Open each story and check it, like any news post.
 * **🎬 Short video:** after the check, press **Make a short video**, wait up to a minute,
   then save or download it. Add music inside Instagram.
 * **📁 Save to my Downloads folder** (on the laptop): puts the pictures and the caption in

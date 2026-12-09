@@ -26,13 +26,13 @@ def test_every_library_swipe_post_renders_cleanly(client, cid):
 
 
 def test_slide_comp_shares_the_look_and_numbers_slides():
-    comp = {"palette": "emerald_gold", "background": {"kind": "photo", "photo_id": "dubai-marina-night"},
+    comp = {"palette": "burgundy_cream", "background": {"kind": "photo", "photo_id": "dubai-marina-night"},
             "logo": {"x": 0.06, "y": 0.03, "w": 0.13}, "qr": {"ref": "Permit 1"},
             "slides": [{"layout": "cover", "text": {"headline": "A"}}, {"layout": "step", "text": {"headline": "B"}},
                        {"layout": "end", "text": {}}]}
     first, inner, last = (engine.slide_comp(comp, i) for i in range(3))
     assert first["_slide"] == [0, 3] and last["_slide"] == [2, 3]
-    assert all(c["palette"] == "emerald_gold" and c["background"]["photo_id"] == "dubai-marina-night"
+    assert all(c["palette"] == "burgundy_cream" and c["background"]["photo_id"] == "dubai-marina-night"
                for c in (first, inner, last))
     assert first["show_footer"] and last["show_footer"] and not inner["show_footer"]
     assert "qr" not in inner and first["qr"]["ref"] == "Permit 1"       # permit on first and last slide

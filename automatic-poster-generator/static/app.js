@@ -349,6 +349,13 @@ function sourceSummary(sources) {
 
 function sourceBox(src, review) {
   if (!src) return null;
+  if (src.stories && src.stories.length) {
+    return h('div', { class: 'source-box' },
+      review ? h('div', {}, h('strong', {}, '⚠ ', review.label || 'Review each story')) : null,
+      h('div', {}, h('strong', {}, `${src.stories.length} stories from real news websites`)),
+      h('ol', {}, src.stories.map((s) => h('li', {}, s.title, h('br'), h('span', { class: 'small' }, `${s.publisher}, ${s.published_display || 'date unknown'} · `),
+        h('a', { href: s.url, target: '_blank', rel: 'noopener' }, 'Open ↗')))));
+  }
   return h('div', { class: 'source-box' },
     review ? h('div', {}, h('strong', {}, '⚠ ', review.label || 'Review headline and source')) : null,
     h('div', {}, h('strong', {}, src.publisher), src.historical ? ' (dated report)' : ''),
@@ -1536,20 +1543,31 @@ async function viewTrust() {
 
 async function viewSwipeLibrary() {
   const d = await GET('/api/carousels');
-  const make = async (id) => {
-    try { const p = await POST(`/api/carousels/${id}/post`); location.hash = '#/edit/' + p.id; } catch (e) { toast(e.message, 5000); }
+  const make = async (id, btn) => {
+    if (btn) { btn.disabled = true; btn.textContent = 'Making it…'; }
+    try { const p = await POST(`/api/carousels/${id}/post`); location.hash = '#/edit/' + p.id; }
+    catch (e) { toast(e.message, 6000); if (btn) { btn.disabled = false; btn.textContent = 'Use this one'; } }
   };
+  const card = (c) => h('div', { class: 'card' },
+    h('div', { class: 'row' }, h('span', { class: 'badge swipe' }, `🖐 ${c.slides} slides`), h('span', { class: 'small' }, c.category_name),
+      c.template ? h('span', { class: 'badge news' }, 'Needs your figures') : null),
+    h('h3', {}, c.title),
+    h('p', { class: 'small' }, 'For ', c.audience.toLowerCase()),
+    h('button', { class: 'btn primary', onclick: (e) => make(c.id, e.currentTarget) }, 'Use this one'));
+  const weekBtn = h('button', { class: 'btn primary', onclick: (e) => make('news-week', e.currentTarget) }, '📰 Make this week’s news swipe post');
   setView(
     backLink('#/', 'Home'),
     h('h1', {}, 'Swipe posts'),
     h('p', { class: 'lead' }, 'A swipe post (carousel) is several pictures in one post. People swipe through them and save them for later, so they usually get more engagement than a single picture.'),
-    h('p', { class: 'small' }, 'Each one starts with a strong cover, has one idea per slide, and ends with how to contact you. You can change every word.'),
-    h('div', { class: 'swipe-list' }, d.carousels.map((c) => h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('span', { class: 'badge swipe' }, `🖐 ${c.slides} slides`), h('span', { class: 'small' }, c.category_name),
-        c.template ? h('span', { class: 'badge news' }, 'Needs your figures') : null),
-      h('h3', {}, c.title),
-      h('p', { class: 'small' }, 'For ', c.audience.toLowerCase()),
-      h('button', { class: 'btn primary', onclick: () => make(c.id) }, 'Use this one')))));
+    h('p', { class: 'small' }, 'Each one starts with a strong cover, has one idea per slide, and ends with how to contact you. You can change every word. “What should I post today?” also suggests one every time, and once a week a news swipe post when there are enough new stories.'),
+    h('div', { class: 'card' }, h('h2', {}, 'This week in Dubai property'),
+      h('p', {}, 'Checks the news now and puts up to 4 of this week’s stories in one swipe post: one slide per story, each with its publisher and date.'),
+      weekBtn),
+    h('h2', {}, 'Ready-made guides'),
+    h('div', { class: 'swipe-list' }, d.carousels.map(card)),
+    h('h2', {}, 'Made from our post ideas'),
+    h('p', { class: 'small' }, 'Each of these turns one of our post ideas into a swipe post, one point per slide.'),
+    h('div', { class: 'swipe-list' }, (d.from_topics || []).map(card)));
 }
 
 function viewHelp() {
