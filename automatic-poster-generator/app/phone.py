@@ -54,6 +54,26 @@ async def handle(method: str, url: str, headers: list, body: bytes | None) -> di
         return {"status": r.status_code, "headers": list(r.headers.multi_items()), "body": r.content}
 
 
+async def handle_js(method: str, url: str, headers_json: str, body) -> dict:
+    """Same as handle(), called from the browser worker (headers as JSON, body as a JS array)."""
+    data = body.to_bytes() if body is not None and hasattr(body, "to_bytes") else body
+    r = await handle(method, url, json.loads(headers_json), data)
+    return _for_js(r)
+
+
+def _for_js(r: dict) -> dict:
+    """Plain values the browser can use directly (bytes become a Uint8Array)."""
+    try:
+        from pyodide.ffi import to_js
+        from js import Uint8Array
+    except ImportError:  # normal Python (tests)
+        return r
+    out = dict(r)
+    if isinstance(out.get("body"), (bytes, bytearray)):  # a copy the browser owns
+        out["body"] = Uint8Array.new(to_js(memoryview(out["body"])))
+    return out
+
+
 def ready() -> bool:
     """True once the phone has a copy of the laptop's data."""
     return _base_db().exists() and _work_db().exists()
@@ -77,6 +97,7 @@ def pending() -> dict:
     base_files = _base_files()
     new_files = [r for r, s in sync.list_files().items() if base_files.get(r) != s]
     return {"ready": True, "rows": len(items), "files": len(new_files),
+            "things": sum(1 for i in items if i["table"] not in sync.BOOKKEEPING),
             "posts": sum(1 for i in items if i["table"] == "posts")}
 
 
@@ -100,6 +121,15 @@ def push_body() -> dict | None:
         files.append(("file", (rel, sync.file_root(rel).read_bytes(), "application/octet-stream")))
     req = httpx.Request("POST", "http://laptop/api/sync/push", files=files)
     return {"content_type": req.headers["content-type"], "body": req.read(), "rows": len(items), "files": len(new_files)}
+
+
+def push_body_js():
+    b = push_body()
+    return _for_js(b) if b else None
+
+
+def take_snapshot_js(data) -> dict:
+    return take_snapshot(data.to_bytes() if hasattr(data, "to_bytes") else data)
 
 
 def take_snapshot(data: bytes) -> dict:

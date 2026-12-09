@@ -69,8 +69,12 @@ async function api(method, url, body, isForm) {
     else { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
   }
   let r;
-  try { r = await fetch(url, opts); }
-  catch (e) { throw new ApiError('Cannot reach the laptop. Is the app still running, and are you on the same Wi‑Fi?'); }
+  const NET = window.GEP_NET;
+  try { r = await (NET && NET.supported ? NET.fetch(url, opts) : fetch(url, opts)); }
+  catch (e) {
+    if (NET && NET.mode === 'away') throw new ApiError(e.message);
+    throw new ApiError('Cannot reach the laptop. Is the app still running, and are you on the same Wi‑Fi?');
+  }
   if (r.status === 401) {
     if (location.hash !== '#/pair') location.hash = '#/pair';
     throw new ApiError('Please connect with the PIN first.');
@@ -181,6 +185,7 @@ async function route() {
   location.hash = '#/';
 }
 window.addEventListener('hashchange', route);
+if (window.GEP_NET) window.GEP_NET.isEditing = () => Editor.dirty;
 window.addEventListener('beforeunload', (e) => { if (Editor.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 // --------------------------------------------------------------------- home
@@ -970,7 +975,7 @@ async function viewPosts() {
         h('span', { class: 'small' }, p.posted_date ? 'Posted ' + fmtDate(p.posted_date) : (p.planned_date ? 'Planned for ' + fmtDate(p.planned_date) : 'Saved ' + fmtDate(p.updated_at)))))));
   };
   setView(backLink('#/', 'Home'), h('h1', {}, 'My saved posts'),
-    h('p', { class: 'small' }, 'Everything here is stored on the laptop, so it is the same on your phone and laptop.'), tabs, grid);
+    h('p', { class: 'small' }, window.GEP_NET && GEP_NET.mode === 'away' ? 'The laptop is off: these are the copies on this phone. New posts and changes go to the laptop when it is on again.' : 'Everything here is stored on the laptop, so it is the same on your phone and laptop.'), tabs, grid);
   draw();
 }
 
@@ -1288,6 +1293,46 @@ async function viewNews() {
 }
 
 // ---------------------------------------------------------------- settings
+// Away mode: the phone keeps working while the laptop is off (static/phone/away.js).
+function awaySection(st, net) {
+  const NET = window.GEP_NET || {};
+  const inner = h('div', { class: 'inner' });
+  const box = h('details', { class: 'section', open: NET.mode === 'away' }, h('summary', {}, '📴 Use the phone when the laptop is off'), inner);
+  if (st.is_laptop) {
+    const ts = net && net.tailscale_url;
+    inner.append(
+      h('p', {}, 'The phone can keep a copy of the app and your posts, so it still works when this laptop is off. When the laptop is back on, the phone sends what it made, and the laptop keeps everything: nothing is overwritten.'),
+      ts ? h('div', {},
+        h('p', {}, 'On the phone, open this secure address (the Tailscale app must be on, on both devices), enter the PIN, then add it to the home screen:'),
+        net.tailscale_qr ? h('img', { class: 'qr', src: net.tailscale_qr, alt: 'QR code with the secure address' }) : null,
+        h('p', {}, h('strong', {}, ts)),
+        h('p', { class: 'small' }, 'If that address does not open, run “Turn on phone away mode.bat” once on this laptop (see the README).'))
+        : h('div', { class: 'notice info' }, 'Set up the free Tailscale app first (once): see “Phone away mode” in the README. Then this box shows the secure address for the phone.'));
+    return box;
+  }
+  if (!NET.supported) {
+    inner.append(h('p', {}, 'This phone is using the home Wi‑Fi address, which only works while the laptop is on. To keep working when the laptop is off, open the app with the secure Tailscale address shown in Settings on the laptop (ask whoever set up the app), then add it to the home screen.'));
+    return box;
+  }
+  const status = h('p', {}, NET.ready
+    ? ['✅ This phone is ready. Last brought in step with the laptop: ', h('strong', {}, NET.lastSync ? fmtDateTime(NET.lastSync) : '—'), '.']
+    : '⏳ This phone has not taken its copy yet. Tap the button below while the laptop is on.');
+  const btn = h('button', { class: 'btn primary', onclick: async () => {
+    btn.disabled = true; btn.textContent = 'Working… (the first time can take a minute)';
+    const r = await NET.syncNow();
+    toast(r.ok ? (r.message || 'This phone is ready ✓') : r.message, 7000);
+    viewSettings();
+  } }, NET.ready ? 'Bring in step now' : 'Get this phone ready now');
+  inner.append(status,
+    h('ul', { class: 'small' },
+      h('li', {}, 'When the laptop is off, the app opens on this phone by itself and you can make, change and download posters.'),
+      h('li', {}, 'News cannot be checked while the laptop is off; ideas use the news saved last time and evergreen topics. AI pictures and short videos also need the laptop.'),
+      h('li', {}, 'When the laptop is on again, open the app: your phone changes are sent automatically. If a post was changed in both places, both versions are kept.'),
+      h('li', {}, 'Use the app from the home‑screen icon, so the phone keeps its copy safe.')),
+    btn);
+  return box;
+}
+
 async function viewSettings() {
   const st = await loadStatus();
   const s = st.settings;
@@ -1322,6 +1367,7 @@ async function viewSettings() {
         ta('preferred_areas', 'Areas, price ranges and projects we focus on', ''),
         h('button', { class: 'btn', onclick: saveCompany }, 'Save notes'))),
   ];
+  if (!local) sections.splice(1, 0, awaySection(st));
   if (local) {
     const net = await GET('/api/admin/network');
     sections.splice(1, 0, h('details', { class: 'section', open: true }, h('summary', {}, '📱 Connect phone'),
@@ -1342,6 +1388,7 @@ async function viewSettings() {
         h('button', { class: 'btn small', onclick: async () => { if (confirm('Make a new PIN? Connected phones will need to enter the new PIN.')) { await POST('/api/admin/pin/reset'); viewSettings(); } } }, 'Make a new PIN'),
         h('h3', {}, 'Add to the phone’s home screen'),
         h('p', { class: 'small' }, 'iPhone (Safari): tap the Share button, then “Add to Home Screen”. Android (Chrome): tap ⋮, then “Add to Home screen”.'))));
+    sections.splice(2, 0, awaySection(st, net));
     sections.push(await newsSettings(), await aiSettings(st), backupSection(net));
   } else {
     sections.push(h('div', { class: 'notice info' }, 'Some settings (phone connection, news sources, AI pictures, backups) can only be changed on the laptop.'));

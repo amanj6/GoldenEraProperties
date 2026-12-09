@@ -122,7 +122,7 @@ def test_both_changed_keeps_both_and_retry_is_safe(dev, client):
     for attempt in range(2):  # the second send is what happens if the answer got lost
         r = client.post("/api/sync/push", content=body["body"], headers={"content-type": body["content_type"]})
         assert r.status_code == 200
-        assert r.json()["copies"] == ["the post “Laptop post (phone copy)”"]
+        assert r.json()["copies"] == ["the post “Laptop post”"]
         assert r.json().get("repeat", False) is (attempt == 1)
     posts = client.get("/api/posts").json()["posts"]
     assert len(posts) == 2
@@ -179,6 +179,28 @@ def test_push_refuses_private_settings_and_bad_file_names(dev, client):
     assert not list(config.DATA_DIR.parent.glob("evil.jpg"))
 
 
+def test_big_photo_folders_come_in_batches(dev, client, monkeypatch):
+    a_post(client)
+    for i in range(5):
+        (dev.laptop_photos / "Team").mkdir(parents=True, exist_ok=True)
+        (dev.laptop_photos / "Team" / f"p{i}.jpg").write_bytes(jpeg_bytes((400, 400)))
+    size = (dev.laptop_photos / "Team" / "p0.jpg").stat().st_size
+    monkeypatch.setattr(sync, "SNAPSHOT_FILE_BUDGET", size * 2)
+    rounds = 0
+    while True:
+        dev.as_phone()
+        have = json.loads(phone.have_files())
+        dev.as_laptop()
+        snap = client.post("/api/sync/snapshot", json={"have": have}).content
+        dev.as_phone()
+        got = phone.take_snapshot(snap)
+        rounds += 1
+        if not got["partial"]:
+            break
+    assert rounds == 3 and len(list(photo_lib.MY_DIR.rglob("*.jpg"))) == 5
+    assert phone.pending()["files"] == 0
+
+
 def test_snapshot_has_no_private_parts(dev, client):
     client.post("/api/pair", json={"pin": "x"})
     db.insert("sessions", {"token": "secret-token", "created_at": db.now_iso(), "label": "phone"})
@@ -194,7 +216,7 @@ def test_snapshot_has_no_private_parts(dev, client):
     assert c.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
     keys = {r[0] for r in c.execute("SELECT key FROM settings")}
     assert not keys & {"pairing_pin", "_feed_cache"}
-    assert all(n in ("golden_era.db", "files.json") or n.startswith("files/") for n in z.namelist())
+    assert all(n in ("golden_era.db", "files.json", "info.json") or n.startswith("files/") for n in z.namelist())
 
 
 def test_news_dismissed_on_phone_is_kept_when_laptop_also_changed_it(dev, client):

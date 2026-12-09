@@ -3,6 +3,12 @@
 **Start:** double-click **Golden Era Posters** on the laptop desktop. Leave the small black
 window open. On the phone, tap the Golden Era icon (same Wi‑Fi as the laptop).
 
+**Laptop off?** If phone away mode is set up, the phone app still opens and shows a yellow bar
+*"Laptop off – working on this phone"*. Make posters as usual. Next time the laptop is on,
+open the app and the phone sends everything to the laptop by itself. If a post was changed in
+both places, you will find both: the phone's one says "(phone copy)". News checks, AI pictures
+and videos wait for the laptop.
+
 ## Make today's post (about 5 minutes)
 
 1. Press **What should I post today?** The app first checks the news, then shows **4 posters**.

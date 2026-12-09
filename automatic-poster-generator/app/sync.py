@@ -41,6 +41,8 @@ from .content import photos as photo_lib
 SYNC_TABLES = {"settings": "key", "assets": "id", "posts": "id", "news_items": "id", "topic_usage": "topic_id",
                "replies": "id", "testimonials": "id", "team": "id", "deals": "id"}
 COPY_ON_CONFLICT = {"posts", "testimonials", "team", "deals"}
+# Counters the app updates by itself (e.g. when showing ideas): synced, but not "your changes".
+BOOKKEEPING = {"news_items", "topic_usage"}
 # Settings a phone may change (the same ones it may change through the normal screens).
 PHONE_SETTING_KEYS = {"company_name", "phone", "email", "website", "wordmark_1", "wordmark_2", "wordmark_3",
                       "onboarding_done", "audience_notes", "customer_questions", "preferred_areas", "export_format",
@@ -54,6 +56,7 @@ MY_PHOTOS = "my-photos"
 FILE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bin"}
 MAX_FILE_BYTES = 40 * 1024 * 1024
 MAX_PUSH_BYTES = 400 * 1024 * 1024
+SNAPSHOT_FILE_BUDGET = 40 * 1024 * 1024  # pictures per snapshot; the phone asks again for the rest
 
 SYNC_LOG_SQL = "CREATE TABLE IF NOT EXISTS sync_log (push_id TEXT PRIMARY KEY, at TEXT, report TEXT)"
 
@@ -187,7 +190,7 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
         if prev:
             return json.loads(prev[0]) | {"repeat": True}
 
-        report = {"applied": 0, "copies": [], "kept_laptop": [], "files": 0, "files_kept": 0}
+        report = {"applied": 0, "things": 0, "copies": [], "kept_laptop": [], "files": 0, "files_kept": 0}
         # 1) pictures first, so every row that mentions one finds it
         for rel, data in files.items():
             target = file_root(rel)
@@ -236,6 +239,7 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
                         if table == "posts":
                             touched_posts.add(key)
                     report["applied"] += 1
+                    report["things"] += table not in BOOKKEEPING
                     continue
                 # both sides changed it
                 if phone is None:  # phone removed it, laptop changed it: keep the laptop's
@@ -259,7 +263,7 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
                         copy["version"] = 1
                         touched_posts.add(copy[kname])
                     _upsert(c, table, copy, cols)
-                    report["copies"].append(_describe(table, copy))
+                    report["copies"].append(_describe(table, current))
                 elif table in ("news_items", "topic_usage"):
                     _upsert(c, table, _merge_counter(table, cur_n, phone_n), cols)
                     report["applied"] += 1
@@ -289,9 +293,10 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
 
 # ------------------------------------------------------------ snapshot
 
-def make_snapshot(have: dict[str, int] | None = None) -> bytes:
+def make_snapshot(have: dict[str, int] | None = None, budget: int | None = None) -> bytes:
     """Laptop side: database copy (without private parts) + pictures the phone lacks."""
     have = have or {}
+    budget = budget or SNAPSHOT_FILE_BUDGET
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "golden_era.db"
         dst = sqlite3.connect(copy)
@@ -312,12 +317,18 @@ def make_snapshot(have: dict[str, int] | None = None) -> bytes:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(copy, "golden_era.db")
             z.writestr("files.json", json.dumps(files))
+            sent, partial = 0, False
             for rel, size in files.items():
                 if have.get(rel) == size:
+                    continue
+                if sent and sent + size > budget:
+                    partial = True  # the rest comes with the next request
                     continue
                 target = file_root(rel)
                 if target is not None:
                     z.write(target, "files/" + rel, compress_type=zipfile.ZIP_STORED)
+                    sent += size
+            z.writestr("info.json", json.dumps({"partial": partial}))
         return buf.getvalue()
 
 
@@ -328,6 +339,7 @@ def read_snapshot(data: bytes, data_dir: Path, base_dir: Path) -> dict:
         if "golden_era.db" not in names or "files.json" not in names:
             raise SyncError("The laptop sent an incomplete copy.")
         files = json.loads(z.read("files.json"))
+        partial = bool(json.loads(z.read("info.json")).get("partial")) if "info.json" in names else False
         added = 0
         for n in names:
             if not n.startswith("files/") or n.endswith("/"):
@@ -349,7 +361,7 @@ def read_snapshot(data: bytes, data_dir: Path, base_dir: Path) -> dict:
         tmp.write_bytes(db_bytes)
         os.replace(tmp, d / "golden_era.db")
     (base_dir / "files.json").write_text(json.dumps(files))
-    return {"files_added": added, "files_total": len(files)}
+    return {"files_added": added, "files_total": len(files), "partial": partial}
 
 
 def remove_tree(path: Path) -> None:

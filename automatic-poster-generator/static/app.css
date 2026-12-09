@@ -241,3 +241,11 @@ video.reel { display: block; width: 270px; max-width: 100%; aspect-ratio: 9 / 16
 .pal-pick .swatch { display: inline-flex; width: 40px; height: 40px; border-radius: 10px; align-items: flex-end; justify-content: flex-end; }
 .pal-pick .swatch i { display: block; width: 14px; height: 14px; border-radius: 4px; margin: 4px; }
 .editor > *, .grid2 > * { min-width: 0; }   /* wide slide strip must not stretch the column on phones */
+
+/* away mode banner (static/phone/away.js) */
+.away-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 16px;
+  font-size: 1rem; line-height: 1.4; border-bottom: 1px solid rgba(0,0,0,.08); }
+.away-bar.away { background: #FFF4D6; color: #4A3A10; }
+.away-bar.busy { background: #E7EEF9; color: #13294B; }
+.away-bar.done { background: #E6F4EA; color: #1E4620; }
+.away-bar .btn { margin-left: auto; }
