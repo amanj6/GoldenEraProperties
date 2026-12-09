@@ -5,15 +5,19 @@ import copy
 import random
 from datetime import datetime, timedelta, timezone
 
-from . import db
+from . import db, trust
 from .content import photos as photo_lib
+from .content.carousels import CAROUSELS
 from .content.library import CATEGORY_NAMES, TOPICS
 from .news import drafts
 from .news import service as news
-from .render.palettes import PALETTES
+from .render.palettes import PALETTES, signature as signature_palettes
 
 PALETTE_IDS = list(PALETTES)
-WASH_LAYOUTS = {"insight", "checklist", "services"}
+# layouts with a full-bleed photo and a colour wash: light colours hide the photo, so use dark ones
+DARK_PHOTO_LAYOUTS = {"insight", "checklist", "services", "skyline", "cover", "step", "stat", "end", "deal",
+                      "testimonial", "review"}
+TRUST_LAYOUTS = {"testimonial", "review", "team", "deal"}
 PHOTO_GENS = ["skyline_dusk", "skyline_night", "skyline_day", "waterfront", "dunes"]
 PATTERN_GENS = ["geometric", "arches", "gold_waves", "marble"]
 LAYOUT_BG = {
@@ -51,6 +55,7 @@ class _Picker:
 
     def __init__(self, rng: random.Random):
         self.rng = rng
+        self.signature = signature_palettes(db.get_settings())
         recent = _recent_posts()
         self.recent_layouts = [r["composition"].get("layout") for r in recent[:3]]
         self.recent_palettes = [r["composition"].get("palette") for r in recent[:3]]
@@ -69,9 +74,13 @@ class _Picker:
         return choice
 
     def palette(self, dark_only: bool = False) -> str:
-        ids = [p for p in PALETTE_IDS if PALETTES[p]["dark"]] if dark_only else PALETTE_IDS
+        base = self.signature
+        ids = ([p for p in base if PALETTES[p]["dark"]] or [p for p in PALETTE_IDS if PALETTES[p]["dark"]]) if dark_only else base
         pool = [p for p in ids if p not in self.used_palettes and p not in self.recent_palettes] or \
                [p for p in ids if p not in self.used_palettes] or ids
+        light = [p for p in pool if not PALETTES[p]["dark"]]
+        if light and not dark_only and self.rng.random() < 0.7:
+            pool = light   # light colours only suit layouts without a photo wash: use them there
         choice = self.rng.choice(pool)
         self.used_palettes.add(choice)
         return choice
@@ -90,7 +99,7 @@ def use_photo(comp: dict, picker: "_Picker", text: str, category: str | None) ->
     p = photo_lib.choose(text, category, picker.rng, picker.used_photos | picker.recent_photos)
     picker.used_photos.add(p["id"])
     comp["background"] = {"kind": "photo", "photo_id": p["id"]}
-    if comp["layout"] in WASH_LAYOUTS and not PALETTES[comp["palette"]]["dark"]:
+    if comp["layout"] in DARK_PHOTO_LAYOUTS and not PALETTES[comp["palette"]]["dark"]:
         # these layouts lay a colour wash over the photo; on light colours the photo disappears
         picker.used_palettes.discard(comp["palette"])
         comp["palette"] = picker.palette(dark_only=True)
@@ -100,7 +109,7 @@ def use_photo(comp: dict, picker: "_Picker", text: str, category: str | None) ->
 def news_idea(item: dict, picker: _Picker, rng: random.Random) -> dict:
     d = drafts.news_text(item)
     layout = picker.layout(["insight"] if d["figure"] else ["editorial", "skyline", "insight"])
-    comp = base_comp(layout, picker.palette(), picker.gen(layout, ["skyline_dusk", "geometric"]),
+    comp = base_comp(layout, picker.palette(layout in DARK_PHOTO_LAYOUTS), picker.gen(layout, ["skyline_dusk", "geometric"]),
                      rng.randint(1, 9999), d["text"])
     use_photo(comp, picker, f"{item['title']} {item.get('summary', '')}", "news")
     cap, tags = drafts.news_caption(item)
@@ -121,7 +130,7 @@ def news_idea(item: dict, picker: _Picker, rng: random.Random) -> dict:
 
 def topic_idea(t: dict, picker: _Picker, rng: random.Random, why: str) -> dict:
     layout = picker.layout(t["layouts"] or list(LAYOUT_BG))
-    comp = base_comp(layout, picker.palette(), picker.gen(layout, t["backgrounds"]), rng.randint(1, 9999),
+    comp = base_comp(layout, picker.palette(layout in DARK_PHOTO_LAYOUTS), picker.gen(layout, t["backgrounds"]), rng.randint(1, 9999),
                      topic_text(t))
     use_photo(comp, picker, " ".join(str(t.get(k) or "") for k in ("area", "headline", "accent", "body", "photo_hint")),
               t["category"])
@@ -140,6 +149,113 @@ def topic_idea(t: dict, picker: _Picker, rng: random.Random, why: str) -> dict:
         "review": {"status": "needs_review", "label": "Check the dated figures against the source"} if src else None,
         "composition": comp, "caption": t["caption"], "hashtags": list(t["hashtags"]),
         "topic_id": t["id"], "news_id": None, "art": t.get("art") or None,
+    }
+
+
+def carousel_idea(c: dict, picker: _Picker, rng: random.Random, why: str) -> dict:
+    comp = base_comp("cover", picker.palette(dark_only=True), "skyline_dusk", rng.randint(1, 9999), {})
+    comp["slides"] = copy.deepcopy(c["slides"])
+    use_photo(comp, picker, f"{c['photo']} {c['title']}", c["category"])
+    n = len(comp["slides"])
+    return {
+        "key": f"carousel:{c['id']}", "kind": "carousel",
+        "label": f"Swipe post · {n} slides" + (" – add your figures" if c.get("template") else ""),
+        "category": c["category"], "category_name": CATEGORY_NAMES[c["category"]], "title": c["title"],
+        "why": why, "audience": c["audience"], "source": None,
+        "review": {"status": "needs_review", "label": "Replace every [placeholder] with figures from the source"}
+        if c.get("template") else None,
+        "composition": comp, "caption": c["caption"], "hashtags": list(c["hashtags"]),
+        "topic_id": c["id"], "news_id": None, "art": None, "slides": n,
+    }
+
+
+def _pick_carousel(rng: random.Random) -> tuple[dict, str] | None:
+    usage = {u["topic_id"]: u for u in db.query("SELECT * FROM topic_usage")}
+    recent = {r["topic_id"] for r in _recent_posts(20) if r.get("topic_id")}
+    best = None
+    for c in CAROUSELS.values():
+        if c.get("template") or c["id"] in recent:
+            continue
+        u = usage.get(c["id"]) or {}
+        score = rng.random() + (1.0 if not u.get("last_suggested") else 0.0) - 0.2 * (u.get("suggested_count") or 0)
+        if best is None or score > best[0]:
+            best = (score, c)
+    if not best:
+        return None
+    return best[1], "Swipe posts get more engagement than single pictures and people save them for later"
+
+
+def _days_since_trust_post() -> int | None:
+    rows = db.query("SELECT composition, created_at FROM posts WHERE deleted=0 ORDER BY created_at DESC LIMIT 60")
+    for r in rows:
+        if (r["composition"] or {}).get("layout") in TRUST_LAYOUTS:
+            then = datetime.fromisoformat(r["created_at"])
+            return int((datetime.now(timezone.utc) - then).total_seconds() // 86400)
+    return None
+
+
+def trust_comp(kind: str, item: dict, picker: _Picker, rng: random.Random, settings: dict) -> tuple[dict, str, str]:
+    """Composition, title and caption for a trust post. kind: testimonial | team | deal."""
+    company = settings.get("company_short") or "Golden Era Properties"
+    if kind == "testimonial":
+        google = item.get("source") == "google"
+        layout = "review" if google else "testimonial"
+        text = {"quote": item["quote"], "name": item.get("name") or "", "context": item.get("context") or "",
+                "cta": "Talk to our team"}
+        if google and item.get("rating"):
+            text.update(rating=item["rating"], rating_source="google")
+        comp = base_comp(layout, picker.palette(dark_only=True), "skyline_night", rng.randint(1, 9999), text)
+        if layout == "testimonial":
+            use_photo(comp, picker, item.get("context") or "", "company")
+        who = item.get("name") or "our client"
+        caption = (f"“{item['quote']}”\n\n– {who}" + (f", {item['context']}" if item.get("context") else "") +
+                   "\n\nThank you for trusting us. Planning a move or an investment in Dubai? Message us.")
+        return comp, f"Client story: {who}", caption
+    if kind == "team":
+        text = {"name": item["name"], "role": item.get("role") or "", "languages": item.get("languages") or "",
+                "brn": item.get("brn") or "", "cta": "Message us"}
+        comp = base_comp("team", picker.palette(), "skyline_night", rng.randint(1, 9999), text)
+        if item.get("photo_id"):
+            comp["portrait"] = {"photo_id": item["photo_id"]}
+        first = item["name"].split()[0]
+        caption = (f"Meet {item['name']}" + (f", {item['role']}" if item.get("role") else "") + f" at {company}." +
+                   (f" {first} speaks {item['languages']}." if item.get("languages") else "") +
+                   f"\n\nMessage us to talk to {first} about buying, selling or renting in Dubai.")
+        return comp, f"Meet the team: {item['name']}", caption
+    head = trust.deal_headline(item)
+    details = " · ".join(x for x in (item.get("property_type"), item.get("month")) if x)
+    text = {"kicker": "Deal closed", "headline": head, "details": details,
+            "body": "Thank you to our client for their trust.", "cta": "Talk to our team"}
+    comp = base_comp("deal", picker.palette(dark_only=True), "skyline_dusk", rng.randint(1, 9999), text)
+    use_photo(comp, picker, item.get("area") or "", "location")
+    caption = (f"{head}" + (f": {details}" if details else "") + ".\n\nThank you to our client for trusting us. "
+               "Thinking of buying, selling or renting? Message us.")
+    return comp, head, caption
+
+
+def trust_idea(picker: _Picker, rng: random.Random, settings: dict) -> dict | None:
+    """One trust post (client story, team member or closed deal) when the library has
+    something with consent that has not been used recently."""
+    options = [(k, t) for k, t in (("testimonial", "testimonials"), ("deal", "deals"), ("team", "team"))
+               if trust.available(t)]
+    if not options:
+        return None
+    kind, table = options[0] if len(options) == 1 else rng.choice(options[:2]) if rng.random() < 0.8 else options[-1]
+    item = trust.available(table)[0]
+    comp, title, caption = trust_comp(kind, item, picker, rng, settings)
+    days = _days_since_trust_post()
+    why = ("Trust post: reputation is the main reason people choose an agent" +
+           (f" · last one {days} days ago" if days is not None else " · you have not posted one yet"))
+    return {
+        "key": f"trust:{table}:{item['id']}", "kind": "trust", "label": {"testimonial": "Client story",
+                                                                          "deal": "Deal closed",
+                                                                          "team": "Meet the team"}[kind],
+        "category": "company", "category_name": CATEGORY_NAMES["company"], "title": title, "why": why,
+        "audience": "Everyone who is choosing an agent", "source": {"trust": {"table": table, "id": item["id"]}},
+        "review": None, "composition": comp, "caption": caption,
+        "hashtags": ["#GoldenEraProperties", "#DubaiRealEstate", "#ClientStories" if kind == "testimonial"
+                     else "#MeetTheTeam" if kind == "team" else "#DealClosed"],
+        "topic_id": None, "news_id": None, "art": None,
     }
 
 
@@ -205,6 +321,14 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
             ideas.append(news_idea(item, picker, rng))
             used_titles.add(nt)
             publishers.add(item["publisher"])
+    # a swipe post and (when the trust library has material) a trust post, then evergreen ideas
+    pick = _pick_carousel(rng)
+    if pick and len(ideas) < 4:
+        ideas.append(carousel_idea(pick[0], picker, rng, pick[1]))
+    if len(ideas) < 4:
+        t_idea = trust_idea(picker, rng, settings)
+        if t_idea:
+            ideas.append(t_idea)
     # fill with evergreen ideas from different categories
     wanted_order = ["company", "education", "location", "market"]
     rng.shuffle(wanted_order)
@@ -279,6 +403,43 @@ QUESTION_SETS = {
 }
 
 
+QUESTION_HINTS = {
+    "What could this mean for my budget?": "Check which period the figures cover, then compare them with homes of your size in your area.",
+    "Which areas should I compare?": "Pick two or three areas that fit your commute and budget, then compare like with like.",
+    "What should I check before deciding?": "Service charges, payment terms and recent sales in the same building.",
+    "Which stage is the project at?": "Announced, approved, under construction or open: each means something different.",
+    "When is it expected to open?": "Look for the official expected date, and remember dates can move.",
+    "How might it change my commute?": "Map your daily journey today, and with the new link once it opens.",
+    "Which figures matter for my plans?": "Buyers, sellers and landlords each need different numbers.",
+    "Which period do they cover?": "A figure for last year or last quarter describes the past, not today.",
+    "How does my area compare?": "City-wide figures can hide big differences between areas.",
+}
+
+
+def news_questions_carousel(item: dict, picker: _Picker, rng: random.Random, src_line: str, source: dict) -> dict:
+    headline, qs = QUESTION_SETS.get(item.get("category") or "property", QUESTION_SETS["property"])
+    pub = item.get("publisher", "the news")
+    slides = [{"layout": "cover", "text": {"kicker": "After the news", "headline": headline,
+                                           "accent": f"{len(qs)} questions to ask", "body": src_line}}]
+    for q in qs:
+        slides.append({"layout": "step", "text": {"headline": q, "body": QUESTION_HINTS.get(q, "")}})
+    slides.append({"layout": "end", "text": {"headline": "Questions?", "accent": "Message us",
+                                             "body": "We can help you read the news for your situation.",
+                                             "cta": "Save this post"}})
+    comp = base_comp("cover", picker.palette(True), "skyline_dusk", rng.randint(1, 9999), {})
+    comp["slides"] = slides
+    use_photo(comp, picker, item["title"], "education")
+    return {"key": f"derived-c:{item['id']}", "kind": "derived", "angle": "Swipe post: questions to ask",
+            "category": "education", "category_name": CATEGORY_NAMES["education"],
+            "title": f"{headline} {len(qs)} questions to ask", "composition": comp,
+            "caption": (f"{headline} After recent news from {pub}, swipe for {len(qs)} good questions to ask before "
+                        "you decide.\n\n" + "\n".join(f"• {x}" for x in qs) +
+                        "\n\nSave this post, and message us with your questions."),
+            "hashtags": ["#DubaiProperty", "#BuyerQuestions", "#GoldenEraProperties"], "source": source,
+            "review": {"status": "needs_review", "label": "Check the questions still fit the story"},
+            "news_id": item["id"], "topic_id": None, "slides": len(slides)}
+
+
 def derive_from_news(item: dict, settings: dict, rng: random.Random | None = None) -> list[dict]:
     rng = rng or random.Random()
     picker = _Picker(rng)
@@ -294,7 +455,7 @@ def derive_from_news(item: dict, settings: dict, rng: random.Random | None = Non
         q_text["body"] = " · ".join(qs[:2])
     q = {"key": f"derived-q:{item['id']}", "kind": "derived", "angle": "Buyer questions", "category": "education",
          "category_name": CATEGORY_NAMES["education"], "title": headline,
-         "composition": use_photo(base_comp(q_layout, picker.palette(), picker.gen(q_layout, ["geometric"]), rng.randint(1, 9999), q_text),
+         "composition": use_photo(base_comp(q_layout, picker.palette(q_layout in DARK_PHOTO_LAYOUTS), picker.gen(q_layout, ["geometric"]), rng.randint(1, 9999), q_text),
                                   picker, item["title"], "education"),
          "caption": (f"{headline} After recent news from {pub}, here are a few good questions to ask before you decide:\n\n"
                      + "\n".join(f"• {x}" for x in qs) + "\n\nSend us your questions and we will help you find the answers."),
@@ -308,13 +469,14 @@ def derive_from_news(item: dict, settings: dict, rng: random.Random | None = Non
               "cta": "Message us", "source_line": src_line}
     s = {"key": f"derived-s:{item['id']}", "kind": "derived", "angle": "Our services", "category": "company",
          "category_name": CATEGORY_NAMES["company"], "title": "Questions about the news?",
-         "composition": use_photo(base_comp(s_layout, picker.palette(), picker.gen(s_layout, ["marble"]), rng.randint(1, 9999), s_text),
+         "composition": use_photo(base_comp(s_layout, picker.palette(s_layout in DARK_PHOTO_LAYOUTS), picker.gen(s_layout, ["marble"]), rng.randint(1, 9999), s_text),
                                   picker, item["title"], "company"),
          "caption": (f"Seen the latest property news from {pub}? Headlines can be hard to read: which period do the figures "
                      "cover, and does it affect your area?\n\nMessage us and we will talk it through with you."),
          "hashtags": ["#DubaiRealEstate", "#PropertyAdvice", "#GoldenEraProperties"], "source": out[0]["source"],
          "review": None, "news_id": item["id"], "topic_id": None}
-    return out + [q, s]
+    c = news_questions_carousel(item, picker, rng, src_line, out[0]["source"])
+    return out + [q, s, c]
 
 
 def derive_from_developer(post: dict, settings: dict, project_name: str = "", rng: random.Random | None = None) -> list[dict]:
@@ -329,7 +491,7 @@ def derive_from_developer(post: dict, settings: dict, project_name: str = "", rn
                    "cta": "Ask us for details"}
     teaser = {"key": f"derived-t:{post['id']}", "kind": "derived", "angle": "Project teaser", "category": "developer",
               "category_name": CATEGORY_NAMES["developer"], "title": f"Interested in {name}?",
-              "composition": use_photo(base_comp(t_layout, picker.palette(), picker.gen(t_layout, ["skyline_dusk"]), rng.randint(1, 9999), teaser_text),
+              "composition": use_photo(base_comp(t_layout, picker.palette(t_layout in DARK_PHOTO_LAYOUTS), picker.gen(t_layout, ["skyline_dusk"]), rng.randint(1, 9999), teaser_text),
                                        picker, name, "developer"),
               "caption": (f"Interested in {name}? We can share the official project details and explain the current "
                           "offer terms, payment plan and timeline.\n\nMessage us for details."),

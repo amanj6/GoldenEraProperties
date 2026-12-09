@@ -214,3 +214,30 @@ table.simple th, table.simple td { border-bottom: 1px solid var(--line); padding
 
 .inner h4 { margin: 14px 0 8px; font-size: 1rem; }
 .inner code { word-break: break-all; font-size: .85em; }
+
+/* round 2: swipe posts, trust library, video */
+.badge.swipe { background: #EAF0FA; color: #15305e; border-color: #b6c7e6; }
+.badge.trust { background: var(--gold-soft); color: var(--gold-dark); border-color: #e2cd94; }
+.slide-strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; }
+.slide-strip:empty, .slide-tools:empty { display: none; }
+.slide-thumb { position: relative; flex: 0 0 auto; width: 72px; padding: 0; border: 3px solid transparent; border-radius: 8px;
+  background: none; cursor: pointer; }
+.slide-thumb img { display: block; width: 100%; border-radius: 5px; }
+.slide-thumb span { position: absolute; left: 4px; top: 4px; background: rgba(0,0,0,.65); color: #fff; font-size: .75rem;
+  font-weight: 700; padding: 1px 6px; border-radius: 999px; }
+.slide-thumb[aria-pressed="true"] { border-color: var(--gold); }
+.slide-tools { align-items: center; margin-bottom: 8px; }
+.slide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.slide-grid figure { margin: 0; }
+.slide-grid img { width: 100%; border-radius: 8px; border: 1px solid var(--line); }
+.slide-grid figcaption { font-size: .85rem; text-align: center; font-weight: 700; }
+video.reel { display: block; width: 270px; max-width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 12px; margin: 10px 0; }
+.trust-list, .swipe-list { display: grid; gap: 12px; margin-bottom: 16px; }
+.swipe-list { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.trust-item { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; }
+.trust-item .badge { margin-top: 6px; }
+.pal-list { display: grid; gap: 8px; margin-bottom: 12px; }
+.pal-pick { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.pal-pick .swatch { display: inline-flex; width: 40px; height: 40px; border-radius: 10px; align-items: flex-end; justify-content: flex-end; }
+.pal-pick .swatch i { display: block; width: 14px; height: 14px; border-radius: 4px; margin: 4px; }
+.editor > *, .grid2 > * { min-width: 0; }   /* wide slide strip must not stretch the column on phones */

@@ -15,8 +15,9 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, netinfo, posts, storage, suggest
+from . import backup, auth, config, db, netinfo, posts, storage, suggest, trust
 from .content import photos as photo_lib
+from .content.carousels import CAROUSELS
 from .content.library import CATEGORY_NAMES, TOPICS, counts
 from .content.replies import DEFAULT_REPLIES
 from .news import adapters as news_adapters
@@ -25,7 +26,7 @@ from .news import service as news
 from .providers import images as ai
 from .providers import secrets
 from .render import backgrounds, developer, engine
-from .render.palettes import PALETTES
+from .render.palettes import PALETTES, signature as signature_palettes
 
 VERSION = "1.0.0"
 app = FastAPI(title="Golden Era Posters", version=VERSION, docs_url=None, redoc_url=None)
@@ -68,7 +69,8 @@ PUBLIC_SETTING_KEYS = ["company_name", "phone", "email", "website", "wordmark_1"
                        "onboarding_done", "news_fresh_days", "news_timeout_seconds", "audience_notes",
                        "customer_questions", "preferred_areas", "ai_daily_cap", "ai_max_per_action",
                        "ai_auto_generate", "export_format", "ranking_weights", "news_sources_enabled",
-                       "use_bundled_logo", "logo_asset_id"]
+                       "use_bundled_logo", "logo_asset_id", "signature_palettes", "orn", "whatsapp",
+                       "google_review_url", "show_whatsapp_qr"]
 
 
 def public_settings() -> dict:
@@ -117,6 +119,7 @@ def meta():
     return {
         "layouts": engine.LAYOUTS,
         "palettes": {k: {"name": v["name"], "bg": v["bg"], "gold": v["gold"], "ink": v["ink"]} for k, v in PALETTES.items()},
+        "signature_palettes": signature_palettes(db.get_settings()),
         "backgrounds": backgrounds.GENERATORS, "categories": CATEGORY_NAMES, "topic_counts": counts(),
     }
 
@@ -126,7 +129,8 @@ def meta():
 @app.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
     allowed_keys = {"company_name", "phone", "email", "website", "wordmark_1", "wordmark_2", "wordmark_3",
-                    "onboarding_done", "audience_notes", "customer_questions", "preferred_areas", "export_format"}
+                    "onboarding_done", "audience_notes", "customer_questions", "preferred_areas", "export_format",
+                    "signature_palettes", "orn", "whatsapp", "google_review_url", "show_whatsapp_qr"}
     admin_keys = {"news_fresh_days", "news_timeout_seconds", "ai_daily_cap", "ai_max_per_action", "ai_auto_generate",
                   "ranking_weights", "news_sources_enabled", "use_bundled_logo"}
     vals = {}
@@ -257,11 +261,31 @@ def dismiss(news_id: str):
 def render_preview(body: dict = Body(...)):
     comp = body.get("composition") or {}
     width = max(200, min(1080, int(body.get("width", 540))))
+    slide = body.get("slide")
     try:
-        jpg, info = posts.preview_jpeg(comp, width)
+        jpg, info = posts.preview_jpeg(comp, width, int(slide) if slide is not None else None)
     except Exception as e:  # never crash the editor; report politely
         err(400, f"Could not draw this design ({type(e).__name__}).")
     return {"image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode(), "info": info}
+
+
+@app.post("/api/render/slides")
+def render_slides(body: dict = Body(...)):
+    """Small previews of every slide of a swipe post (for the editor's slide strip)."""
+    comp = body.get("composition") or {}
+    width = max(120, min(540, int(body.get("width", 200))))
+    if not engine.is_carousel(comp):
+        err(400, "This design has no slides.")
+    s = db.get_settings()
+    out = []
+    try:
+        for i in range(len(comp["slides"])):
+            im, info = engine.render_slide(comp, i, s)
+            out.append({"image": "data:image/jpeg;base64," + base64.b64encode(engine.preview_bytes(im, width, 78)).decode(),
+                        "warnings": info["warnings"]})
+    except Exception as e:
+        err(400, f"Could not draw these slides ({type(e).__name__}).")
+    return {"slides": out}
 
 
 # ------------------------------------------------------------------ assets
@@ -310,7 +334,7 @@ def asset_image(asset_id: str, w: int = 400):
 # ------------------------------------------------------------------ photos
 
 AREAS = ["Downtown Dubai", "Dubai Marina", "Palm Jumeirah", "JBR", "Business Bay", "Dubai Creek",
-         "Dubai Creek Harbour", "DIFC", "Sheikh Zayed Road", "Dubai Hills", "Emirates Hills", "Other"]
+         "Dubai Creek Harbour", "DIFC", "Sheikh Zayed Road", "Dubai Hills", "Emirates Hills", "Team", "Other"]
 
 
 @app.get("/api/photos")
@@ -355,6 +379,7 @@ async def photo_upload(file: UploadFile = File(...), area: str = Form("Other"), 
 def _post_out(p: dict) -> dict:
     p = dict(p)
     p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
+    p["has_video"] = posts.video_path(p["id"]).exists()
     return p
 
 
@@ -435,6 +460,146 @@ def download(pid: str):
     except posts.NotReady as e:
         err(400, str(e))
     return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/posts/{pid}/slides/{n}")
+def download_slide(pid: str, n: int):
+    try:
+        data, name, mime = posts.slide_bytes(pid, n)
+    except posts.NotReady as e:
+        err(400, str(e))
+    except KeyError:
+        err(404, "That slide does not exist.")
+    return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/posts/{pid}/video")
+def make_video(pid: str):
+    from .render import video
+    if not posts.get(pid):
+        err(404, "Not found")
+    try:
+        path = posts.make_video(pid)
+    except posts.NotReady as e:
+        err(400, str(e))
+    except video.VideoUnavailable as e:
+        err(400, str(e))
+    except Exception as e:
+        err(500, f"The video could not be made ({type(e).__name__}). The posters still work.")
+    return {"ok": True, "url": f"/api/posts/{pid}/video", "size_kb": path.stat().st_size // 1024}
+
+
+@app.get("/api/posts/{pid}/video")
+def get_video(pid: str, download: bool = False):
+    path = posts.video_path(pid)
+    p = posts.get(pid)
+    if not p or not path.exists():
+        err(404, "Make the video first.")
+    name = storage.export_filename(p["title"] or "post", pid, "mp4")
+    headers = {"Content-Disposition": f'attachment; filename="{name}"'} if download else {}
+    return FileResponse(path, media_type="video/mp4", headers=headers)
+
+
+@app.post("/api/posts/{pid}/save-to-downloads")
+def save_to_downloads(pid: str, request: Request, body: dict = Body(default={})):
+    """Laptop only: copy the checked post into Downloads/Golden Era/<post>/."""
+    if not auth.is_local(request):
+        err(403, "Saving to the Downloads folder works on the laptop. On a phone, use Download instead.")
+    try:
+        folder = posts.save_to_downloads(pid)
+    except posts.NotReady as e:
+        err(400, str(e))
+    if body.get("open"):
+        _open_folder(folder)
+    return {"ok": True, "folder": str(folder), "files": sorted(f.name for f in folder.iterdir())}
+
+
+def _open_folder(folder: Path) -> None:
+    import os
+    import subprocess
+    import sys
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+    except Exception:
+        pass  # opening the folder is a convenience only
+
+
+# ------------------------------------------------------- swipe posts & trust
+
+@app.get("/api/carousels")
+def list_carousels():
+    return {"carousels": [{"id": c["id"], "title": c["title"], "category": c["category"],
+                           "category_name": CATEGORY_NAMES[c["category"]], "slides": len(c["slides"]),
+                           "template": c.get("template", False), "audience": c["audience"]}
+                          for c in CAROUSELS.values()]}
+
+
+@app.post("/api/carousels/{cid}/post")
+def carousel_post(cid: str):
+    c = CAROUSELS.get(cid)
+    if not c:
+        err(404, "That swipe post could not be found.")
+    rng = random.Random()
+    idea = suggest.carousel_idea(c, suggest._Picker(rng), rng, "Chosen from the swipe-post library")
+    return _save_ideas([idea], db.new_id(), kind="create")[0]
+
+
+@app.get("/api/trust")
+def get_trust():
+    return {"testimonials": trust.list_items("testimonials"), "team": trust.list_items("team"),
+            "deals": trust.list_items("deals"), "sources": trust.SOURCES, "deal_kinds": trust.DEAL_KINDS}
+
+
+@app.post("/api/trust/{table}")
+def add_trust(table: str, body: dict = Body(...)):
+    try:
+        return trust.save(table, body)
+    except KeyError:
+        err(404, "Not found")
+    except trust.Invalid as e:
+        err(400, str(e))
+
+
+@app.put("/api/trust/{table}/{iid}")
+def edit_trust(table: str, iid: str, body: dict = Body(...)):
+    try:
+        return trust.save(table, body, iid)
+    except KeyError:
+        err(404, "Not found")
+    except trust.Invalid as e:
+        err(400, str(e))
+
+
+@app.delete("/api/trust/{table}/{iid}")
+def delete_trust(table: str, iid: str):
+    try:
+        trust.delete(table, iid)
+    except KeyError:
+        err(404, "Not found")
+    return {"ok": True}
+
+
+@app.post("/api/trust/{table}/{iid}/post")
+def trust_post(table: str, iid: str):
+    try:
+        item = trust.get(table, iid)
+    except KeyError:
+        item = None
+    if not item:
+        err(404, "Not found")
+    if not item.get("consent"):
+        err(400, "Please tick that this person agreed to be shown before making a post.")
+    kind = {"testimonials": "testimonial", "team": "team", "deals": "deal"}[table]
+    rng = random.Random()
+    comp, title, caption = suggest.trust_comp(kind, item, suggest._Picker(rng), rng, db.get_settings())
+    idea = {"title": title, "category": "company", "composition": comp, "caption": caption,
+            "hashtags": ["#GoldenEraProperties", "#DubaiRealEstate"], "source": {"trust": {"table": table, "id": iid}}}
+    return _save_ideas([idea], db.new_id(), kind="create")[0]
 
 
 @app.post("/api/posts/{pid}/posted")

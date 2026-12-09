@@ -55,6 +55,21 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 CREATE TABLE IF NOT EXISTS replies (
     id TEXT PRIMARY KEY, title TEXT, body TEXT, updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS testimonials (
+    id TEXT PRIMARY KEY, quote TEXT NOT NULL, name TEXT DEFAULT '', context TEXT DEFAULT '',
+    source TEXT DEFAULT 'in_person', rating REAL, consent INTEGER DEFAULT 0, consent_date TEXT,
+    created_at TEXT, last_used TEXT, deleted INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS team (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT DEFAULT '', languages TEXT DEFAULT '',
+    brn TEXT DEFAULT '', photo_id TEXT, consent INTEGER DEFAULT 0, consent_date TEXT,
+    created_at TEXT, last_used TEXT, deleted INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS deals (
+    id TEXT PRIMARY KEY, area TEXT NOT NULL, property_type TEXT DEFAULT '', month TEXT DEFAULT '',
+    kind TEXT DEFAULT 'sold', consent INTEGER DEFAULT 0, consent_date TEXT,
+    created_at TEXT, last_used TEXT, deleted INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY, created_at TEXT, label TEXT
 );

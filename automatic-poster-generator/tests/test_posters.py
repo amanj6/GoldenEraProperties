@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "azizi_developer_poster.jpg"
 
 def comp_for(layout: str, palette: str = "navy_gold", fmt: str = "portrait") -> dict:
     t = next(iter(library.TOPICS.values()))
-    c = suggest.base_comp(layout, palette, suggest.LAYOUT_BG[layout][0] if hasattr(suggest, "LAYOUT_BG") else "geometric",
+    c = suggest.base_comp(layout, palette, suggest.LAYOUT_BG.get(layout, ["skyline_dusk"])[0],
                           7, suggest.topic_text(t))
     c["format"] = fmt
     return c
@@ -66,7 +66,7 @@ def test_background_upload_needs_permission(client):
 def _ready_post(client) -> dict:
     s = db.get_settings()
     out = suggest.make_suggestions(s, seed=11, refresh_result={"ok": False, "any_enabled": True, "sources": {}})
-    idea = out["ideas"][0]
+    idea = next(i for i in out["ideas"] if i["kind"] != "carousel")
     r = client.post("/api/posts", json={"kind": "topic", "title": idea["title"], "category": idea["category"],
                                         "composition": idea["composition"], "caption": "Our words.",
                                         "hashtags": idea["hashtags"], "source": idea.get("source") or {}})
@@ -151,7 +151,9 @@ def test_suggestions_are_visually_distinct():
     ideas = out["ideas"]
     assert len(ideas) == 4
     assert len({i["composition"]["layout"] for i in ideas}) == 4
-    assert len({i["composition"]["palette"] for i in ideas}) == 4
+    pals = [i["composition"]["palette"] for i in ideas]
+    assert set(pals) <= set(palettes.SIGNATURE)          # brand look: signature colours only
+    assert len(set(pals)) >= 3
 
 
 def test_developer_rebrand_keeps_original(client):

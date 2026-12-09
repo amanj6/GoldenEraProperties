@@ -15,6 +15,28 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
         {"id": "logo", "text": "The Golden Era logo is the correct one and clearly visible."},
         {"id": "images", "text": "We are allowed to use the pictures in this post (our own, licensed, or app-drawn)."},
     ]
+    layouts = {comp.get("layout")} | {sl.get("layout") for sl in comp.get("slides") or []}
+    if comp.get("slides"):
+        items.append({"id": "all_slides", "text": f"I have looked at all {len(comp['slides'])} slides, in order."})
+    if layouts & {"testimonial", "review"}:
+        items += [
+            {"id": "client_consent", "text": "The client agreed to their words and name being shared publicly."},
+            {"id": "client_words", "text": "The quote is the client's own words (shortened only with their OK), and any star rating is their real Google rating."},
+            {"id": "client_private", "text": "Nothing private is shown: no unit number, price, phone number or surname unless the client agreed."},
+        ]
+    if "team" in layouts:
+        items += [
+            {"id": "team_consent", "text": "This person agreed to their photo and details being posted."},
+            {"id": "team_brn", "text": "The name, role, languages and BRN are correct and current."},
+        ]
+    if "deal" in layouts:
+        items += [
+            {"id": "deal_consent", "text": "The client agreed to this deal being mentioned."},
+            {"id": "deal_private", "text": "No price, unit number or client name is shown unless the client agreed."},
+            {"id": "deal_true", "text": "This deal really happened as described (area, type and month)."},
+        ]
+    if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and settings.get("whatsapp"):
+        items.append({"id": "whatsapp", "text": "The WhatsApp QR code opens a chat with our number (scan it with a phone)."})
     kind = post.get("kind")
     src = post.get("source") or {}
     if src.get("url") or post.get("category") in ("news", "market"):

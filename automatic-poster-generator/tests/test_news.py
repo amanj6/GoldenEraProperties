@@ -177,7 +177,8 @@ def test_derived_posts_keep_the_source(client, monkeypatch):
     r = client.post(f"/api/news/{item['id']}/derive")
     assert r.status_code == 200
     made = r.json()["posts"]
-    assert len(made) == 3
+    assert len(made) == 4                                    # news post, questions, services, swipe post
+    assert any(m["composition"].get("slides") for m in made)
     for p in made:
         full = client.get(f"/api/posts/{p['id']}").json()
         assert full["source"]["url"] == item["url"]

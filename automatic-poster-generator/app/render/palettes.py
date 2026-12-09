@@ -47,6 +47,14 @@ PALETTES: dict[str, dict] = {
 }
 
 
+SIGNATURE = ["navy_gold", "charcoal_gold", "emerald_gold", "ivory_ink"]
+
+
+def signature(settings: dict | None) -> list[str]:
+    ids = [p for p in ((settings or {}).get("signature_palettes") or SIGNATURE) if p in PALETTES]
+    return ids or list(SIGNATURE)
+
+
 def get_palette(pid: str | None) -> dict:
     return PALETTES.get(pid or "", PALETTES["navy_gold"])
 

@@ -12,6 +12,8 @@ Golden Era Properties. It works in the laptop's browser and on a phone on the sa
   it yourself in Meta Business Suite.
 
 The everyday one-page guide for the person making posts is [USER_GUIDE.md](USER_GUIDE.md).
+What the most successful real estate brands do, and how the app copies it, is in
+[docs/MARKETING_PLAYBOOK.md](docs/MARKETING_PLAYBOOK.md).
 
 ---
 
@@ -76,7 +78,9 @@ Everything lives in the **`data`** folder next to the app (shown in *Settings �
 |---|---|
 | Posts, settings, news found, reply templates, calendar | `data\golden_era.db` (SQLite) |
 | Uploaded pictures and developer originals (kept unchanged) | `data\originals`, `data\assets` |
-| Final downloaded posters | `data\exports` |
+| Final downloaded posters (a swipe post is a folder with `01.png`, `02.png`, …) and short videos | `data\exports` |
+| "Save to my Downloads folder" (laptop only): pictures, video and `caption.txt` | `Downloads\Golden Era\<post name>` |
+| Client stories, team members and deals (*Clients & team*) | `data\golden_era.db` |
 | Automatic daily backups (last 14) | `data\backups` |
 
 Downloads are named like `golden-era_2026-12-09_dubai-villa-prices_e1a32c.png`, at
@@ -112,7 +116,42 @@ Before using a picture, check these rules:
   and add an entry to `credits.json` with the author, licence and source URL. Avoid
   "CC BY-SA" files.
 
-## 5. Backup and restore
+## 5. Swipe posts, client stories and short videos
+
+These copy what the most successful real estate brands do (see the
+[marketing playbook](docs/MARKETING_PLAYBOOK.md)):
+
+* **🖐 Swipe posts (Instagram carousels):** a cover, one idea per slide and a last slide
+  with how to contact you. Every set of suggestions includes one, and *Swipe posts* on the
+  home screen lists 12 ready-made ones: buying steps, off-plan checks, costs, buying from
+  abroad, rental yield, service charges, area guides, handover, rent or buy, and a
+  market-update template. The template has [placeholders] and can't be checked until you
+  replace them with figures from the source. In the editor, the slide strip above the
+  picture lets you choose, move, add, copy and remove slides. Colours, photo, logo and
+  contact details are shared by all slides.
+* **⭐ Clients & team:** type in what clients said, your team members (name, role,
+  languages, BRN, headshot) and deals closed (area, type, month: never a price unless the
+  client agreed). A post can only be made once you record that the person agreed. When
+  there is material, the suggestions include one trust post, and the same client story is
+  not suggested again for 60 days.
+* **🎬 Short video (Reels):** after "Check before posting", press *Make a short video*.
+  It makes a 1080 × 1920 MP4 where the Dubai photo zooms slowly behind the words, with
+  each slide shown in turn. It takes 10–60 seconds and needs no internet. There is no
+  music: add it inside Instagram, where licensed songs are free to use. The video uses
+  the free `imageio-ffmpeg` package, which `Setup (run once).bat` installs. If it is
+  missing, the posters still work.
+* **📁 Save to my Downloads folder** (laptop only) puts the pictures, the video if made,
+  and `caption.txt` in one folder, ready to choose in Meta Business Suite.
+* **Brand look** (*Settings → ⭐ Brand look & trust details*):
+  * Choose the signature colours that suggestions use. The default is navy, charcoal and
+    deep green with gold, plus ivory.
+  * Add the RERA ORN, shown small in the contact bar.
+  * Add the WhatsApp number for the "Scan to chat on WhatsApp" code. The code only
+    appears when a WhatsApp number is set; the phone number is never assumed to be on
+    WhatsApp.
+  * Add the Google reviews link.
+
+## 6. Backup and restore
 
 * **Automatic:** once a day, when the app starts, it makes a backup in `data\backups` and keeps the last 14.
   This helps after a mistake, **not** if the laptop is lost or broken.
@@ -124,7 +163,7 @@ Before using a picture, check these rules:
 * **New laptop:** set up the app (section 1), then restore the latest backup. Phones must
   be connected again with the new PIN. Cloudflare (if used) must be set up again.
 
-## 6. News sources
+## 7. News sources
 
 Checked when building the app on **9 December 2026**:
 
@@ -156,7 +195,7 @@ Library ideas: 40 evergreen topics (company, buyer/investor education, locations
 facts). The market topics with figures cite DLD sources with dates and periods, and are
 worded as history, not today's market.
 
-## 7. Optional AI backgrounds (Cloudflare Workers AI, free plan)
+## 8. Optional AI backgrounds (Cloudflare Workers AI, free plan)
 
 Without this, the app uses real Dubai photos and its own drawn backgrounds, and works fully. This section is for
 the family helper.
@@ -208,14 +247,14 @@ In the editor, **"Use ChatGPT for a new image"** only copies a text prompt you c
 paste into ChatGPT yourself (free account). Upload the resulting picture as a background
 and confirm you are allowed to use it. The app never logs in to or automates ChatGPT.
 
-## 8. Offline behaviour
+## 9. Offline behaviour
 
 * **No internet:** news shows "News unavailable; showing saved ideas", AI backgrounds are
   unavailable, and everything else works: library ideas, editor, developer posters,
   downloads, saved posts, calendar and replies.
 * **Laptop off or app closed:** the phone can't reach the app. The data is on the laptop.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Problem | Fix |
 |---|---|
@@ -227,20 +266,21 @@ and confirm you are allowed to use it. The app never logs in to or automates Cha
 | News always "unavailable" | Check the internet; open *Settings → News sources* to see each source's last result |
 | A source stops working | Turn it off in *Settings → News sources*; the others keep working |
 
-## 10. For developers
+## 11. For developers
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 65 tests, no network needed (feeds and Cloudflare are mocked)
+.venv/bin/python -m pytest -q          # 99 tests, no network needed (feeds and Cloudflare are mocked)
 GEP_NO_BROWSER=1 .venv/bin/python -m app.run
 ```
 
 * **Code layout:**
   * `app/main.py`: API.
-  * `app/render/`: Pillow poster engine, with 8 layouts, 7 palettes, drawn backgrounds and the developer rebrand.
+  * `app/render/`: Pillow poster engine, with 16 layouts (including swipe-post slides and trust posts), 7 palettes, drawn backgrounds and the developer rebrand. `video.py` makes the short videos.
   * `app/news/`: source adapters, ranking and drafts.
   * `app/providers/`: Cloudflare.
-  * `app/content/`: the 40 topics, reply templates and checklists.
+  * `app/content/`: the 40 topics, 12 swipe posts (`carousels.py`), reply templates and checklists.
+  * `app/trust.py`: client stories, team and deals.
   * `static/`: the web UI (no build step).
 * **Environment variables:**
   * `GEP_DATA_DIR`
