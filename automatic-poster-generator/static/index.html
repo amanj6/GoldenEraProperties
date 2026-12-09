@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Golden Era Posters</title>
+  <meta name="theme-color" content="#0E1B33">
+  <link rel="icon" href="/static/img/favicon.ico">
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/app.css?v=3">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="#/" aria-label="Golden Era Posters – home">
+      <img src="/static/img/favicon-96x96.png" alt="" width="40" height="40">
+      <span>Golden Era Posters</span>
+    </a>
+    <div class="topbar-tools">
+      <button class="btn-text" id="textSmaller" aria-label="Make text smaller">A−</button>
+      <button class="btn-text" id="textBigger" aria-label="Make text bigger">A+</button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div id="modalBody"></div>
+    </div>
+  </div>
+  <noscript>This app needs JavaScript switched on in your browser.</noscript>
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>

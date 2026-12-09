@@ -1,0 +1,629 @@
+"""FastAPI application: JSON API + the single-page web app."""
+from __future__ import annotations
+
+import base64
+import io
+import random
+import shutil
+import sqlite3
+import tempfile
+import zipfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import backup, auth, config, db, netinfo, posts, storage, suggest
+from .content.library import CATEGORY_NAMES, TOPICS, counts
+from .content.replies import DEFAULT_REPLIES
+from .news import adapters as news_adapters
+from .news import drafts
+from .news import service as news
+from .providers import images as ai
+from .providers import secrets
+from .render import backgrounds, developer, engine
+from .render.palettes import PALETTES
+
+VERSION = "1.0.0"
+app = FastAPI(title="Golden Era Posters", version=VERSION, docs_url=None, redoc_url=None)
+
+PUBLIC_PATHS = {"/api/status", "/api/pair"}
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if not (auth.is_local(request) or auth.is_private_lan(request)):
+        return JSONResponse({"detail": "This app only works on the home network."}, status_code=403)
+    if path.startswith("/api/") and path not in PUBLIC_PATHS and not auth.allowed(request):
+        return JSONResponse({"detail": "Please enter the PIN shown on the laptop.", "need_pin": True}, status_code=401)
+    if path.startswith("/api/admin/") and not auth.is_local(request):
+        return JSONResponse({"detail": "This setting can only be changed on the laptop itself."}, status_code=403)
+    resp = await call_next(request)
+    if path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def err(status: int, msg: str):
+    raise HTTPException(status_code=status, detail=msg)
+
+
+@app.on_event("startup")
+def _startup():
+    config.ensure_dirs()
+    auth.get_pin()
+    try:
+        backup.auto_daily()
+    except Exception as e:  # a failed automatic backup must never stop the app
+        print("Automatic backup skipped:", type(e).__name__)
+
+
+# ------------------------------------------------------------------ status
+
+PUBLIC_SETTING_KEYS = ["company_name", "phone", "email", "website", "wordmark_1", "wordmark_2", "wordmark_3",
+                       "onboarding_done", "news_fresh_days", "news_timeout_seconds", "audience_notes",
+                       "customer_questions", "preferred_areas", "ai_daily_cap", "ai_max_per_action",
+                       "ai_auto_generate", "export_format", "ranking_weights", "news_sources_enabled",
+                       "use_bundled_logo", "logo_asset_id"]
+
+
+def public_settings() -> dict:
+    s = db.get_settings()
+    out = {k: s.get(k) for k in PUBLIC_SETTING_KEYS}
+    out.setdefault("wordmark_1", "GOLDEN ERA")
+    out["wordmark_1"] = s.get("wordmark_1", "GOLDEN ERA")
+    out["wordmark_2"] = s.get("wordmark_2", "PROPERTIES LLC")
+    out["wordmark_3"] = s.get("wordmark_3", "DUBAI")
+    out["use_bundled_logo"] = s.get("use_bundled_logo", True)
+    return out
+
+
+@app.get("/api/status")
+def status(request: Request):
+    local = auth.is_local(request)
+    data = {"version": VERSION, "is_laptop": local, "paired": auth.allowed(request)}
+    if auth.allowed(request):
+        logo, uploaded = storage.get_logo()
+        aspect = None
+        if logo is not None:
+            bbox = logo.getchannel("A").getbbox() or (0, 0, logo.width, logo.height)
+            aspect = round((bbox[3] - bbox[1]) / max(1, bbox[2] - bbox[0]), 3)
+        data.update({"settings": public_settings(), "logo": {"present": logo is not None, "uploaded": uploaded, "aspect": aspect},
+                     "ai": ai.status(db.get_settings())})
+    return data
+
+
+@app.post("/api/pair")
+def pair(request: Request, body: dict = Body(...)):
+    if auth.is_local(request):
+        return {"ok": True}
+    try:
+        tok = auth.try_pair(request, str(body.get("pin", "")))
+    except PermissionError as e:
+        err(429, str(e))
+    if not tok:
+        err(400, "That PIN is not right. Check the 6 numbers shown on the laptop (Settings → Connect phone).")
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(auth.COOKIE, tok, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax")
+    return resp
+
+
+@app.get("/api/meta")
+def meta():
+    return {
+        "layouts": engine.LAYOUTS,
+        "palettes": {k: {"name": v["name"], "bg": v["bg"], "gold": v["gold"], "ink": v["ink"]} for k, v in PALETTES.items()},
+        "backgrounds": backgrounds.GENERATORS, "categories": CATEGORY_NAMES, "topic_counts": counts(),
+    }
+
+
+# ---------------------------------------------------------------- settings
+
+@app.put("/api/settings")
+def put_settings(request: Request, body: dict = Body(...)):
+    allowed_keys = {"company_name", "phone", "email", "website", "wordmark_1", "wordmark_2", "wordmark_3",
+                    "onboarding_done", "audience_notes", "customer_questions", "preferred_areas", "export_format"}
+    admin_keys = {"news_fresh_days", "news_timeout_seconds", "ai_daily_cap", "ai_max_per_action", "ai_auto_generate",
+                  "ranking_weights", "news_sources_enabled", "use_bundled_logo"}
+    vals = {}
+    for k, v in body.items():
+        if k in allowed_keys or (k in admin_keys and auth.is_local(request)):
+            if isinstance(v, str):
+                v = v.strip()[:500]
+            vals[k] = v
+        elif k in admin_keys:
+            err(403, "That setting can only be changed on the laptop.")
+    if "ai_daily_cap" in vals:
+        vals["ai_daily_cap"] = max(0, min(50, int(vals["ai_daily_cap"])))
+    if "ai_max_per_action" in vals:
+        vals["ai_max_per_action"] = max(1, min(4, int(vals["ai_max_per_action"])))
+    if "news_fresh_days" in vals:
+        vals["news_fresh_days"] = max(1, min(60, int(vals["news_fresh_days"])))
+    db.set_settings(vals)
+    return public_settings()
+
+
+@app.post("/api/logo")
+async def upload_logo(file: UploadFile = File(...)):
+    data = await file.read()
+    try:
+        im = storage.read_upload(data)
+    except storage.UploadError as e:
+        err(400, str(e))
+    if im.mode != "RGBA" or im.getchannel("A").getextrema()[0] == 255:
+        warn = "This logo has no transparent background, so a box may show behind it. A transparent PNG looks best."
+    else:
+        warn = None
+    a = storage.save_asset(im, "logo", keep_alpha=True, label="Company logo", permission=True,
+                           source="Uploaded by the business")
+    db.set_settings({"logo_asset_id": a["id"]})
+    return {"ok": True, "warning": warn}
+
+
+@app.delete("/api/logo")
+def reset_logo(placeholder: bool = False):
+    db.set_settings({"logo_asset_id": None, "use_bundled_logo": not placeholder})
+    return {"ok": True}
+
+
+@app.get("/api/logo.png")
+def logo_png():
+    logo, _ = storage.get_logo()
+    if logo is None:
+        err(404, "No logo")
+    buf = io.BytesIO()
+    logo.thumbnail((400, 400))
+    logo.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png")
+
+
+# ------------------------------------------------------------- suggestions
+
+@app.post("/api/suggest")
+def make_suggestions(body: dict = Body(default={})):
+    s = db.get_settings()
+    result = suggest.make_suggestions(s, seed=body.get("seed"))
+    return result
+
+
+@app.get("/api/news/status")
+def news_status():
+    s = db.get_settings()
+    last = news.recent_refreshes(1)
+    return {"sources": news.sources_status(s), "last": last[0] if last else None,
+            "fresh_days": s.get("news_fresh_days", 14)}
+
+
+@app.get("/api/news/items")
+def news_items(include_old: bool = True):
+    s = db.get_settings()
+    items = news.rank(s, include_old=include_old, limit=40)
+    for it in items:
+        it["published_display"] = drafts.fmt_date(it.get("published_at"))
+    return {"items": items}
+
+
+@app.put("/api/admin/news/sources")
+def set_sources(body: dict = Body(...)):
+    current = db.get_settings().get("news_sources_enabled") or {}
+    for k, v in body.items():
+        if k in news_adapters.ADAPTERS_BY_ID and news_adapters.ADAPTERS_BY_ID[k].kind != "unavailable":
+            current[k] = bool(v)
+    db.set_settings({"news_sources_enabled": current})
+    return news_status()
+
+
+@app.post("/api/news/link")
+def add_link(body: dict = Body(...)):
+    url = (body.get("url") or "").strip()
+    if body.get("title"):
+        try:
+            item = news.add_manual(url, body["title"], body.get("publisher", ""), body.get("published") or None,
+                                   body.get("summary", ""), "entered by you")
+        except news.LinkError as e:
+            err(400, str(e))
+    else:
+        try:
+            md = news.fetch_link_metadata(url, float(db.get_settings().get("news_timeout_seconds", 8)))
+        except news.LinkError as e:
+            err(400, str(e))
+        except Exception:
+            return {"ok": False, "needs_manual": True,
+                    "message": "Could not read that page automatically. Please type the headline and date yourself."}
+        if not md["title"]:
+            return {"ok": False, "needs_manual": True, "prefill": md,
+                    "message": "Could not find the headline. Please type it in."}
+        item = news.add_manual(md["url"], md["title"], md["publisher"], md["published"], md.get("summary", ""),
+                               md.get("date_how") or "not found")
+    rng = random.Random()
+    idea = suggest.news_idea(dict(item, why="Added by you"), suggest._Picker(rng), rng)
+    return {"ok": True, "item": item, "idea": idea,
+            "date_note": None if item.get("published_at") else "No reliable date found: you will be asked to enter it."}
+
+
+@app.post("/api/news/{news_id}/dismiss")
+def dismiss(news_id: str):
+    db.update("news_items", "id", news_id, {"dismissed": 1})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- render
+
+@app.post("/api/render")
+def render_preview(body: dict = Body(...)):
+    comp = body.get("composition") or {}
+    width = max(200, min(1080, int(body.get("width", 540))))
+    try:
+        jpg, info = posts.preview_jpeg(comp, width)
+    except Exception as e:  # never crash the editor; report politely
+        err(400, f"Could not draw this design ({type(e).__name__}).")
+    return {"image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode(), "info": info}
+
+
+# ------------------------------------------------------------------ assets
+
+@app.post("/api/assets")
+async def upload_asset(file: UploadFile = File(...), kind: str = Form("background"), source: str = Form(""),
+                       license: str = Form(""), permission: bool = Form(False)):
+    if kind not in ("background", "qr"):
+        err(400, "Unknown upload type.")
+    if kind == "background" and not permission:
+        err(400, "Please confirm you are allowed to use this picture for business posts.")
+    data = await file.read()
+    try:
+        im = storage.read_upload(data)
+    except storage.UploadError as e:
+        err(400, str(e))
+    if max(im.size) > config.MAX_STORED_EDGE:
+        im.thumbnail((config.MAX_STORED_EDGE, config.MAX_STORED_EDGE))
+    a = storage.save_asset(im, kind, source=source or "Uploaded by user", license=license,
+                           permission=permission or kind == "qr", label=(file.filename or kind)[:80],
+                           keep_alpha=False)
+    return a
+
+
+@app.get("/api/assets")
+def list_assets(kind: str = "background"):
+    kinds = ("background", "ai") if kind == "background" else (kind,)
+    rows = db.query(f"SELECT * FROM assets WHERE kind IN ({','.join('?' * len(kinds))}) ORDER BY created_at DESC LIMIT 60",
+                    kinds)
+    return {"assets": rows}
+
+
+@app.get("/api/assets/{asset_id}/image")
+def asset_image(asset_id: str, w: int = 400):
+    im = storage.load_asset_image(asset_id)
+    if im is None:
+        err(404, "Not found")
+    w = max(60, min(2000, w))
+    im = im.convert("RGB")
+    im.thumbnail((w, w * 2))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=85)
+    return Response(buf.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+
+# ------------------------------------------------------------------- posts
+
+def _post_out(p: dict) -> dict:
+    p = dict(p)
+    p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
+    return p
+
+
+@app.post("/api/posts")
+def create_post(body: dict = Body(...)):
+    if not isinstance(body.get("composition"), dict):
+        err(400, "Missing design.")
+    return _post_out(posts.create(body))
+
+
+@app.get("/api/posts")
+def get_posts(include_deleted: bool = False):
+    return {"posts": [_post_out(p) for p in posts.list_posts(include_deleted)]}
+
+
+@app.get("/api/posts/{pid}")
+def get_post(pid: str):
+    p = posts.get(pid)
+    if not p:
+        err(404, "That post could not be found.")
+    return _post_out(p)
+
+
+@app.put("/api/posts/{pid}")
+def put_post(pid: str, body: dict = Body(...)):
+    try:
+        return _post_out(posts.update(pid, body, body.get("version")))
+    except posts.Conflict as e:
+        err(409, str(e))
+    except KeyError:
+        err(404, "That post could not be found.")
+
+
+@app.delete("/api/posts/{pid}")
+def delete_post(pid: str):
+    posts.soft_delete(pid, True)
+    return {"ok": True, "message": "Moved to 'Deleted posts'. You can bring it back from there."}
+
+
+@app.post("/api/posts/{pid}/restore")
+def restore_post(pid: str):
+    posts.soft_delete(pid, False)
+    return {"ok": True}
+
+
+@app.post("/api/posts/{pid}/duplicate")
+def dup_post(pid: str):
+    return _post_out(posts.duplicate(pid))
+
+
+@app.get("/api/posts/{pid}/thumb")
+def post_thumb(pid: str, v: str = ""):
+    b = posts.thumb_bytes(pid)
+    if b is None:
+        err(404, "Not found")
+    return Response(b, media_type="image/jpeg")
+
+
+@app.get("/api/posts/{pid}/checklist")
+def post_checklist(pid: str):
+    if not posts.get(pid):
+        err(404, "Not found")
+    return posts.checklist(pid)
+
+
+@app.post("/api/posts/{pid}/approve")
+def approve_post(pid: str, body: dict = Body(...)):
+    try:
+        return _post_out(posts.approve(pid, body.get("checked") or [], body.get("confirmed_date")))
+    except posts.NotReady as e:
+        err(400, str(e))
+
+
+@app.get("/api/posts/{pid}/download")
+def download(pid: str):
+    try:
+        data, name, mime = posts.export_bytes(pid)
+    except posts.NotReady as e:
+        err(400, str(e))
+    return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/posts/{pid}/posted")
+def posted(pid: str, body: dict = Body(default={})):
+    try:
+        if body.get("undo"):
+            return _post_out(posts.unmark_posted(pid))
+        return _post_out(posts.mark_posted(pid, body.get("date")))
+    except posts.NotReady as e:
+        err(400, str(e))
+
+
+@app.put("/api/posts/{pid}/log")
+def post_log(pid: str, body: dict = Body(...)):
+    return _post_out(posts.set_log(pid, body.get("metrics") or {}, body.get("note")))
+
+
+@app.get("/api/insights")
+def get_insights():
+    return posts.insights()
+
+
+def _save_ideas(ideas: list[dict], group: str, kind: str = "derived") -> list[dict]:
+    out = []
+    for i in ideas:
+        out.append(_post_out(posts.create({
+            "kind": kind, "title": i["title"], "category": i["category"], "topic_id": i.get("topic_id"),
+            "news_id": i.get("news_id"), "group_id": group, "composition": i["composition"],
+            "caption": i["caption"], "hashtags": i["hashtags"], "source": i.get("source") or {},
+            "review": (i.get("review") or {}) | {"angle": i.get("angle", "")},
+        })))
+    return out
+
+
+@app.post("/api/news/{news_id}/derive")
+def derive_news(news_id: str):
+    item = news.get_item(news_id)
+    if not item:
+        err(404, "That news item is no longer available.")
+    ideas = suggest.derive_from_news(item, db.get_settings())
+    return {"posts": _save_ideas(ideas, db.new_id())}
+
+
+@app.post("/api/posts/{pid}/derive")
+def derive_post(pid: str, body: dict = Body(default={})):
+    p = posts.get(pid)
+    if not p:
+        err(404, "Not found")
+    s = db.get_settings()
+    group = p.get("group_id") or db.new_id()
+    if not p.get("group_id"):
+        db.update("posts", "id", pid, {"group_id": group})
+    if p["kind"] == "developer":
+        ideas = suggest.derive_from_developer(p, s, body.get("project_name", ""))
+    elif p.get("news_id") and news.get_item(p["news_id"]):
+        ideas = suggest.derive_from_news(news.get_item(p["news_id"]), s)[1:]
+    else:
+        err(400, "Making extra posts works for news items and developer posters.")
+    return {"posts": _save_ideas(ideas, group)}
+
+
+# --------------------------------------------------------------- developer
+
+@app.post("/api/developer/upload")
+async def dev_upload(file: UploadFile = File(...)):
+    data = await file.read()
+    try:
+        im = storage.read_upload(data)
+    except storage.UploadError as e:
+        err(400, str(e))
+    work = im.convert("RGB")
+    if max(work.size) > config.MAX_STORED_EDGE:
+        work.thumbnail((config.MAX_STORED_EDGE, config.MAX_STORED_EDGE))
+    a = storage.save_asset(work, "developer_original", original_bytes=data, label=(file.filename or "developer")[:80],
+                           source="Developer material uploaded by user", permission=False)
+    return {"asset": a, "suggestion": developer.suggest_bottom_strip(a["id"])}
+
+
+@app.post("/api/developer/create")
+def dev_create(body: dict = Body(...)):
+    asset_id = body.get("source_asset")
+    if not asset_id or not db.one("SELECT id FROM assets WHERE id=? AND kind='developer_original'", (asset_id,)):
+        err(400, "Please upload the developer image first.")
+    conf = body.get("confirmations") or {}
+    comp = {"layout": "developer", "source_asset": asset_id, "format": body.get("format", "portrait"),
+            "patches": body.get("patches") or [], "cut_bottom": body.get("cut_bottom"), "palette": body.get("palette", "navy_gold"),
+            "logo_mode": "bar", "padding_style": "blur", "show_footer": True, "contact": {}, "qr": {},
+            "logo": {"x": 0.04, "y": 0.02, "w": 0.12}}
+    project = (body.get("project_name") or "").strip()
+    caption = ("[Project name] by [developer] – ask us for the official details, current offer terms and payment plan.\n\n"
+               "Message us for more information.") if not project else \
+              (f"{project} – ask us for the official details, current offer terms and payment plan.\n\nMessage us for more information.")
+    p = posts.create({"kind": "developer", "title": project or "Developer poster", "category": "developer",
+                      "composition": comp, "caption": caption,
+                      "hashtags": ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"],
+                      "source": {"asset_id": asset_id, "confirmations_at_upload": conf},
+                      "review": {"status": "needs_review", "label": "Check no old contact details remain"}})
+    return _post_out(p)
+
+
+@app.get("/api/developer/{asset_id}/original")
+def dev_original(asset_id: str, w: int = 1200):
+    return asset_image(asset_id, w)
+
+
+# ---------------------------------------------------------------- calendar
+
+@app.get("/api/calendar")
+def calendar(start: str | None = None, days: int = 7):
+    d0 = date.fromisoformat(start) if start else date.today() - timedelta(days=date.today().weekday())
+    days = max(1, min(31, days))
+    d1 = d0 + timedelta(days=days - 1)
+    rows = db.query("SELECT * FROM posts WHERE deleted=0 AND ((planned_date BETWEEN ? AND ?) OR (posted_date BETWEEN ? AND ?))",
+                    (d0.isoformat(), d1.isoformat(), d0.isoformat(), d1.isoformat()))
+    rotation = ["company", "education", "location", "news", "company", "market", None]
+    out = []
+    for i in range(days):
+        d = d0 + timedelta(days=i)
+        ds = d.isoformat()
+        items = [_post_out(p) for p in rows if (p.get("posted_date") == ds) or (p.get("planned_date") == ds and p.get("posted_date") != ds and p["status"] != "posted")]
+        cat = rotation[d.weekday()]
+        out.append({"date": ds, "weekday": d.strftime("%A"), "label": f"{d.day} {d.strftime('%b')}",
+                    "posts": items, "idea": CATEGORY_NAMES.get(cat) if cat else "Rest day (optional)"})
+    unplanned = [_post_out(p) for p in db.query("SELECT * FROM posts WHERE deleted=0 AND planned_date IS NULL AND status!='posted' ORDER BY updated_at DESC LIMIT 30")]
+    return {"start": d0.isoformat(), "days": out, "unplanned": unplanned,
+            "note": "The suggested topic per day is an optional rotation idea, not a rule. Nothing is posted automatically."}
+
+
+# ----------------------------------------------------------------- replies
+
+def _replies() -> list[dict]:
+    saved = {r["id"]: r for r in db.query("SELECT * FROM replies")}
+    out = []
+    for d in DEFAULT_REPLIES:
+        r = saved.get(d["id"])
+        out.append({"id": d["id"], "title": d["title"], "body": r["body"] if r else d["body"], "edited": bool(r)})
+    return out
+
+
+@app.get("/api/replies")
+def get_replies():
+    return {"replies": _replies()}
+
+
+@app.put("/api/replies/{rid}")
+def put_reply(rid: str, body: dict = Body(...)):
+    if rid not in {d["id"] for d in DEFAULT_REPLIES}:
+        err(404, "Unknown template")
+    text = (body.get("body") or "")[:4000]
+    db.execute("INSERT INTO replies(id,title,body,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at",
+               (rid, "", text, db.now_iso()))
+    return {"replies": _replies()}
+
+
+@app.delete("/api/replies/{rid}")
+def reset_reply(rid: str):
+    db.execute("DELETE FROM replies WHERE id=?", (rid,))
+    return {"replies": _replies()}
+
+
+# --------------------------------------------------------------------- AI
+
+@app.get("/api/ai/status")
+def ai_status():
+    return ai.status(db.get_settings())
+
+
+@app.post("/api/ai/background")
+def ai_background(body: dict = Body(...)):
+    s = db.get_settings()
+    res = ai.generate_backgrounds(s, key=str(body.get("key") or "x")[:80], category=body.get("category"),
+                                  art=body.get("art"), count=int(body.get("count", 1)))
+    res["status"] = ai.status(s)
+    return res
+
+
+@app.get("/api/chatgpt/prompt")
+def chatgpt_prompt(category: str = "company", art: str = ""):
+    p = ai.build_prompt(category, art or None)
+    return {"prompt": f"Create a vertical 4:5 background image: {p}. Leave the top third calm and empty for text."}
+
+
+# ------------------------------------------------------------ admin (laptop)
+
+@app.get("/api/admin/network")
+def network():
+    urls = netinfo.urls()
+    return {"urls": urls, "pin": auth.get_pin(), "qr": netinfo.qr_data_uri(urls[0]) if urls else None,
+            "port": config.PORT, "data_dir": str(config.DATA_DIR)}
+
+
+@app.post("/api/admin/pin/reset")
+def pin_reset():
+    return {"pin": auth.reset_pin(), "message": "New PIN made. Phones will need to enter it again."}
+
+
+@app.post("/api/admin/cloudflare")
+def cf_save(body: dict = Body(...)):
+    try:
+        secrets.save(str(body.get("account_id", "")), str(body.get("api_token", "")))
+    except ValueError as e:
+        err(400, str(e))
+    return ai.status(db.get_settings())
+
+
+@app.delete("/api/admin/cloudflare")
+def cf_remove():
+    secrets.remove()
+    return ai.status(db.get_settings())
+
+
+@app.post("/api/admin/cloudflare/test")
+def cf_test():
+    s = db.get_settings()
+    res = ai.generate_backgrounds(s, key="settings-test", category="company", art=None, count=1)
+    res["status"] = ai.status(s)
+    return res
+
+
+@app.get("/api/admin/backup")
+def backup_download():
+    """Zip of the database and pictures (no Cloudflare token: it lives elsewhere)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        z = backup.make_backup(Path(tmp))
+        data = z.read_bytes()
+    return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{z.name}"'})
+
+
+# ------------------------------------------------------------------ static
+
+@app.get("/")
+def index():
+    return FileResponse(config.STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")
