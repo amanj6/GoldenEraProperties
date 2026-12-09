@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import backup, auth, config, db, netinfo, posts, storage, suggest
+from .content import photos as photo_lib
 from .content.library import CATEGORY_NAMES, TOPICS, counts
 from .content.replies import DEFAULT_REPLIES
 from .news import adapters as news_adapters
@@ -304,6 +305,49 @@ def asset_image(asset_id: str, w: int = 400):
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=85)
     return Response(buf.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+
+# ------------------------------------------------------------------ photos
+
+AREAS = ["Downtown Dubai", "Dubai Marina", "Palm Jumeirah", "JBR", "Business Bay", "Dubai Creek",
+         "Dubai Creek Harbour", "DIFC", "Sheikh Zayed Road", "Dubai Hills", "Emirates Hills", "Other"]
+
+
+@app.get("/api/photos")
+def list_photos():
+    return {"photos": photo_lib.public_list(), "areas": AREAS,
+            "my_folder": str(photo_lib.MY_DIR), "landmarks_folder": str(photo_lib.LANDMARK_DIR)}
+
+
+@app.get("/api/photos/{photo_id}/thumb")
+def photo_thumb(photo_id: str, w: int = 360):
+    data = photo_lib.thumb_bytes(photo_id, max(80, min(800, w)))
+    if data is None:
+        err(404, "Not found")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=600"})
+
+
+@app.post("/api/photos/upload")
+async def photo_upload(file: UploadFile = File(...), area: str = Form("Other"), permission: bool = Form(False)):
+    """Save one of your own photos into photos/my-photos/<area>/ so it is easy to find on the laptop."""
+    if not permission:
+        err(400, "Please confirm the photo is your own (or you have permission to use it).")
+    data = await file.read()
+    try:
+        im = storage.read_upload(data)
+    except storage.UploadError as e:
+        err(400, str(e))
+    area = area if area in AREAS else "Other"
+    folder = photo_lib.MY_DIR / area
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = storage.slugify(Path(file.filename or "photo").stem)[:40] or "photo"
+    target = folder / f"{stem}-{db.new_id()[:6]}.jpg"
+    im = im.convert("RGB")
+    if max(im.size) > config.MAX_STORED_EDGE:
+        im.thumbnail((config.MAX_STORED_EDGE, config.MAX_STORED_EDGE))
+    im.save(target, "JPEG", quality=92)
+    pid = photo_lib._my_id(target.relative_to(photo_lib.MY_DIR).as_posix())
+    return {"photo": next(p for p in photo_lib.public_list() if p["id"] == pid), "saved_to": str(target)}
 
 
 # ------------------------------------------------------------------- posts

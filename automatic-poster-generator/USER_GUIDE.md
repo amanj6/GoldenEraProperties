@@ -35,6 +35,8 @@ window open. On the phone, tap the Golden Era icon (same Wi‑Fi as the laptop).
   [brackets], and send.
 * **Paste a news link:** found an article you like (e.g. Dubai Land Department)? Paste its
   address to make a news poster.
+* **Our own photos:** in the editor open *Look → 📷 Dubai photos* to pick a different Dubai
+  photo, or *➕ Add one of our own photos*. On the laptop they are in the `photos\my-photos` folder.
 * **A− / A+** (top right) make the writing smaller or bigger.
 
 ## Good to know
