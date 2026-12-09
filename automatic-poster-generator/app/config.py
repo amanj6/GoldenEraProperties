@@ -1,0 +1,73 @@
+"""Paths and defaults. Everything the app stores lives under DATA_DIR (an obvious
+folder next to the app called ``data``), except the optional Cloudflare token which
+is kept in the user's private settings folder outside the project."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+STATIC_DIR = APP_ROOT / "static"
+FONT_DIR = STATIC_DIR / "fonts"
+DEFAULT_LOGO = STATIC_DIR / "defaults" / "golden-era-logo.png"
+
+DATA_DIR = Path(os.environ.get("GEP_DATA_DIR", APP_ROOT / "data")).resolve()
+
+
+def secrets_dir() -> Path:
+    """Private, per-Windows-user folder for the optional Cloudflare token."""
+    override = os.environ.get("GEP_SECRETS_DIR")
+    if override:
+        return Path(override)
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        return base / "GoldenEraPoster"
+    return Path.home() / ".config" / "golden-era-poster"
+
+
+def data_path(*parts: str) -> Path:
+    p = DATA_DIR.joinpath(*parts)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+SUBDIRS = ["originals", "assets", "exports", "previews", "cache", "backgrounds", "backups"]
+
+
+def ensure_dirs() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for d in SUBDIRS:
+        (DATA_DIR / d).mkdir(exist_ok=True)
+
+
+PORT = int(os.environ.get("GEP_PORT", "8765"))
+
+# Upload limits
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000  # ~ 6300 x 6300
+MAX_STORED_EDGE = 4000          # originals larger than this are kept, working copy is reduced
+ALLOWED_TYPES = {"JPEG", "PNG", "WEBP"}
+
+EXPORT_SIZES = {"portrait": (1080, 1350), "square": (1080, 1080)}
+
+DEFAULT_SETTINGS = {
+    "company_name": "Golden Era Properties LLC",
+    "company_short": "Golden Era Properties",
+    "city": "Dubai",
+    "phone": "+971 50 150 8601",
+    "email": "info@goldeneraproperties.com",
+    "website": "https://goldeneraproperties.com",
+    "onboarding_done": False,
+    "news_fresh_days": 14,
+    "news_timeout_seconds": 8,
+    "news_sources_enabled": {},      # adapter id -> bool (overrides adapter default)
+    "ranking_weights": {"relevance": 1.0, "recency": 1.0, "trust": 0.6, "novelty": 0.8},
+    "audience_notes": "",
+    "customer_questions": "",
+    "preferred_areas": "",
+    "ai_daily_cap": 8,
+    "ai_max_per_action": 4,
+    "ai_auto_generate": False,
+    "export_format": "png",
+}
