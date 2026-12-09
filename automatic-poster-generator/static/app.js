@@ -312,7 +312,7 @@ async function viewSuggest() {
   steps.children[2].className = 'now';
 
   const n = data.news;
-  const cls = { ok: 'ok', no_articles: 'info', failed: 'warn', off: 'info' }[n.state] || 'info';
+  const cls = { ok: 'ok', no_articles: 'info', failed: 'warn', off: 'info', away: 'info' }[n.state] || 'info';
   const statusBox = h('div', { class: 'notice ' + cls, role: 'status' },
     h('strong', {}, n.text),
     h('div', { class: 'small' }, 'Checked: ', fmtDateTime(n.checked_at),

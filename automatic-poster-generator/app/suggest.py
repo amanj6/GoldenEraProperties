@@ -455,7 +455,13 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
     # honest status line
     srcs = refresh_result.get("sources") or {}
     ok_n = sum(1 for s in srcs.values() if s.get("ok"))
-    if not refresh_result.get("any_enabled"):
+    if refresh_result.get("away"):
+        last = refresh_result.get("last_success")
+        status_text = ("The laptop is off, so the news could not be checked just now. "
+                       + (f"These ideas use news found up to {drafts.fmt_date(last)} and evergreen topics."
+                          if last else "These are evergreen ideas."))
+        state = "away"
+    elif not refresh_result.get("any_enabled"):
         status_text = "News checking is turned off in Settings; showing saved ideas."
         state = "off"
     elif not refresh_result.get("ok"):

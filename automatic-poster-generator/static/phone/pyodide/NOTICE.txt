@@ -1,0 +1,8 @@
+Pyodide 314.0.3 (Python for browsers), from the official npm package "pyodide"
+(checked against its published sha512) and its package files (each checked against
+the sha256 in pyodide-lock.json). Used only for the phone's away mode.
+
+Pyodide: Mozilla Public License 2.0 - https://github.com/pyodide/pyodide
+Python: PSF License. Pillow: MIT-CMU (HPND). FastAPI, Starlette, Pydantic, AnyIO,
+HTTPX, Jinja2, MarkupSafe, typing-extensions and the other small packages here are
+MIT, BSD or PSF licensed; see each project's page on pypi.org.

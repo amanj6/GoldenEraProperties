@@ -93,7 +93,7 @@ def _connect() -> sqlite3.Connection:
         config.ensure_dirs()
         _conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA journal_mode=" + ("DELETE" if config.PHONE_MODE else "WAL"))
         _conn.execute("PRAGMA foreign_keys=ON")
         _conn.executescript(SCHEMA)
         _conn_path = path
