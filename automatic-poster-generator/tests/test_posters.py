@@ -179,3 +179,23 @@ def test_ai_disabled_templates_still_work(client):
     out = suggest.make_suggestions(db.get_settings(), seed=8,
                                    refresh_result={"ok": False, "any_enabled": True, "sources": {}})
     assert len(out["ideas"]) == 4
+
+
+def test_backup_and_restore_round_trip(client, tmp_path):
+    from app import backup
+    p = _ready_post(client)
+    z = backup.make_backup(tmp_path / "out")
+    client.delete(f"/api/posts/{p['id']}")
+    db.execute("DELETE FROM posts")
+    kept = backup.restore(z)
+    assert kept and kept.exists()                       # previous data kept, not overwritten
+    assert posts.get(p["id"])["caption"] == "Our words."
+
+
+def test_auto_backup_once_a_day(client):
+    from app import backup
+    _ready_post(client)
+    first = backup.auto_daily()
+    assert first is None or first.exists()
+    assert backup.auto_daily() is None
+    assert len(list((config.DATA_DIR / "backups").glob("auto_*.zip"))) == 1

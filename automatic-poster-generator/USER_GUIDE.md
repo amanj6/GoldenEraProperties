@@ -1,0 +1,46 @@
+# Golden Era Posters – everyday guide
+
+**Start:** double-click **Golden Era Posters** on the laptop desktop. Leave the small black
+window open. On the phone, tap the Golden Era icon (same Wi‑Fi as the laptop).
+
+## Make today's post (about 5 minutes)
+
+1. Press **What should I post today?** The app first checks the news, then shows **4 posters**.
+   * **Current news – needs your review** cards come from a real news website. Tap
+     *Open the original article* and check the headline and date.
+   * Other cards are ready-made ideas about the company, buying tips, areas and the market.
+2. Press **Use this one** under the poster you like.
+3. **Make it yours:** change the words if you want. Look at the poster on the left, and
+   use *Undo* if something goes wrong. It saves by itself.
+4. Press **Next: Check before posting**. Read each line and tick the box. If the caption
+   has words in [square brackets], replace them with your own words first.
+5. Press **I have checked everything – make the final image**.
+6. **On the laptop:** press **Download picture**, then **Copy caption**, then **Open Meta
+   Business Suite**. Create the post there, add the picture, paste the caption and publish.
+7. Come back and open the post in **My saved posts** and press **Mark as posted** so the app remembers.
+
+## Developer poster (put our logo on a developer's image)
+
+1. **Brand a developer image**, choose the picture, tick the two boxes, press *Continue*.
+2. Draw a box over the **salesperson's name and phone number** on the picture. *Suggest
+   bottom strip* covers the bottom edge. Never cover the developer's name, prices or QR code.
+3. Compare **Before** and **After**. If it is not clean, press *Cancel* and ask the
+   developer for a clean version. Otherwise press **Save this post**, then check and download as above.
+
+## Other buttons
+
+* **My saved posts:** everything you made, on both phone and laptop.
+* **My week:** plan which day to post each saved poster (only a reminder).
+* **Reply templates:** ready answers for buyers and investors. Copy them, fill in the
+  [brackets], and send.
+* **Paste a news link:** found an article you like (e.g. Dubai Land Department)? Paste its
+  address to make a news poster.
+* **A− / A+** (top right) make the writing smaller or bigger.
+
+## Good to know
+
+* The app **never posts by itself** and never invents facts. You always check before posting.
+* "**News unavailable**" means the internet or the news websites were not reachable. The
+  saved ideas still work.
+* Once a month, ask your family helper to save a **backup** (*Settings → Backup*) to a USB stick.
+* Stuck? Close the black window and double-click the icon again. Your work is saved.

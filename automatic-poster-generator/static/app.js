@@ -1211,6 +1211,7 @@ function backupSection(net) {
   return h('details', { class: 'section' }, h('summary', {}, '💾 Backup'),
     h('div', { class: 'inner' },
       h('p', {}, 'Download one file with all saved posts, pictures and settings. Keep it on a USB stick or cloud drive.'),
+      h('p', { class: 'small' }, 'The app also makes an automatic backup once a day on this laptop (the last 14 are kept in the “backups” folder). That helps after a mistake, but not if the laptop is lost – so download one now and then.'),
       h('a', { class: 'btn primary', href: '/api/admin/backup', download: '' }, '⬇ Download backup'),
       h('p', { class: 'small' }, 'Saved files live in: ', net.data_dir, '. To restore, see README → “Backup and restore”. The optional Cloudflare token is not in backups.')));
 }

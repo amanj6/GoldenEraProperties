@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, db, netinfo, posts, storage, suggest
+from . import backup, auth, config, db, netinfo, posts, storage, suggest
 from .content.library import CATEGORY_NAMES, TOPICS, counts
 from .content.replies import DEFAULT_REPLIES
 from .news import adapters as news_adapters
@@ -55,6 +55,10 @@ def err(status: int, msg: str):
 def _startup():
     config.ensure_dirs()
     auth.get_pin()
+    try:
+        backup.auto_daily()
+    except Exception as e:  # a failed automatic backup must never stop the app
+        print("Automatic backup skipped:", type(e).__name__)
 
 
 # ------------------------------------------------------------------ status
@@ -607,27 +611,12 @@ def cf_test():
 
 
 @app.get("/api/admin/backup")
-def backup():
-    """Zip of everything in the data folder (no Cloudflare token: it lives elsewhere)."""
-    tmpdir = Path(tempfile.mkdtemp())
-    snap = tmpdir / "golden_era.db"
-    src = sqlite3.connect(str(config.DATA_DIR / "golden_era.db"))
-    dst = sqlite3.connect(str(snap))
-    with db._lock:
-        src.backup(dst)
-    src.close()
-    dst.close()
-    name = f"golden-era-backup_{datetime.now().strftime('%Y-%m-%d_%H%M')}.zip"
-    zpath = tmpdir / name
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(snap, "golden_era.db")
-        for sub in ("originals", "assets", "exports", "previews"):
-            for f in (config.DATA_DIR / sub).glob("*"):
-                if f.is_file():
-                    z.write(f, f"{sub}/{f.name}")
-    data = zpath.read_bytes()
-    shutil.rmtree(tmpdir, ignore_errors=True)
-    return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+def backup_download():
+    """Zip of the database and pictures (no Cloudflare token: it lives elsewhere)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        z = backup.make_backup(Path(tmp))
+        data = z.read_bytes()
+    return Response(data, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{z.name}"'})
 
 
 # ------------------------------------------------------------------ static
