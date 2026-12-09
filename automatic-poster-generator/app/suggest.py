@@ -6,12 +6,14 @@ import random
 from datetime import datetime, timedelta, timezone
 
 from . import db
+from .content import photos as photo_lib
 from .content.library import CATEGORY_NAMES, TOPICS
 from .news import drafts
 from .news import service as news
 from .render.palettes import PALETTES
 
 PALETTE_IDS = list(PALETTES)
+WASH_LAYOUTS = {"insight", "checklist", "services"}
 PHOTO_GENS = ["skyline_dusk", "skyline_night", "skyline_day", "waterfront", "dunes"]
 PATTERN_GENS = ["geometric", "arches", "gold_waves", "marble"]
 LAYOUT_BG = {
@@ -55,6 +57,8 @@ class _Picker:
         self.used_layouts: set[str] = set()
         self.used_palettes: set[str] = set()
         self.used_gens: set[str] = set()
+        self.recent_photos = {(r["composition"].get("background") or {}).get("photo_id") for r in recent[:6]}
+        self.used_photos: set[str] = set()
 
     def layout(self, preferred: list[str]) -> str:
         pool = [l for l in preferred if l not in self.used_layouts and l not in self.recent_layouts] or \
@@ -64,9 +68,10 @@ class _Picker:
         self.used_layouts.add(choice)
         return choice
 
-    def palette(self) -> str:
-        pool = [p for p in PALETTE_IDS if p not in self.used_palettes and p not in self.recent_palettes] or \
-               [p for p in PALETTE_IDS if p not in self.used_palettes] or PALETTE_IDS
+    def palette(self, dark_only: bool = False) -> str:
+        ids = [p for p in PALETTE_IDS if PALETTES[p]["dark"]] if dark_only else PALETTE_IDS
+        pool = [p for p in ids if p not in self.used_palettes and p not in self.recent_palettes] or \
+               [p for p in ids if p not in self.used_palettes] or ids
         choice = self.rng.choice(pool)
         self.used_palettes.add(choice)
         return choice
@@ -80,11 +85,24 @@ class _Picker:
         return choice
 
 
+def use_photo(comp: dict, picker: "_Picker", text: str, category: str | None) -> dict:
+    """Put a real Dubai photo that matches the text behind the poster."""
+    p = photo_lib.choose(text, category, picker.rng, picker.used_photos | picker.recent_photos)
+    picker.used_photos.add(p["id"])
+    comp["background"] = {"kind": "photo", "photo_id": p["id"]}
+    if comp["layout"] in WASH_LAYOUTS and not PALETTES[comp["palette"]]["dark"]:
+        # these layouts lay a colour wash over the photo; on light colours the photo disappears
+        picker.used_palettes.discard(comp["palette"])
+        comp["palette"] = picker.palette(dark_only=True)
+    return comp
+
+
 def news_idea(item: dict, picker: _Picker, rng: random.Random) -> dict:
     d = drafts.news_text(item)
     layout = picker.layout(["insight"] if d["figure"] else ["editorial", "skyline", "insight"])
     comp = base_comp(layout, picker.palette(), picker.gen(layout, ["skyline_dusk", "geometric"]),
                      rng.randint(1, 9999), d["text"])
+    use_photo(comp, picker, f"{item['title']} {item.get('summary', '')}", "news")
     cap, tags = drafts.news_caption(item)
     review = drafts.review_state(item)
     return {
@@ -105,6 +123,8 @@ def topic_idea(t: dict, picker: _Picker, rng: random.Random, why: str) -> dict:
     layout = picker.layout(t["layouts"] or list(LAYOUT_BG))
     comp = base_comp(layout, picker.palette(), picker.gen(layout, t["backgrounds"]), rng.randint(1, 9999),
                      topic_text(t))
+    use_photo(comp, picker, " ".join(str(t.get(k) or "") for k in ("area", "headline", "accent", "body", "photo_hint")),
+              t["category"])
     src = None
     if t.get("source"):
         s = t["source"]
@@ -274,7 +294,8 @@ def derive_from_news(item: dict, settings: dict, rng: random.Random | None = Non
         q_text["body"] = " · ".join(qs[:2])
     q = {"key": f"derived-q:{item['id']}", "kind": "derived", "angle": "Buyer questions", "category": "education",
          "category_name": CATEGORY_NAMES["education"], "title": headline,
-         "composition": base_comp(q_layout, picker.palette(), picker.gen(q_layout, ["geometric"]), rng.randint(1, 9999), q_text),
+         "composition": use_photo(base_comp(q_layout, picker.palette(), picker.gen(q_layout, ["geometric"]), rng.randint(1, 9999), q_text),
+                                  picker, item["title"], "education"),
          "caption": (f"{headline} After recent news from {pub}, here are a few good questions to ask before you decide:\n\n"
                      + "\n".join(f"• {x}" for x in qs) + "\n\nSend us your questions and we will help you find the answers."),
          "hashtags": ["#DubaiProperty", "#BuyerQuestions", "#GoldenEraProperties"], "source": out[0]["source"],
@@ -287,7 +308,8 @@ def derive_from_news(item: dict, settings: dict, rng: random.Random | None = Non
               "cta": "Message us", "source_line": src_line}
     s = {"key": f"derived-s:{item['id']}", "kind": "derived", "angle": "Our services", "category": "company",
          "category_name": CATEGORY_NAMES["company"], "title": "Questions about the news?",
-         "composition": base_comp(s_layout, picker.palette(), picker.gen(s_layout, ["marble"]), rng.randint(1, 9999), s_text),
+         "composition": use_photo(base_comp(s_layout, picker.palette(), picker.gen(s_layout, ["marble"]), rng.randint(1, 9999), s_text),
+                                  picker, item["title"], "company"),
          "caption": (f"Seen the latest property news from {pub}? Headlines can be hard to read: which period do the figures "
                      "cover, and does it affect your area?\n\nMessage us and we will talk it through with you."),
          "hashtags": ["#DubaiRealEstate", "#PropertyAdvice", "#GoldenEraProperties"], "source": out[0]["source"],
@@ -307,7 +329,8 @@ def derive_from_developer(post: dict, settings: dict, project_name: str = "", rn
                    "cta": "Ask us for details"}
     teaser = {"key": f"derived-t:{post['id']}", "kind": "derived", "angle": "Project teaser", "category": "developer",
               "category_name": CATEGORY_NAMES["developer"], "title": f"Interested in {name}?",
-              "composition": base_comp(t_layout, picker.palette(), picker.gen(t_layout, ["skyline_dusk"]), rng.randint(1, 9999), teaser_text),
+              "composition": use_photo(base_comp(t_layout, picker.palette(), picker.gen(t_layout, ["skyline_dusk"]), rng.randint(1, 9999), teaser_text),
+                                       picker, name, "developer"),
               "caption": (f"Interested in {name}? We can share the official project details and explain the current "
                           "offer terms, payment plan and timeline.\n\nMessage us for details."),
               "hashtags": ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"],

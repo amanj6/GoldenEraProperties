@@ -57,6 +57,7 @@ class Ctx:
         self.footer_h = int(self.H * 0.105) if comp.get("show_footer", True) else 0
         self.content_bottom = self.H - self.footer_h
         self.M = int(self.W * 0.065)  # side margin
+        self.used_photo: dict | None = None
 
     def warn(self, code: str, message: str) -> None:
         if not any(w["code"] == code for w in self.warnings):
@@ -203,6 +204,16 @@ def cover(im: Image.Image, size, focus=(0.5, 0.5)) -> Image.Image:
 def background_image(ctx: Ctx, size) -> Image.Image:
     bg = ctx.comp.get("background") or {}
     focus = tuple(bg.get("focus") or (0.5, 0.5))
+    if bg.get("kind") == "photo" and bg.get("photo_id"):
+        from ..content import photos
+        im = photos.load(bg["photo_id"])
+        meta = photos.get(bg["photo_id"])
+        if im is not None:
+            if "focus" not in bg and meta:
+                focus = tuple(meta.get("focus") or (0.5, 0.5))
+            ctx.used_photo = meta
+            return cover(im, size, focus)
+        ctx.warn("missing_background", "The chosen photo could not be found, so a drawn background is used.")
     if bg.get("kind") == "asset" and bg.get("asset_id"):
         im = storage.load_asset_image(bg["asset_id"])
         if im is not None:
@@ -233,6 +244,39 @@ def vertical_fade(size, top_alpha: int, bottom_alpha: int, color) -> Image.Image
     layer = Image.new("RGBA", size, color + (0,))
     layer.putalpha(mask)
     return layer
+
+
+def is_photo(ctx: Ctx) -> bool:
+    bg = ctx.comp.get("background") or {}
+    return bg.get("kind") in ("photo", "asset") and bool(bg.get("photo_id") or bg.get("asset_id"))
+
+
+def eased_fade(size, stops: list[tuple[float, int]], color) -> Image.Image:
+    """Overlay whose opacity follows (position 0..1, alpha) stops with smooth easing."""
+    w, h = size
+    col = Image.new("L", (1, 512))
+    for y in range(512):
+        t = y / 511
+        a = stops[-1][1]
+        for (p0, a0), (p1, a1) in zip(stops, stops[1:]):
+            if p0 <= t <= p1:
+                u = (t - p0) / max(1e-6, p1 - p0)
+                u = u * u * (3 - 2 * u)
+                a = a0 + (a1 - a0) * u
+                break
+        else:
+            if t < stops[0][0]:
+                a = stops[0][1]
+        col.putpixel((0, y), int(a))
+    layer = Image.new("RGBA", size, color + (0,))
+    layer.putalpha(col.resize((w, h), Image.BILINEAR))
+    return layer
+
+
+def photo_wash(ctx: Ctx, top: float = 0.16, solid: float = 0.42, a_top: int = 95, a_solid: int = 236) -> None:
+    """Real photo visible at the top, fading into a calm panel for the text."""
+    ctx.canvas.alpha_composite(eased_fade((ctx.W, ctx.H), [(0.0, a_top), (top, a_top), (solid, a_solid), (1.0, a_solid)],
+                                          ctx.c("bg")))
 
 
 def gold_gradient(size, pal) -> Image.Image:
@@ -465,6 +509,29 @@ def draw_illustrative_tag(ctx: Ctx) -> None:
              max_size=22, min_size=20, color=(255, 255, 255))
 
 
+def draw_photo_credit(ctx: Ctx) -> None:
+    """Small vertical credit along the right edge (required for CC BY photos)."""
+    p = ctx.used_photo
+    if not p:
+        return
+    from ..content import photos
+    text = photos.credit_line(p)
+    if not text:
+        return
+    size = 20
+    f = font("sans", size)
+    tw = int(_width(text, f)) + 24
+    th = size + 14
+    strip = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(strip)
+    sd.rounded_rectangle([0, 0, tw - 1, th - 1], radius=th // 2, fill=(0, 0, 0, 120))
+    sd.text((12, 5), text, font=f, fill=(255, 255, 255, 235))
+    strip = strip.rotate(90, expand=True)
+    x = ctx.W - strip.width - 10
+    y = max(int(ctx.H * 0.16), ctx.content_bottom - strip.height - 16)
+    ctx.canvas.alpha_composite(strip, (x, y))  # credit is meant to be small: not counted as small text
+
+
 def source_line(ctx: Ctx, y: int | None = None, color=None) -> None:
     src = (ctx.comp.get("text") or {}).get("source_line")
     if not src:
@@ -481,7 +548,10 @@ def L_skyline(ctx: Ctx):
     bg = background_image(ctx, (ctx.W, ctx.H))
     ctx.canvas.paste(bg, (0, 0))
     tint = ctx.c("bg")
-    ctx.canvas.alpha_composite(vertical_fade((ctx.W, int(ctx.H * 0.8)), 238, 0, tint))
+    if is_photo(ctx):   # let the real photo show: darken only behind the words
+        ctx.canvas.alpha_composite(eased_fade((ctx.W, ctx.H), [(0.0, 205), (0.27, 160), (0.55, 35), (0.72, 0), (1.0, 0)], tint))
+    else:
+        ctx.canvas.alpha_composite(vertical_fade((ctx.W, int(ctx.H * 0.8)), 238, 0, tint))
     ctx.canvas.alpha_composite(vertical_fade((ctx.W, int(ctx.H * 0.35)), 0, 200, (0, 0, 0)), (0, ctx.content_bottom - int(ctx.H * 0.35)))
     side = Image.new("L", (256, 1))
     for x in range(256):
@@ -540,7 +610,10 @@ def L_insight(ctx: Ctx):
     t = ctx.comp.get("text", {})
     M, W, H = ctx.M, ctx.W, ctx.H
     ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
-    ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (150,)))
+    if is_photo(ctx):
+        photo_wash(ctx, 0.14, 0.4, 140, 228)
+    else:
+        ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (150,)))
     draw_logo_and_wordmark(ctx)
     ink, gold = ctx.c("ink"), ctx.gold_text
     y = int(H * 0.215)
@@ -580,7 +653,7 @@ def L_neighbourhood(ctx: Ctx):
     M, W, H = ctx.M, ctx.W, ctx.H
     split = int(H * 0.5)
     ctx.canvas.paste(background_image(ctx, (W, split)), (0, 0))
-    ctx.canvas.alpha_composite(vertical_fade((W, int(H * 0.24)), 200, 0, (0, 0, 0)))
+    ctx.canvas.alpha_composite(eased_fade((W, int(H * 0.3)), [(0.0, 215), (0.45, 150), (1.0, 0)], (8, 12, 22)))
     d = ImageDraw.Draw(ctx.canvas)
     d.rectangle([0, split, W, H], fill=ctx.c("bg"))
     d.rectangle([0, split, W, split + 5], fill=ctx.c("gold"))
@@ -656,7 +729,10 @@ def L_checklist(ctx: Ctx):
     t = ctx.comp.get("text", {})
     M, W, H = ctx.M, ctx.W, ctx.H
     ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
-    ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (120,)))
+    if is_photo(ctx):
+        photo_wash(ctx, 0.12, 0.36, 140, 238)
+    else:
+        ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (120,)))
     draw_logo_and_wordmark(ctx)
     ink, gold = ctx.c("ink"), ctx.gold_text
     y = int(H * 0.21)
@@ -685,7 +761,10 @@ def L_services(ctx: Ctx):
     t = ctx.comp.get("text", {})
     M, W, H = ctx.M, ctx.W, ctx.H
     ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
-    ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (95,)))
+    if is_photo(ctx):
+        photo_wash(ctx, 0.12, 0.38, 140, 236)
+    else:
+        ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (95,)))
     draw_logo_and_wordmark(ctx)
     ink, gold = ctx.c("ink"), ctx.gold_text
     y = int(H * 0.215)
@@ -769,6 +848,7 @@ def render(comp: dict, settings: dict, size: tuple[int, int] | None = None) -> t
     LAYOUT_FUNCS.get(comp.get("layout", "skyline"), L_skyline)(ctx)
     draw_qr(ctx)
     draw_illustrative_tag(ctx)
+    draw_photo_credit(ctx)
     draw_footer(ctx)
     if ctx.min_px is not None and ctx.min_px < SMALL_TEXT_PX:
         ctx.warn("small_text", "Some text is quite small and may be hard to read on a phone. Consider shortening it.")

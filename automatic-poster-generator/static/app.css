@@ -211,3 +211,6 @@ input[type=range] { width: 100%; min-height: 44px; accent-color: var(--navy); }
 table.simple { border-collapse: collapse; width: 100%; font-size: .95rem; }
 table.simple th, table.simple td { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; }
 .hidden { display: none !important; }
+
+.inner h4 { margin: 14px 0 8px; font-size: 1rem; }
+.inner code { word-break: break-all; font-size: .85em; }

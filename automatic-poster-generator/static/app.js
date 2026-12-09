@@ -23,7 +23,7 @@ function h(tag, attrs, ...kids) {
 const main = () => $('#main');
 function setView(...nodes) {
   const m = main();
-  m.replaceChildren(...nodes);
+  m.replaceChildren(...nodes.flat().filter((n) => n !== null && n !== undefined && n !== false));
   m.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -558,12 +558,27 @@ async function viewEditor(id) {
           h('img', { src: `/api/assets/${a.id}/image?w=200`, alt: '' })));
       }
     }).catch(() => {});
+    const dubaiPics = h('div', {}, h('p', { class: 'small' }, 'Loading photos…'));
+    GET('/api/photos').then((r) => {
+      const own = r.photos.filter((p) => p.own), land = r.photos.filter((p) => !p.own);
+      const grid = (list) => h('div', { class: 'thumbs' }, list.map((p) => h('button', {
+        'aria-pressed': String(bg.kind === 'photo' && bg.photo_id === p.id), title: `${p.title}${p.own ? '' : ' – photo: ' + p.author + ', ' + p.license}`,
+        'aria-label': p.title, onclick: () => { c.background = { kind: 'photo', photo_id: p.id }; changed(true); } },
+        h('img', { src: `/api/photos/${encodeURIComponent(p.id)}/thumb?w=240`, alt: '', loading: 'lazy' }))));
+      dubaiPics.replaceChildren(
+        h('h4', {}, 'Our own photos'),
+        own.length ? grid(own) : h('p', { class: 'small' }, 'None yet. Add one below, or copy photos on the laptop into: ', h('code', {}, r.my_folder)),
+        uploadPicture(c, changed, r.areas),
+        h('h4', {}, 'Dubai landmarks'), grid(land),
+        h('p', { class: 'small' }, 'Real photos shared by photographers for free use. The app adds the photographer’s name to the picture and caption as their licence requires.'));
+    }).catch(() => dubaiPics.replaceChildren(h('p', { class: 'small' }, 'Could not load the photos.')));
     const look = h('div', { class: 'inner' },
       h('h3', {}, 'Layout'), layoutChips,
       h('h3', {}, 'Colours'), palChips,
-      h('h3', {}, 'Background'), genChips,
-      h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => { c.background = { kind: 'generated', gen: bg.gen || 'skyline_dusk', seed: Math.floor(Math.random() * 9999) }; changed(); } }, '🎲 New variation')),
-      h('h3', {}, 'My pictures'), myPics, uploadPicture(c, changed),
+      h('h3', {}, '📷 Dubai photos'), dubaiPics,
+      h('details', {}, h('summary', {}, 'Drawn backgrounds (no photo)'), genChips,
+        h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => { c.background = { kind: 'generated', gen: bg.gen || 'skyline_dusk', seed: Math.floor(Math.random() * 9999) }; changed(); } }, '🎲 New variation'))),
+      h('details', {}, h('summary', {}, 'Older uploaded and AI pictures'), myPics),
       aiPanel(c, changed),
       h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'btn small', onclick: () => chatgptHelp(c, changed) }, 'Use ChatGPT for a new image')),
       h('h3', {}, 'Size'), fmtChips);
@@ -646,24 +661,23 @@ async function viewEditor(id) {
   buildPanels(); syncUndo(); refresh();
 }
 
-function uploadPicture(c, changed) {
+function uploadPicture(c, changed, areas) {
   const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
   const perm = h('input', { type: 'checkbox' });
-  const src = h('input', { type: 'text', placeholder: 'e.g. My own photo, or the website it came from' });
+  const area = h('select', {}, (areas || ['Other']).map((a) => h('option', { value: a }, a)));
   const go = async () => {
-    if (!file.files[0]) { toast('Choose a picture first.'); return; }
+    if (!file.files[0]) { toast('Choose a photo first.'); return; }
     if (!perm.checked) { toast('Please tick the permission box first.', 4000); return; }
-    const fd = new FormData(); fd.append('file', file.files[0]); fd.append('kind', 'background');
-    fd.append('permission', 'true'); fd.append('source', src.value || 'Uploaded by user');
-    try { const a = await UPLOAD('/api/assets', fd); c.background = { kind: 'asset', asset_id: a.id }; changed(true); toast('Picture added ✓'); }
+    const fd = new FormData(); fd.append('file', file.files[0]); fd.append('area', area.value); fd.append('permission', 'true');
+    try { const r = await UPLOAD('/api/photos/upload', fd); c.background = { kind: 'photo', photo_id: r.photo.id }; changed(true); toast('Photo added ✓ – saved in the photos folder'); }
     catch (e) { toast(e.message, 5000); }
   };
-  return h('details', {}, h('summary', {}, 'Add your own picture'),
-    h('label', { class: 'field' }, 'Picture (JPG, PNG or WEBP)', file),
-    h('label', { class: 'field' }, 'Where is it from?', src),
-    h('label', { class: 'field' }, perm, ' I am allowed to use this picture for business posts (my own photo or properly licensed). It is not someone else’s photo from the news or Instagram.'),
-    h('p', { class: 'small' }, 'Do not use a generic picture as if it were a photo of a specific property for sale.'),
-    h('button', { class: 'btn small', onclick: go }, 'Add picture'));
+  return h('details', {}, h('summary', {}, '➕ Add one of our own photos'),
+    h('label', { class: 'field' }, 'Photo (JPG, PNG or WEBP)', file),
+    h('label', { class: 'field' }, 'Which area is it?', area),
+    h('label', { class: 'field' }, perm, ' This is our own photo, or we have permission to use it (e.g. official images from the developer). It is not copied from Google, Instagram or a property website.'),
+    h('p', { class: 'small' }, 'Do not use a photo of a different building as if it were a property for sale.'),
+    h('button', { class: 'btn small', onclick: go }, 'Add photo'));
 }
 
 function aiPanel(c, changed) {

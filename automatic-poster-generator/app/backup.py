@@ -26,6 +26,11 @@ KEEP_AUTO = 14
 PARTS = ("originals", "assets", "exports", "previews")
 
 
+def _my_photos_dir() -> Path:
+    from .content import photos
+    return photos.MY_DIR
+
+
 def make_backup(dest_dir: Path, prefix: str = "golden-era-backup") -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -43,6 +48,11 @@ def make_backup(dest_dir: Path, prefix: str = "golden-era-backup") -> Path:
                 for f in (config.DATA_DIR / sub).glob("*"):
                     if f.is_file():
                         z.write(f, f"{sub}/{f.name}")
+            my = _my_photos_dir()
+            if my.exists():
+                for f in my.rglob("*"):
+                    if f.is_file() and not f.name.startswith("."):
+                        z.write(f, "my-photos/" + f.relative_to(my).as_posix())
     return zpath
 
 
@@ -67,7 +77,7 @@ def restore(zip_path: Path) -> Path:
             raise SystemExit("This is not a Golden Era Posters backup (golden_era.db is missing).")
         for n in names:
             p = Path(n)
-            if p.is_absolute() or ".." in p.parts or (p.parts[0] not in PARTS and n != "golden_era.db"):
+            if p.is_absolute() or ".." in p.parts or (p.parts[0] not in PARTS + ("my-photos",) and n != "golden_era.db"):
                 raise SystemExit(f"Unexpected file in backup: {n}")
         db.reset_connection()
         data = config.DATA_DIR
@@ -76,7 +86,18 @@ def restore(zip_path: Path) -> Path:
             kept = data.with_name(f"data_before_restore_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}")
             data.rename(kept)
         config.ensure_dirs()
-        z.extractall(data)
+        for n in names:
+            if n.startswith("my-photos/"):
+                continue
+            z.extract(n, data)
+        # own photos go back into photos/my-photos (existing files are kept, nothing deleted)
+        my = _my_photos_dir()
+        for n in names:
+            if n.startswith("my-photos/") and not n.endswith("/"):
+                target = my / n[len("my-photos/"):]
+                if not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(z.read(n))
         if kept and (kept / "backups").exists():   # keep the automatic backups too
             shutil.copytree(kept / "backups", data / "backups", dirs_exist_ok=True)
     return kept

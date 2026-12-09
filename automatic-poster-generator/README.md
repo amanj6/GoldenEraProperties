@@ -85,11 +85,38 @@ Downloads are named like `golden-era_2026-12-09_dubai-villa-prices_e1a32c.png`, 
 The optional Cloudflare token is **not** in `data`. It lives in this Windows user's
 private folder `%APPDATA%\GoldenEraPoster\cloudflare.json` and is never included in backups.
 
-## 4. Backup and restore
+## 4. Photos (real Dubai pictures)
+
+Posters use **real photos of Dubai** as their background, picked to match the topic or
+headline. A Dubai Marina story gets a Marina photo, a Metro or road story gets Sheikh Zayed
+Road, and so on. Everything is in the **`photos`** folder next to the app (and in the GitHub repo):
+
+| Folder | What |
+|---|---|
+| `photos\my-photos\` | **Your own photos.** Copy pictures here, ideally in a folder named after the area, e.g. `photos\my-photos\Dubai Marina\evening.jpg`. They are picked up straight away, preferred over the bundled ones for that area, and need no credit. You can also add them from the phone or laptop in the editor: *Look → ➕ Add one of our own photos* saves them into this folder. |
+| `photos\landmarks\` | 28 bundled photos: Burj Khalifa and Downtown, the Dubai Fountain, Business Bay, Dubai Marina, JBR, Palm Jumeirah, Museum of the Future, Sheikh Zayed Road, DIFC, Dubai Creek, Al Fahidi and Emirates Hills. `credits.json` lists the photographer, licence and source page of each. |
+
+Before using a picture, check these rules:
+
+* Bundled photos come from Wikimedia Commons, and only CC0, public-domain or CC BY
+  licences were chosen (no "share-alike"), checked on 9 Dec 2026. CC BY requires crediting
+  the photographer. The app prints a small credit along the right edge of the poster and
+  adds a "Photo: … via Wikimedia Commons" line to the caption when the post is approved.
+  Please keep both.
+* Photos where Burj Al Arab or Atlantis is the main subject were left out. Their owners
+  treat the building image as a trademark, which is risky in adverts.
+* Only add photos you took yourself or have permission for, such as a developer's official
+  project images. Don't copy pictures from Google, Instagram or property portals.
+* Never use a photo of one building as if it were a specific property for sale.
+* To add more landmark photos from Wikimedia Commons, put the file in `photos\landmarks\`
+  and add an entry to `credits.json` with the author, licence and source URL. Avoid
+  "CC BY-SA" files.
+
+## 5. Backup and restore
 
 * **Automatic:** once a day, when the app starts, it makes a backup in `data\backups` and keeps the last 14.
   This helps after a mistake, **not** if the laptop is lost or broken.
-* **Manual (do this monthly):** *Settings → Backup → Download backup* gives one `.zip`.
+* **Manual (do this monthly):** *Settings → Backup → Download backup* gives one `.zip` (posts, pictures and your own photos from `photos\my-photos`).
   Copy it to a USB stick or a cloud drive.
 * **Restore:** close the app window, then **drag the backup `.zip` onto
   `Restore a backup.bat`** and confirm. Your current data is not deleted. It is moved to a
@@ -97,7 +124,7 @@ private folder `%APPDATA%\GoldenEraPoster\cloudflare.json` and is never included
 * **New laptop:** set up the app (section 1), then restore the latest backup. Phones must
   be connected again with the new PIN. Cloudflare (if used) must be set up again.
 
-## 5. News sources
+## 6. News sources
 
 Checked when building the app on **9 December 2026**:
 
@@ -129,9 +156,9 @@ Library ideas: 40 evergreen topics (company, buyer/investor education, locations
 facts). The market topics with figures cite DLD sources with dates and periods, and are
 worded as history, not today's market.
 
-## 6. Optional AI backgrounds (Cloudflare Workers AI, free plan)
+## 7. Optional AI backgrounds (Cloudflare Workers AI, free plan)
 
-Without this, the app uses its own drawn backgrounds and works fully. This section is for
+Without this, the app uses real Dubai photos and its own drawn backgrounds, and works fully. This section is for
 the family helper.
 
 **What it uses:** the model `@cf/black-forest-labs/flux-1-schnell` through Cloudflare's REST
@@ -181,14 +208,14 @@ In the editor, **"Use ChatGPT for a new image"** only copies a text prompt you c
 paste into ChatGPT yourself (free account). Upload the resulting picture as a background
 and confirm you are allowed to use it. The app never logs in to or automates ChatGPT.
 
-## 7. Offline behaviour
+## 8. Offline behaviour
 
 * **No internet:** news shows "News unavailable; showing saved ideas", AI backgrounds are
   unavailable, and everything else works: library ideas, editor, developer posters,
   downloads, saved posts, calendar and replies.
 * **Laptop off or app closed:** the phone can't reach the app. The data is on the laptop.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | Fix |
 |---|---|
@@ -200,11 +227,11 @@ and confirm you are allowed to use it. The app never logs in to or automates Cha
 | News always "unavailable" | Check the internet; open *Settings → News sources* to see each source's last result |
 | A source stops working | Turn it off in *Settings → News sources*; the others keep working |
 
-## 9. For developers
+## 10. For developers
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 55 tests, no network needed (feeds and Cloudflare are mocked)
+.venv/bin/python -m pytest -q          # 65 tests, no network needed (feeds and Cloudflare are mocked)
 GEP_NO_BROWSER=1 .venv/bin/python -m app.run
 ```
 

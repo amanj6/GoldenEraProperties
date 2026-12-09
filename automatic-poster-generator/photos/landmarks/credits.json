@@ -1,0 +1,634 @@
+{
+ "note": "Real photos of Dubai landmarks from Wikimedia Commons. Only CC0, public domain and CC BY licences (no share-alike) were chosen. CC BY photos must be credited: the app prints the credit on the poster and adds it to the caption. Checked 9 Dec 2026.",
+ "photos": [
+  {
+   "id": "burj-khalifa-sunset",
+   "title": "Burj Khalifa at sunset",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "skyline",
+    "company",
+    "market"
+   ],
+   "focus": [
+    0.62,
+    0.5
+   ],
+   "night": false,
+   "width": 2401,
+   "height": 1600,
+   "author": "the_dead_pixel",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Sunset_(5614220391).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "downtown-night-reflection",
+   "title": "Downtown Dubai skyline at night",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "business-bay",
+    "skyline",
+    "night",
+    "company",
+    "market"
+   ],
+   "focus": [
+    0.55,
+    0.5
+   ],
+   "night": true,
+   "width": 2400,
+   "height": 1600,
+   "author": "Robert Bock",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_skyline_unsplash.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "downtown-skyline-dusk",
+   "title": "Downtown Dubai skyline at dusk",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "skyline",
+    "company"
+   ],
+   "focus": [
+    0.48,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Sergei Gussev",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Burj_Khalifa_Night_View_01.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "downtown-night-aerial",
+   "title": "Downtown Dubai and Sheikh Zayed Road at night",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "szr",
+    "night",
+    "market",
+    "investor"
+   ],
+   "focus": [
+    0.4,
+    0.5
+   ],
+   "night": true,
+   "width": 2397,
+   "height": 1600,
+   "author": "bulletrain743 (Pixabay)",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Downtown,_Dubai_(36714617205).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "burj-khalifa-aerial",
+   "title": "Burj Khalifa and Downtown from above",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "market",
+    "investor"
+   ],
+   "focus": [
+    0.3,
+    0.5
+   ],
+   "night": false,
+   "width": 2409,
+   "height": 1600,
+   "author": "Caleb Whiting dogbear869",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai,_United_Arab_Emirates_(Unsplash_suv4vuJsH6g).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "downtown-from-above",
+   "title": "Downtown Dubai and the Dubai Fountain lake from above",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "fountain",
+    "market"
+   ],
+   "focus": [
+    0.55,
+    0.6
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "edward stojakovic",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Fountain_from_Burj_Khalifa_(15795939749).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-fountain-lake",
+   "title": "Burj Lake and Downtown towers",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "fountain",
+    "lifestyle"
+   ],
+   "focus": [
+    0.6,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Radosław Botev",
+   "license": "CC BY 3.0 pl",
+   "license_url": "https://creativecommons.org/licenses/by/3.0/pl/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:The_Dubai_Fountain_(1).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-fountain-show",
+   "title": "The Dubai Fountain at night",
+   "area": "Downtown Dubai",
+   "tags": [
+    "downtown",
+    "fountain",
+    "night",
+    "lifestyle"
+   ],
+   "focus": [
+    0.55,
+    0.5
+   ],
+   "night": true,
+   "width": 2133,
+   "height": 1600,
+   "author": "Guilhem Vellut",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Fountain_@_Dubai_Mall_(15258766243).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "burj-khalifa-canal",
+   "title": "Burj Khalifa seen from Business Bay",
+   "area": "Business Bay",
+   "tags": [
+    "business-bay",
+    "downtown",
+    "education"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 1600,
+   "height": 2401,
+   "author": "wilhelmtittes",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Business_Bay_-_Dubai_-_United_Arab_Emirates_-_panoramio.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "business-bay-night",
+   "title": "Business Bay at night",
+   "area": "Business Bay",
+   "tags": [
+    "business-bay",
+    "night",
+    "investor"
+   ],
+   "focus": [
+    0.35,
+    0.5
+   ],
+   "night": true,
+   "width": 2133,
+   "height": 1600,
+   "author": "Sergei Gussev",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Burj_Khalifa_Night_View_03.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-water-canal",
+   "title": "Dubai Water Canal",
+   "area": "Business Bay",
+   "tags": [
+    "business-bay",
+    "canal",
+    "lifestyle"
+   ],
+   "focus": [
+    0.45,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Sergei Gussev",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Business_Bay_2017.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-marina-towers",
+   "title": "Dubai Marina towers",
+   "area": "Dubai Marina",
+   "tags": [
+    "marina",
+    "skyline",
+    "company",
+    "lifestyle"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2400,
+   "height": 1600,
+   "author": "Norlando Pobre",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Marina_Skyline.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-marina-yachts",
+   "title": "Yachts in Dubai Marina",
+   "area": "Dubai Marina",
+   "tags": [
+    "marina",
+    "lifestyle",
+    "rental"
+   ],
+   "focus": [
+    0.4,
+    0.5
+   ],
+   "night": false,
+   "width": 2447,
+   "height": 1600,
+   "author": "Francisco Anzola",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Marina_(12627723853).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-marina-night",
+   "title": "Dubai Marina skyline at night",
+   "area": "Dubai Marina",
+   "tags": [
+    "marina",
+    "night",
+    "skyline",
+    "company"
+   ],
+   "focus": [
+    0.4,
+    0.5
+   ],
+   "night": true,
+   "width": 2400,
+   "height": 1600,
+   "author": "Like My Travel",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_downtown,_United_Arab_Emirates_(49786413631).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-marina-blue-hour",
+   "title": "Dubai Marina at blue hour",
+   "area": "Dubai Marina",
+   "tags": [
+    "marina",
+    "night",
+    "investor"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": true,
+   "width": 2400,
+   "height": 1600,
+   "author": "John Christian Fjell…",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_skyline_-_panoramio_(3).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-marina-cayan",
+   "title": "Dubai Marina towers and waterfront",
+   "area": "Dubai Marina",
+   "tags": [
+    "marina",
+    "rental",
+    "education"
+   ],
+   "focus": [
+    0.35,
+    0.5
+   ],
+   "night": false,
+   "width": 2048,
+   "height": 1390,
+   "author": "Francisco Anzola",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dawn_In_Dubai_(222873729).jpeg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "jbr-from-sea",
+   "title": "Jumeirah Beach Residence from the sea",
+   "area": "JBR",
+   "tags": [
+    "jbr",
+    "marina",
+    "beach",
+    "lifestyle"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Guilhem Vellut",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Beach_@_Jumeirah_Beach_Residence_@_Persian_Gulf_@_Yellow_Boats_Tour_@_Dubai_(15247902774).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "palm-jumeirah-aerial",
+   "title": "Palm Jumeirah from the air",
+   "area": "Palm Jumeirah",
+   "tags": [
+    "palm",
+    "aerial",
+    "company",
+    "lifestyle"
+   ],
+   "focus": [
+    0.6,
+    0.5
+   ],
+   "night": false,
+   "width": 2957,
+   "height": 1600,
+   "author": "giggel",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Vereinigte_Arabische_Emirate_-_Dubai_-_Palm_Jumeirah_und_Dubai_Marina_-_im_Vordergrund_das_Hotel_Atlantis_-_panoramio.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "palm-and-marina-aerial",
+   "title": "Palm Jumeirah and Dubai Marina from the air",
+   "area": "Palm Jumeirah",
+   "tags": [
+    "palm",
+    "marina",
+    "aerial",
+    "investor"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "giggel",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_-_Palm_Jumeirah_und_Dubai_Marina_-_%D8%A7%D9%84%D9%86%D8%AE%D9%84%D8%A9_%D8%AC%D9%85%D9%8A%D8%B1%D8%A7_%D9%88%D9%85%D8%B1%D8%B3%D9%89_%D8%AF%D8%A8%D9%8A_-_panoramio.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "museum-of-the-future",
+   "title": "Museum of the Future and Sheikh Zayed Road",
+   "area": "Sheikh Zayed Road",
+   "tags": [
+    "szr",
+    "museum",
+    "difc",
+    "education"
+   ],
+   "focus": [
+    0.62,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "EditQ",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Museum_of_the_Future_8.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-creek-abra",
+   "title": "An abra on Dubai Creek",
+   "area": "Dubai Creek",
+   "tags": [
+    "creek",
+    "heritage",
+    "company"
+   ],
+   "focus": [
+    0.45,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Guilhem Vellut",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Abra_@_Dubai_Creek_@_Bur_Dubai_(15697047788).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-creek-dhows",
+   "title": "Dhows on Dubai Creek",
+   "area": "Dubai Creek",
+   "tags": [
+    "creek",
+    "heritage"
+   ],
+   "focus": [
+    0.35,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Guilhem Vellut",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Abra_@_From_Deira_to_Bur_Dubai_@_Dubai_Creek_(15264106054).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "dubai-creek-golden-hour",
+   "title": "Dubai Creek at golden hour",
+   "area": "Dubai Creek",
+   "tags": [
+    "creek",
+    "deira",
+    "company"
+   ],
+   "focus": [
+    0.55,
+    0.5
+   ],
+   "night": false,
+   "width": 3212,
+   "height": 1600,
+   "author": "Edgar El",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_%E2%80%93_Creek_-_%D8%AC%D8%AF%D9%88%D9%84_-_panoramio.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "sheikh-zayed-road-night",
+   "title": "Sheikh Zayed Road at night",
+   "area": "Sheikh Zayed Road",
+   "tags": [
+    "szr",
+    "night",
+    "market"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": true,
+   "width": 2400,
+   "height": 1600,
+   "author": "Yourusernamewillbepublic2",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Marina_and_Sheikh_Zayed_Road_from_Saba_3_JLT_at_night.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "sheikh-zayed-road-metro",
+   "title": "Sheikh Zayed Road and the Dubai Metro",
+   "area": "Sheikh Zayed Road",
+   "tags": [
+    "szr",
+    "metro",
+    "infrastructure"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2162,
+   "height": 1600,
+   "author": "Fabio Achilli",
+   "license": "CC BY 2.0",
+   "license_url": "https://creativecommons.org/licenses/by/2.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_Metro,_Sheikh_Zayed_Road,_Dubai_(8973069208).jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "difc-skyline",
+   "title": "DIFC and Emirates Towers skyline",
+   "area": "DIFC",
+   "tags": [
+    "difc",
+    "szr",
+    "investor",
+    "market"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "Jackardsiffant",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Emirates_Towers_in_Dubai_at_dawn.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "al-fahidi-wind-towers",
+   "title": "Al Fahidi historical district",
+   "area": "Al Fahidi",
+   "tags": [
+    "heritage",
+    "creek"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2133,
+   "height": 1600,
+   "author": "EditQ",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Al_Bastakiya_6.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "id": "emirates-hills-golf",
+   "title": "Green golf course with the Marina skyline",
+   "area": "Emirates Hills",
+   "tags": [
+    "villa",
+    "community",
+    "golf",
+    "family"
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "night": false,
+   "width": 2940,
+   "height": 1600,
+   "author": "giggel",
+   "license": "CC BY 3.0",
+   "license_url": "https://creativecommons.org/licenses/by/3.0",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Dubai_%E2%80%93_Marina_-_%D8%AF%D8%A8%D9%8A_%E2%80%93_%D9%85%D8%A7%D8%B1%D9%8A%D9%86%D8%A7_-_Golf_-_Emirates_Hills_2_-_%D8%AC%D9%88%D9%84%D9%81_-_%D8%AA%D9%84%D8%A7%D9%84_%D8%A7%D9%84%D8%A5%D9%85%D8%A7%D8%B1%D8%A7%D8%AA_2_-_panoramio_(3).jpg",
+   "source": "Wikimedia Commons"
+  }
+ ]
+}

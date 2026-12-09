@@ -1,6 +1,8 @@
 """Saved posts: drafts, approval checklist, export, calendar and post log."""
 from __future__ import annotations
 
+import re
+
 import io
 from datetime import date
 
@@ -121,6 +123,22 @@ def checklist(pid: str) -> dict:
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}
 
 
+_CREDIT_RE = re.compile(r"\n*^Photo: .*via Wikimedia Commons.*$", re.M)
+
+
+def with_photo_credit(caption: str, comp: dict) -> str:
+    """Remove any old app-made photo credit and add the one for the current photo
+    (CC BY licences require crediting the photographer)."""
+    caption = _CREDIT_RE.sub("", caption).rstrip()
+    bg = comp.get("background") or {}
+    if bg.get("kind") != "photo":
+        return caption
+    from .content import photos
+    p = photos.get(bg.get("photo_id") or "")
+    credit = photos.caption_credit(p) if p else None
+    return f"{caption}\n\n{credit}" if credit else caption
+
+
 def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> dict:
     p = get(pid)
     if not p:
@@ -143,6 +161,7 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
     export_file = render_export(pid)
     db.update("posts", "id", pid, {"review": review, "status": "ready" if p["status"] != "posted" else "posted",
                                    "export_file": export_file, "updated_at": db.now_iso(),
+                                   "caption": with_photo_credit(p.get("caption") or "", p.get("composition") or {}),
                                    "version": int(p["version"]) + 1})
     return get(pid)
 
