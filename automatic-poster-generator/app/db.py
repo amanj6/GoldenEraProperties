@@ -113,11 +113,15 @@ def _decode(row: sqlite3.Row | None) -> dict | None:
         return None
     d = dict(row)
     for k in JSON_COLS & d.keys():
-        if isinstance(d[k], str):
-            try:
-                d[k] = json.loads(d[k])
-            except json.JSONDecodeError:
+        v = d[k]
+        if isinstance(v, str):
+            if v == "":
                 d[k] = {}
+            elif v[:1] in "{[":
+                try:
+                    d[k] = json.loads(v)
+                except json.JSONDecodeError:
+                    pass  # keep the raw text rather than losing it
     return d
 
 

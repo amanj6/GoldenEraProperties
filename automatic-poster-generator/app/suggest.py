@@ -153,6 +153,16 @@ def _topic_scores(rng: random.Random) -> list[tuple[float, dict, str]]:
     return out
 
 
+THEME_WORDS = {"off-plan": "offplan", "off plan": "offplan", "handover": "offplan", "landlord": "rental",
+               "rent": "rental", "tenan": "rental", "invest": "invest", "mortgage": "finance", "cost": "finance",
+               "sell": "selling", "marina": "area", "downtown": "area", "community": "area", "metro": "area"}
+
+
+def _themes(t: dict) -> set[str]:
+    text = (t.get("headline", "") + " " + t.get("accent", "") + " " + t.get("kicker", "")).lower()
+    return {v for k, v in THEME_WORDS.items() if k in text}
+
+
 def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result: dict | None = None) -> dict:
     """Always checks the news sources FIRST, then ranks and builds four ideas."""
     refresh_result = refresh_result if refresh_result is not None else news.refresh(settings)
@@ -163,17 +173,18 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
     ideas: list[dict] = []
     used_titles: set[str] = set()
     publishers: set[str] = set()
-    for item in fresh:
-        if len([i for i in ideas if i["kind"] == "news"]) >= 2:
-            break
-        nt = item["title"].lower()[:60]
-        if nt in used_titles:
-            continue
-        if item["publisher"] in publishers and len(fresh) > 2:
-            continue
-        ideas.append(news_idea(item, picker, rng))
-        used_titles.add(nt)
-        publishers.add(item["publisher"])
+    for allow_same_publisher in (False, True):   # prefer variety of publishers, then fill
+        for item in fresh:
+            if len([i for i in ideas if i["kind"] == "news"]) >= 2:
+                break
+            nt = item["title"].lower()[:60]
+            if nt in used_titles:
+                continue
+            if item["publisher"] in publishers and not allow_same_publisher:
+                continue
+            ideas.append(news_idea(item, picker, rng))
+            used_titles.add(nt)
+            publishers.add(item["publisher"])
     # fill with evergreen ideas from different categories
     wanted_order = ["company", "education", "location", "market"]
     rng.shuffle(wanted_order)
@@ -181,21 +192,28 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
     if any(i["kind"] == "news" for i in ideas):
         wanted_order = [c for c in wanted_order if c != "market"] + ["market"]
     scored = _topic_scores(rng)
+    themes: set[str] = set()
+
+    def same_theme(t: dict) -> bool:
+        return bool(_themes(t) & themes)
+
     for cat in wanted_order:
         if len(ideas) >= 4:
             break
         if cat in have_cats:
             continue
         for score, t, why in scored:
-            if t["category"] == cat:
+            if t["category"] == cat and not same_theme(t):
                 ideas.append(topic_idea(t, picker, rng, why))
                 have_cats.add(cat)
+                themes.update(_themes(t))
                 break
     for score, t, why in scored:  # top up if still short
         if len(ideas) >= 4:
             break
-        if not any(i.get("topic_id") == t["id"] for i in ideas):
+        if not any(i.get("topic_id") == t["id"] for i in ideas) and not same_theme(t):
             ideas.append(topic_idea(t, picker, rng, why))
+            themes.update(_themes(t))
     now = db.now_iso()
     for i in ideas:
         if i["topic_id"]:

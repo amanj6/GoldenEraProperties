@@ -83,7 +83,11 @@ def status(request: Request):
     data = {"version": VERSION, "is_laptop": local, "paired": auth.allowed(request)}
     if auth.allowed(request):
         logo, uploaded = storage.get_logo()
-        data.update({"settings": public_settings(), "logo": {"present": logo is not None, "uploaded": uploaded},
+        aspect = None
+        if logo is not None:
+            bbox = logo.getchannel("A").getbbox() or (0, 0, logo.width, logo.height)
+            aspect = round((bbox[3] - bbox[1]) / max(1, bbox[2] - bbox[0]), 3)
+        data.update({"settings": public_settings(), "logo": {"present": logo is not None, "uploaded": uploaded, "aspect": aspect},
                      "ai": ai.status(db.get_settings())})
     return data
 

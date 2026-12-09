@@ -1,0 +1,1254 @@
+/* Golden Era Posters – single-page app (no build step, no external libraries). */
+'use strict';
+
+// ------------------------------------------------------------------ helpers
+const $ = (s, el = document) => el.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'html') el.innerHTML = v; // only ever used with constant strings
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.appendChild(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const main = () => $('#main');
+function setView(...nodes) {
+  const m = main();
+  m.replaceChildren(...nodes);
+  m.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function openModal(...nodes) {
+  const m = $('#modal');
+  $('#modalBody').replaceChildren(...nodes);
+  m.hidden = false;
+  const f = m.querySelector('button, input, textarea, a');
+  if (f) f.focus();
+}
+function closeModal() { $('#modal').hidden = true; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
+
+function fmtDate(iso) {
+  if (!iso) return 'date unknown';
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function fmtDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+const todayISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// ---------------------------------------------------------------------- api
+class ApiError extends Error {}
+async function api(method, url, body, isForm) {
+  const opts = { method, headers: {}, credentials: 'same-origin' };
+  if (body !== undefined) {
+    if (isForm) opts.body = body;
+    else { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
+  }
+  let r;
+  try { r = await fetch(url, opts); }
+  catch (e) { throw new ApiError('Cannot reach the laptop. Is the app still running, and are you on the same Wi‑Fi?'); }
+  if (r.status === 401) {
+    if (location.hash !== '#/pair') location.hash = '#/pair';
+    throw new ApiError('Please connect with the PIN first.');
+  }
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* not json */ }
+  if (!r.ok) throw new ApiError((data && data.detail) || `Something went wrong (${r.status}).`);
+  return data;
+}
+const GET = (u) => api('GET', u);
+const POST = (u, b) => api('POST', u, b === undefined ? {} : b);
+const PUT = (u, b) => api('PUT', u, b);
+const DEL = (u) => api('DELETE', u);
+const UPLOAD = (u, fd) => api('POST', u, fd, true);
+
+const S = { status: null, meta: null };
+async function loadStatus() {
+  S.status = await GET('/api/status');
+  if (S.status.paired && !S.meta) S.meta = await GET('/api/meta');
+  return S.status;
+}
+
+// clipboard with fallback for http:// on the home network (no secure context)
+async function copyText(text, label = 'Copied') {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      toast(label + ' ✓');
+      return true;
+    }
+  } catch (e) { /* fall through */ }
+  const ta = h('textarea', { class: 'copybox', readonly: true });
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  ta.remove();
+  if (ok) { toast(label + ' ✓'); return true; }
+  const box = h('textarea', { class: 'copybox', readonly: true, 'aria-label': 'Text to copy' });
+  box.value = text;
+  openModal(
+    h('h2', { id: 'modalTitle' }, 'Copy this text'),
+    h('p', {}, 'Your browser did not allow automatic copying. Press and hold (or right‑click) in the box below and choose Copy. The text is already selected.'),
+    box,
+    h('div', { class: 'row', style: { marginTop: '12px' } }, h('button', { class: 'btn primary', onclick: closeModal }, 'Done')),
+  );
+  setTimeout(() => { box.focus(); box.select(); }, 50);
+  return false;
+}
+
+function errorBox(e) {
+  return h('div', { class: 'notice bad', role: 'alert' }, e.message || String(e));
+}
+function backLink(href, text = 'Back') {
+  return h('a', { class: 'back', href }, '← ', text);
+}
+
+// text size
+(function textSize() {
+  let fs = parseInt(localStorage.getItem('gep_fs') || '18', 10);
+  const apply = () => { document.documentElement.style.setProperty('--fs', fs + 'px'); localStorage.setItem('gep_fs', fs); };
+  apply();
+  $('#textBigger').onclick = () => { fs = Math.min(26, fs + 2); apply(); };
+  $('#textSmaller').onclick = () => { fs = Math.max(14, fs - 2); apply(); };
+})();
+
+// ------------------------------------------------------------------- router
+const routes = [
+  [/^#?\/?$/, viewHome],
+  [/^#\/pair$/, viewPair],
+  [/^#\/suggest$/, viewSuggest],
+  [/^#\/edit\/(\w+)$/, viewEditor],
+  [/^#\/check\/(\w+)$/, viewCheck],
+  [/^#\/posts$/, viewPosts],
+  [/^#\/post\/(\w+)$/, viewPost],
+  [/^#\/developer$/, () => viewDeveloper(null)],
+  [/^#\/developer\/(\w+)$/, viewDeveloper],
+  [/^#\/week$/, viewWeek],
+  [/^#\/replies$/, viewReplies],
+  [/^#\/settings$/, viewSettings],
+  [/^#\/help$/, viewHelp],
+  [/^#\/news$/, viewNews],
+  [/^#\/welcome$/, viewWelcome],
+];
+let leaveGuard = null;
+async function route() {
+  if (leaveGuard && !leaveGuard()) return;
+  leaveGuard = null;
+  const hash = location.hash || '#/';
+  for (const [re, fn] of routes) {
+    const m = hash.match(re);
+    if (m) {
+      try {
+        if (hash !== '#/pair') {
+          await loadStatus();
+          if (!S.status.paired) { location.hash = '#/pair'; return; }
+        }
+        await fn(...m.slice(1));
+      } catch (e) {
+        setView(h('h1', {}, 'Sorry'), errorBox(e), h('a', { class: 'btn', href: '#/' }, 'Go to the home screen'));
+      }
+      return;
+    }
+  }
+  location.hash = '#/';
+}
+window.addEventListener('hashchange', route);
+window.addEventListener('beforeunload', (e) => { if (Editor.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// --------------------------------------------------------------------- home
+async function viewHome() {
+  const s = S.status.settings || {};
+  if (!s.onboarding_done && S.status.is_laptop) { location.hash = '#/welcome'; return; }
+  setView(
+    h('div', { class: 'home-hero' },
+      h('img', { src: '/api/logo.png', alt: 'Golden Era Properties logo', onerror: (e) => e.target.remove() }),
+      h('h1', {}, 'Good to see you!'),
+      h('p', { class: 'lead' }, 'What would you like to do?')),
+    h('div', { class: 'home-actions' },
+      h('a', { class: 'big-action primary', href: '#/suggest' },
+        h('span', { class: 'ico', 'aria-hidden': 'true' }, '✨'),
+        h('span', {}, 'What should I post today?', h('small', {}, 'Checks the latest Dubai property news, then shows 4 ready posters'))),
+      h('a', { class: 'big-action', href: '#/developer' },
+        h('span', { class: 'ico', 'aria-hidden': 'true' }, '🏢'),
+        h('span', {}, 'Brand a developer image', h('small', {}, 'Put our logo and contact details on a developer poster'))),
+      h('a', { class: 'big-action', href: '#/posts' },
+        h('span', { class: 'ico', 'aria-hidden': 'true' }, '🗂️'),
+        h('span', {}, 'My saved posts', h('small', {}, 'Download, copy captions, mark as posted')))),
+    h('div', { class: 'home-more' },
+      h('a', { class: 'btn', href: '#/week' }, '📅 My week'),
+      h('a', { class: 'btn', href: '#/replies' }, '💬 Reply templates'),
+      h('a', { class: 'btn', href: '#/news' }, '📰 Paste a news link'),
+      h('a', { class: 'btn', href: '#/settings' }, '⚙️ Settings / Help')),
+  );
+}
+
+// ---------------------------------------------------------------- pairing
+async function viewPair() {
+  let st;
+  try { st = await GET('/api/status'); } catch (e) { setView(errorBox(e)); return; }
+  if (st.paired) { location.hash = '#/'; return; }
+  const input = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', class: 'pin-input', 'aria-label': '6-digit PIN' });
+  const msg = h('div', { role: 'alert' });
+  const go = async () => {
+    msg.replaceChildren();
+    try {
+      await POST('/api/pair', { pin: input.value });
+      toast('Connected ✓');
+      location.hash = '#/';
+      route();
+    } catch (e) { msg.replaceChildren(errorBox(e)); }
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  setView(
+    h('h1', {}, 'Connect this phone'),
+    h('p', { class: 'lead' }, 'On the laptop, open Settings → “Connect phone”. Type the 6 numbers shown there.'),
+    h('div', { class: 'card', style: { maxWidth: '460px' } },
+      h('label', { class: 'field' }, 'PIN', input),
+      h('button', { class: 'btn primary', onclick: go, style: { width: '100%' } }, 'Connect'),
+      msg),
+    h('p', { class: 'small' }, 'You only need to do this once on each phone.'),
+  );
+  input.focus();
+}
+
+// ---------------------------------------------------------------- welcome
+async function viewWelcome() {
+  const s = S.status.settings;
+  const f = {};
+  const field = (k, label, type = 'text') => {
+    f[k] = h('input', { type, value: s[k] || '' });
+    return h('label', { class: 'field' }, label, f[k]);
+  };
+  const logoImg = h('img', { src: '/api/logo.png?' + Date.now(), alt: 'Current logo', style: { maxWidth: '160px', background: '#0E1B33', padding: '10px', borderRadius: '10px' } });
+  const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  file.onchange = async () => {
+    const fd = new FormData(); fd.append('file', file.files[0]);
+    try { const r = await UPLOAD('/api/logo', fd); logoImg.src = '/api/logo.png?' + Date.now(); toast('Logo saved ✓'); if (r.warning) toast(r.warning, 5000); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  const finish = async (save) => {
+    const vals = { onboarding_done: true };
+    if (save) for (const k of Object.keys(f)) vals[k] = f[k].value;
+    await PUT('/api/settings', vals);
+    location.hash = '#/';
+  };
+  setView(
+    h('h1', {}, 'Welcome to Golden Era Posters'),
+    h('p', { class: 'lead' }, 'One quick step: check the logo and contact details that go on every poster.'),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'card' }, h('h2', {}, '1. Logo'), logoImg,
+        h('p', { class: 'small' }, S.status.logo.uploaded ? 'Using your uploaded logo.' : 'Using the Golden Era crest supplied with the app. You can upload a sharper transparent PNG at any time.'),
+        h('label', { class: 'field' }, 'Upload a different logo (transparent PNG is best)', file)),
+      h('div', { class: 'card' }, h('h2', {}, '2. Contact details'),
+        field('phone', 'Phone', 'tel'), field('email', 'Email', 'email'), field('website', 'Website'),
+        h('p', { class: 'small' }, 'We do not label the phone number as WhatsApp.'))),
+    h('div', { class: 'row', style: { marginTop: '16px' } },
+      h('button', { class: 'btn primary', onclick: () => finish(true) }, 'Save and start'),
+      h('button', { class: 'btn', onclick: () => finish(false) }, 'Skip for now')),
+  );
+}
+
+// ------------------------------------------------------------ suggestions
+async function renderPreview(comp, width = 540) {
+  const r = await POST('/api/render', { composition: comp, width });
+  return r;
+}
+
+async function viewSuggest() {
+  const steps = h('ul', { class: 'steps' },
+    h('li', { class: 'now' }, 'Checking the latest Dubai property news…'),
+    h('li', {}, 'Choosing four different ideas'),
+    h('li', {}, 'Drawing the posters'));
+  setView(
+    backLink('#/', 'Home'),
+    h('div', { class: 'progress', role: 'status', 'aria-live': 'polite' },
+      h('div', { class: 'spinner', 'aria-hidden': 'true' }),
+      h('h1', {}, 'Checking the latest Dubai property news…'),
+      h('p', { class: 'small' }, 'This usually takes a few seconds. If the news cannot be reached, saved ideas are shown instead.'),
+      steps),
+  );
+  let data;
+  const controller = setTimeout(() => toast('Still working… the news sites are slow today.'), 9000);
+  try {
+    data = await POST('/api/suggest', {});
+  } catch (e) {
+    clearTimeout(controller);
+    setView(backLink('#/', 'Home'), errorBox(e), h('button', { class: 'btn primary', onclick: viewSuggest }, 'Try again'));
+    return;
+  }
+  clearTimeout(controller);
+  steps.children[0].className = 'done';
+  steps.children[1].className = 'done';
+  steps.children[2].className = 'now';
+
+  const n = data.news;
+  const cls = { ok: 'ok', no_articles: 'info', failed: 'warn', off: 'info' }[n.state] || 'info';
+  const statusBox = h('div', { class: 'notice ' + cls, role: 'status' },
+    h('strong', {}, n.text),
+    h('div', { class: 'small' }, 'Checked: ', fmtDateTime(n.checked_at),
+      n.state === 'failed' ? [' · Last successful check: ', n.last_success ? fmtDateTime(n.last_success) : 'never'] : null),
+    sourceSummary(n.sources));
+  const cards = h('div', { class: 'ideas' });
+  const view = [
+    backLink('#/', 'Home'),
+    h('h1', {}, 'Four ideas for today'),
+    statusBox,
+    h('p', { class: 'small' }, 'Pick the one you like. You can change words, colours, pictures and the logo next. These are suggestions, not a promise that one will perform best.'),
+    cards,
+    h('div', { class: 'row', style: { marginTop: '20px' } },
+      h('button', { class: 'btn', onclick: viewSuggest }, '🔄 Show four different ideas'),
+      h('a', { class: 'btn', href: '#/news' }, '📰 Paste a news link instead')),
+  ];
+  if (data.older_stories && data.older_stories.length) {
+    view.push(h('details', { class: 'section', style: { marginTop: '16px' } },
+      h('summary', {}, 'Older stories (not current news)'),
+      h('div', { class: 'inner' }, h('p', { class: 'small' }, 'These are old articles still listed in a feed. They are not shown as today’s news.'),
+        h('ul', {}, data.older_stories.map((o) => h('li', {}, `${o.title} – ${o.publisher}, ${o.published} `, h('a', { href: o.url, target: '_blank', rel: 'noopener' }, 'open')))))));
+  }
+  setView(...view);
+  for (const idea of data.ideas) cards.appendChild(ideaCard(idea));
+}
+
+function sourceSummary(sources) {
+  const ent = Object.entries(sources || {});
+  if (!ent.length) return null;
+  return h('details', {}, h('summary', { class: 'small' }, 'Which sources were checked?'),
+    h('ul', { class: 'small' }, ent.map(([id, s]) => h('li', {}, `${s.publisher}: `,
+      s.ok ? (s.skipped ? 'checked less than a minute ago' : `OK (${s.relevant ?? 0} relevant of ${s.items ?? 0})`) : `not available – ${s.error}`))));
+}
+
+function sourceBox(src, review) {
+  if (!src) return null;
+  return h('div', { class: 'source-box' },
+    review ? h('div', {}, h('strong', {}, '⚠ ', review.label || 'Review headline and source')) : null,
+    h('div', {}, h('strong', {}, src.publisher), src.historical ? ' (dated report)' : ''),
+    h('div', {}, 'Published: ', src.published ? fmtDate(src.published) : (src.published_display || 'date unknown')),
+    src.period ? h('div', {}, 'Period covered: ', src.period) : null,
+    src.retrieved ? h('div', {}, 'Found by the app: ', fmtDateTime(src.retrieved)) : null,
+    src.url ? h('div', {}, h('a', { href: src.url, target: '_blank', rel: 'noopener' }, 'Open the original article ↗')) : null);
+}
+
+function ideaCard(idea) {
+  const img = h('img', { alt: 'Poster preview: ' + idea.title });
+  const pv = h('div', { class: 'preview' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }));
+  renderPreview(idea.composition, 540).then((r) => { img.src = r.image; pv.replaceChildren(img); })
+    .catch(() => pv.replaceChildren(h('p', { class: 'small' }, 'Preview could not be drawn.')));
+  const use = async () => {
+    try {
+      const p = await POST('/api/posts', {
+        kind: idea.kind === 'news' ? 'news' : 'create', title: idea.title, category: idea.category,
+        topic_id: idea.topic_id, news_id: idea.news_id, composition: idea.composition, caption: idea.caption,
+        hashtags: idea.hashtags, source: idea.source || {}, review: Object.assign({ art: idea.art || null }, idea.review || {}),
+      });
+      location.hash = '#/edit/' + p.id;
+    } catch (e) { toast(e.message, 5000); }
+  };
+  return h('article', { class: 'card idea' },
+    pv,
+    h('div', { class: 'row' }, h('span', { class: 'badge ' + (idea.kind === 'news' ? 'news' : 'evergreen') }, idea.label),
+      h('span', { class: 'small' }, idea.category_name)),
+    h('h3', {}, idea.title),
+    h('div', { class: 'why' }, 'Why suggested: ', idea.why || '—'),
+    sourceBox(idea.source, idea.kind === 'news' ? idea.review : null),
+    h('button', { class: 'btn primary', onclick: use }, 'Use this one'));
+}
+
+// ------------------------------------------------------------------ editor
+const LAYOUT_FIELDS = {
+  skyline: ['headline', 'accent', 'body', 'cta', 'source_line'],
+  editorial: ['kicker', 'headline', 'accent', 'body', 'cta', 'source_line'],
+  insight: ['kicker', 'figure', 'figure_label', 'headline', 'body', 'cta', 'source_line'],
+  neighbourhood: ['area', 'kicker', 'headline', 'points', 'body', 'cta'],
+  lifestyle: ['headline', 'accent', 'body', 'cta'],
+  checklist: ['kicker', 'headline', 'points', 'cta'],
+  services: ['headline', 'accent', 'points', 'body', 'cta'],
+  question: ['kicker', 'headline', 'body', 'cta'],
+};
+const FIELD_LABELS = {
+  kicker: ['Small line above the headline', 'e.g. BUYER GUIDE'],
+  headline: ['Headline', 'Keep it short: one clear idea'],
+  accent: ['Second line (gold)', 'Optional'],
+  body: ['Short text', 'One or two sentences'],
+  points: ['List (one per line)', 'Short points work best'],
+  cta: ['Button / call to action', 'e.g. Ask us for a buyer checklist'],
+  figure: ['Big number', 'Only a figure you have checked in the source'],
+  figure_label: ['What the number means', 'Include the period, e.g. Q1 2026'],
+  area: ['Area name', 'e.g. Dubai Marina'],
+  source_line: ['Source line', 'Publisher, date and period'],
+};
+
+const Editor = { post: null, comp: null, caption: '', hashtags: '', hist: [], hi: -1, dirty: false, saving: false, logoAspect: 1.17 };
+
+function snapshot() { return clone({ comp: Editor.comp, caption: Editor.caption, hashtags: Editor.hashtags }); }
+
+async function viewEditor(id) {
+  const post = await GET('/api/posts/' + id);
+  if (post.kind === 'developer') { location.hash = '#/developer/' + id; return; }
+  Object.assign(Editor, { post, comp: clone(post.composition), caption: post.caption || '', hashtags: post.hashtags || '', hist: [], hi: -1, dirty: false });
+  Editor.hist.push(snapshot()); Editor.hi = 0;
+  Editor.logoAspect = (S.status.logo && S.status.logo.aspect) || 1.17;
+  const t = Editor.comp.text = Editor.comp.text || {};
+
+  const img = h('img', { alt: 'Poster preview' });
+  const stage = h('div', { class: 'stage' }, img);
+  const warnBox = h('div', { 'aria-live': 'polite' });
+  const saveState = h('div', { class: 'save-state', 'aria-live': 'polite' }, 'All changes saved ✓');
+  const undoBtn = h('button', { class: 'btn small', onclick: () => undoRedo(-1) }, '↶ Undo');
+  const redoBtn = h('button', { class: 'btn small', onclick: () => undoRedo(1) }, '↷ Redo');
+  let phoneView = false, gridView = false;
+  const gridOverlay = h('div', { class: 'grid-crop hidden' });
+  stage.appendChild(gridOverlay);
+  const logoHandle = h('div', { class: 'logo-handle', role: 'slider', tabindex: '0', 'aria-label': 'Logo position. Use arrow keys to move.' }, h('span', {}, 'Drag to move logo'));
+  stage.appendChild(logoHandle);
+
+  const refresh = debounce(async () => {
+    try {
+      const r = await renderPreview(Editor.comp, 720);
+      img.src = r.image;
+      warnBox.replaceChildren(...(r.info.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message)));
+      placeHandle();
+    } catch (e) { warnBox.replaceChildren(errorBox(e)); }
+  }, 250);
+  const save = debounce(doSave, 900);
+  async function doSave() {
+    if (Editor.saving) { save(); return; }
+    Editor.saving = true;
+    saveState.textContent = 'Saving…';
+    try {
+      const p = await PUT('/api/posts/' + Editor.post.id, {
+        composition: Editor.comp, caption: Editor.caption, hashtags: Editor.hashtags,
+        title: (Editor.comp.text.headline || Editor.post.title || 'Post').slice(0, 120), version: Editor.post.version,
+      });
+      Editor.post = p; Editor.dirty = false;
+      saveState.textContent = 'All changes saved ✓ (' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + ')';
+    } catch (e) {
+      saveState.replaceChildren(h('span', { style: { color: 'var(--bad)' } }, 'Not saved: ' + e.message + ' '),
+        h('button', { class: 'btn small', onclick: () => route() }, 'Load latest'));
+    } finally { Editor.saving = false; }
+  }
+  const pushHist = debounce(() => {
+    Editor.hist = Editor.hist.slice(0, Editor.hi + 1);
+    Editor.hist.push(snapshot());
+    if (Editor.hist.length > 60) Editor.hist.shift();
+    Editor.hi = Editor.hist.length - 1;
+    syncUndo();
+  }, 500);
+  function changed(rebuild = false) {
+    Editor.dirty = true; saveState.textContent = 'Changes not saved yet…';
+    refresh(); save(); pushHist();
+    if (rebuild) buildPanels();
+  }
+  function syncUndo() { undoBtn.disabled = Editor.hi <= 0; redoBtn.disabled = Editor.hi >= Editor.hist.length - 1; }
+  function undoRedo(d) {
+    const ni = Editor.hi + d;
+    if (ni < 0 || ni >= Editor.hist.length) return;
+    Editor.hi = ni;
+    const snap = clone(Editor.hist[ni]);
+    Editor.comp = snap.comp; Editor.caption = snap.caption; Editor.hashtags = snap.hashtags;
+    Editor.dirty = true; refresh(); save(); buildPanels(); syncUndo();
+  }
+  leaveGuard = () => !Editor.dirty || confirm('Your latest change is still saving. Leave anyway?');
+
+  // logo drag
+  function placeHandle() {
+    const lg = Editor.comp.logo || (Editor.comp.logo = { x: 0.06, y: 0.03, w: 0.13 });
+    const W = stage.clientWidth, H = img.clientHeight || W * 1.25;
+    logoHandle.style.left = lg.x * W + 'px';
+    logoHandle.style.top = lg.y * H + 'px';
+    logoHandle.style.width = lg.w * W + 'px';
+    logoHandle.style.height = lg.w * W * Editor.logoAspect + 'px';
+    const fmt = Editor.comp.format || 'portrait';
+    const ratio = fmt === 'square' ? 1 : 0.8;
+    // Instagram profile grid shows a 3:4 crop (approximate; Instagram changes this)
+    const cropW = Math.min(1, (1 / ratio) * 0.75);
+    gridOverlay.style.left = ((1 - cropW) / 2 * 100) + '%';
+    gridOverlay.style.right = ((1 - cropW) / 2 * 100) + '%';
+    gridOverlay.style.top = '0'; gridOverlay.style.bottom = '0';
+    if (fmt === 'square') { gridOverlay.style.left = '12.5%'; gridOverlay.style.right = '12.5%'; }
+  }
+  let drag = null;
+  logoHandle.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, lx: Editor.comp.logo.x, ly: Editor.comp.logo.y };
+    logoHandle.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  logoHandle.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const W = stage.clientWidth, H = img.clientHeight;
+    Editor.comp.logo.x = Math.max(0, Math.min(0.95, drag.lx + (e.clientX - drag.x) / W));
+    Editor.comp.logo.y = Math.max(0, Math.min(0.9, drag.ly + (e.clientY - drag.y) / H));
+    placeHandle();
+  });
+  logoHandle.addEventListener('pointerup', () => { if (drag) { drag = null; changed(); } });
+  logoHandle.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 0.05 : 0.01, lg = Editor.comp.logo;
+    const map = { ArrowLeft: ['x', -step], ArrowRight: ['x', step], ArrowUp: ['y', -step], ArrowDown: ['y', step] };
+    if (map[e.key]) { e.preventDefault(); lg[map[e.key][0]] = Math.max(0, Math.min(0.95, lg[map[e.key][0]] + map[e.key][1])); placeHandle(); changed(); }
+  });
+  window.addEventListener('resize', placeHandle);
+  img.addEventListener('load', placeHandle);
+
+  const panels = h('div');
+  const isNews = Editor.post.kind === 'news' || (Editor.post.source && Editor.post.source.url);
+  const banner = isNews ? h('div', { class: 'notice warn' },
+    h('strong', {}, '⚠ Review headline and source before posting.'),
+    h('p', { class: 'small' }, 'The app copied the publisher’s headline and cannot check facts. Open the article, check the wording, figures and dates, and make the claim your own.'),
+    sourceBox(Editor.post.source, null)) : null;
+
+  function buildPanels() {
+    const c = Editor.comp; const tx = c.text = c.text || {};
+    const used = LAYOUT_FIELDS[c.layout] || LAYOUT_FIELDS.skyline;
+    const words = h('div', { class: 'inner' });
+    for (const k of used) {
+      const [lab, hint] = FIELD_LABELS[k];
+      let inp;
+      if (k === 'points') {
+        inp = h('textarea', { rows: 5 }); inp.value = (tx.points || []).join('\n');
+        inp.oninput = () => { tx.points = inp.value.split('\n').map((x) => x.trim()).filter(Boolean); changed(); };
+      } else if (k === 'body') {
+        inp = h('textarea', { rows: 3 }); inp.value = tx[k] || '';
+        inp.oninput = () => { tx[k] = inp.value; changed(); };
+      } else {
+        inp = h('input', { type: 'text', value: tx[k] || '' });
+        inp.oninput = () => { tx[k] = inp.value; changed(); };
+      }
+      words.appendChild(h('label', { class: 'field' }, lab, h('span', { class: 'hint' }, hint), inp));
+    }
+    words.appendChild(h('p', { class: 'small' }, 'Words for other layouts are kept, in case you switch back.'));
+
+    const layoutChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Layout' },
+      Object.entries(S.meta.layouts).map(([id, name]) => h('button', { class: 'chip', 'aria-pressed': String(c.layout === id), onclick: () => { c.layout = id; changed(true); } }, name)));
+    const palChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Colours' },
+      Object.entries(S.meta.palettes).map(([id, p]) => h('button', { class: 'swatch', title: p.name, 'aria-label': p.name, 'aria-pressed': String(c.palette === id), style: { background: p.bg }, onclick: () => { c.palette = id; changed(true); } }, h('i', { style: { background: p.gold } }))));
+    const bg = c.background || (c.background = { kind: 'generated', gen: 'skyline_dusk', seed: 1 });
+    const genChips = h('div', { class: 'chips' },
+      Object.entries(S.meta.backgrounds).map(([id, name]) => h('button', { class: 'chip', 'aria-pressed': String(bg.kind === 'generated' && bg.gen === id), onclick: () => { c.background = { kind: 'generated', gen: id, seed: bg.seed || 1 }; changed(true); } }, name)));
+    const fmtChips = h('div', { class: 'chips' },
+      [['portrait', 'Portrait 4:5 (recommended)'], ['square', 'Square 1:1']].map(([id, name]) => h('button', { class: 'chip', 'aria-pressed': String((c.format || 'portrait') === id), onclick: () => { c.format = id; changed(true); } }, name)));
+    const myPics = h('div', { class: 'thumbs' });
+    GET('/api/assets?kind=background').then((r) => {
+      if (!r.assets.length) myPics.replaceChildren(h('p', { class: 'small' }, 'No pictures uploaded yet.'));
+      for (const a of r.assets) {
+        myPics.appendChild(h('button', { 'aria-pressed': String(bg.kind === 'asset' && bg.asset_id === a.id), title: a.label || '', 'aria-label': (a.kind === 'ai' ? 'AI background ' : 'Picture ') + (a.label || ''), onclick: () => { c.background = { kind: 'asset', asset_id: a.id }; changed(true); } },
+          h('img', { src: `/api/assets/${a.id}/image?w=200`, alt: '' })));
+      }
+    }).catch(() => {});
+    const look = h('div', { class: 'inner' },
+      h('h3', {}, 'Layout'), layoutChips,
+      h('h3', {}, 'Colours'), palChips,
+      h('h3', {}, 'Background'), genChips,
+      h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => { c.background = { kind: 'generated', gen: bg.gen || 'skyline_dusk', seed: Math.floor(Math.random() * 9999) }; changed(); } }, '🎲 New variation')),
+      h('h3', {}, 'My pictures'), myPics, uploadPicture(c, changed),
+      aiPanel(c, changed),
+      h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'btn small', onclick: () => chatgptHelp(c, changed) }, 'Use ChatGPT for a new image')),
+      h('h3', {}, 'Size'), fmtChips);
+
+    const lg = c.logo || (c.logo = { x: 0.06, y: 0.03, w: 0.13 });
+    const size = h('input', { type: 'range', min: '0.07', max: '0.26', step: '0.01', value: String(lg.w), 'aria-label': 'Logo size' });
+    size.oninput = () => { lg.w = parseFloat(size.value); placeHandle(); changed(); };
+    const wm = h('input', { type: 'checkbox' }); wm.checked = c.show_wordmark !== false;
+    wm.onchange = () => { c.show_wordmark = wm.checked; changed(); };
+    const presets = h('div', { class: 'chips' },
+      [['Top left', 0.06, 0.03], ['Top right', 0.94 - lg.w, 0.03], ['Top centre', 0.5 - lg.w / 2, 0.03]].map(([n, x, y]) =>
+        h('button', { class: 'chip', onclick: () => { lg.x = x; lg.y = y; changed(true); } }, n)));
+    const logoP = h('div', { class: 'inner' },
+      h('p', { class: 'small' }, 'Drag the dashed box on the picture, or use the buttons. On a keyboard: click the box and use the arrow keys.'),
+      presets, h('label', { class: 'field' }, 'Logo size', size),
+      h('label', { class: 'field' }, wm, ' Show “Golden Era Properties LLC – Dubai” next to the logo'));
+
+    const ct = c.contact || (c.contact = {});
+    const s = S.status.settings;
+    const cf = (k, label, type) => { const i = h('input', { type, value: ct[k] ?? s[k] ?? '' }); i.oninput = () => { ct[k] = i.value; changed(); }; return h('label', { class: 'field' }, label, i); };
+    const foot = h('input', { type: 'checkbox' }); foot.checked = c.show_footer !== false;
+    foot.onchange = () => { c.show_footer = foot.checked; changed(); };
+    const contactP = h('div', { class: 'inner' }, cf('phone', 'Phone', 'tel'), cf('email', 'Email', 'email'), cf('website', 'Website', 'text'),
+      h('label', { class: 'field' }, foot, ' Show the contact bar at the bottom'),
+      h('button', { class: 'btn small', onclick: () => { c.contact = {}; changed(true); } }, 'Use the details from Settings'));
+
+    const qr = c.qr || (c.qr = {});
+    const qrFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+    qrFile.onchange = async () => {
+      const fd = new FormData(); fd.append('file', qrFile.files[0]); fd.append('kind', 'qr'); fd.append('permission', 'true'); fd.append('source', 'Permit QR uploaded by user');
+      try { const a = await UPLOAD('/api/assets', fd); qr.asset_id = a.id; changed(true); toast('QR added ✓'); } catch (e) { toast(e.message, 5000); }
+    };
+    const ref = h('input', { type: 'text', value: qr.ref || '', placeholder: 'e.g. Permit no. 123456' });
+    ref.oninput = () => { qr.ref = ref.value; changed(); };
+    const qrSize = h('input', { type: 'range', min: '0.12', max: '0.3', step: '0.01', value: String(qr.size || 0.17), 'aria-label': 'QR size' });
+    qrSize.oninput = () => { qr.size = parseFloat(qrSize.value); changed(); };
+    const qrP = h('div', { class: 'inner' },
+      h('p', { class: 'small' }, 'If this advert needs a DLD/RERA permit, upload its QR code exactly as issued. The app shows it unchanged; it cannot check whether a permit is needed or valid.'),
+      h('label', { class: 'field' }, 'Permit QR image', qrFile),
+      qr.asset_id ? h('p', {}, '✓ QR added. ', h('button', { class: 'btn small danger', onclick: () => { delete qr.asset_id; changed(true); } }, 'Remove QR')) : null,
+      h('label', { class: 'field' }, 'Permit reference (optional)', ref),
+      h('label', { class: 'field' }, 'QR size', qrSize),
+      h('div', { class: 'chips' }, [['bottom-right', 'Bottom right'], ['bottom-left', 'Bottom left']].map(([id, n]) => h('button', { class: 'chip', 'aria-pressed': String((qr.pos || 'bottom-right') === id), onclick: () => { qr.pos = id; changed(true); } }, n))));
+
+    const cap = h('textarea', { rows: 8 }); cap.value = Editor.caption;
+    cap.oninput = () => { Editor.caption = cap.value; changed(); };
+    const tags = h('input', { type: 'text', value: Editor.hashtags });
+    tags.oninput = () => { Editor.hashtags = tags.value; changed(); };
+    const capP = h('div', { class: 'inner' },
+      h('label', { class: 'field' }, 'Caption', h('span', { class: 'hint' }, 'Suggested shape: a friendly opening, one or two useful points, then one invitation to get in touch.'), cap),
+      h('label', { class: 'field' }, 'Hashtags (3–6 is plenty)', tags),
+      h('button', { class: 'btn small', onclick: () => copyText(Editor.caption + '\n\n' + Editor.hashtags, 'Caption and hashtags copied') }, '📋 Copy caption + hashtags'));
+
+    const sec = (title, body, open) => h('details', { class: 'section', open: open || null }, h('summary', {}, title), body);
+    panels.replaceChildren(
+      sec('✏️ Words', words, true), sec('🎨 Look: layout, colours, picture', look), sec('🦅 Logo', logoP),
+      sec('☎️ Contact details', contactP), sec('🔳 Permit QR (if needed)', qrP), sec('💬 Caption & hashtags', capP, true));
+  }
+
+  const discard = isNews ? h('button', { class: 'btn small danger', onclick: async () => {
+    if (!confirm('Remove this news draft? It moves to Deleted posts.')) return;
+    await DEL('/api/posts/' + Editor.post.id); Editor.dirty = false; location.hash = '#/posts';
+  } }, 'Discard this news draft') : null;
+
+  setView(
+    backLink('#/posts', 'My saved posts'),
+    h('h1', {}, 'Make it yours'),
+    banner,
+    h('div', { class: 'editor' },
+      h('div', { class: 'preview-wrap' }, stage,
+        h('div', { class: 'toolbar' }, undoBtn, redoBtn,
+          h('button', { class: 'btn small', 'aria-pressed': 'false', onclick: (e) => { phoneView = !phoneView; stage.classList.toggle('phone', phoneView); e.target.setAttribute('aria-pressed', String(phoneView)); setTimeout(placeHandle, 50); } }, '📱 Phone size'),
+          h('button', { class: 'btn small', 'aria-pressed': 'false', onclick: (e) => { gridView = !gridView; gridOverlay.classList.toggle('hidden', !gridView); e.target.setAttribute('aria-pressed', String(gridView)); } }, '▦ Profile grid (approx.)')),
+        saveState, warnBox,
+        h('p', { class: 'small' }, 'The red frame (profile grid) is approximate; Instagram changes how it crops.')),
+      h('div', {}, panels, discard)),
+    h('div', { class: 'sticky-next' },
+      h('button', { class: 'btn gold', onclick: async () => { await doSave(); location.hash = '#/check/' + Editor.post.id; } }, 'Next: Check before posting →')),
+  );
+  buildPanels(); syncUndo(); refresh();
+}
+
+function uploadPicture(c, changed) {
+  const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const perm = h('input', { type: 'checkbox' });
+  const src = h('input', { type: 'text', placeholder: 'e.g. My own photo, or the website it came from' });
+  const go = async () => {
+    if (!file.files[0]) { toast('Choose a picture first.'); return; }
+    if (!perm.checked) { toast('Please tick the permission box first.', 4000); return; }
+    const fd = new FormData(); fd.append('file', file.files[0]); fd.append('kind', 'background');
+    fd.append('permission', 'true'); fd.append('source', src.value || 'Uploaded by user');
+    try { const a = await UPLOAD('/api/assets', fd); c.background = { kind: 'asset', asset_id: a.id }; changed(true); toast('Picture added ✓'); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  return h('details', {}, h('summary', {}, 'Add your own picture'),
+    h('label', { class: 'field' }, 'Picture (JPG, PNG or WEBP)', file),
+    h('label', { class: 'field' }, 'Where is it from?', src),
+    h('label', { class: 'field' }, perm, ' I am allowed to use this picture for business posts (my own photo or properly licensed). It is not someone else’s photo from the news or Instagram.'),
+    h('p', { class: 'small' }, 'Do not use a generic picture as if it were a photo of a specific property for sale.'),
+    h('button', { class: 'btn small', onclick: go }, 'Add picture'));
+}
+
+function aiPanel(c, changed) {
+  const ai = S.status.ai || {};
+  if (!ai.enabled) return h('p', { class: 'small' }, 'AI backgrounds: not set up (optional, free plan). A family helper can enable this in Settings on the laptop.');
+  const status = h('div', { 'aria-live': 'polite' });
+  const btn = h('button', { class: 'btn small' }, `✨ Make an AI background (${ai.remaining_today} left today)`);
+  btn.onclick = async () => {
+    btn.disabled = true;
+    status.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }), ' Making a picture… this can take up to a minute.'));
+    try {
+      const r = await POST('/api/ai/background', { key: 'post:' + Editor.post.id, category: Editor.post.category, art: (Editor.post.review || {}).art, count: 1 });
+      S.status.ai = r.status;
+      if (r.assets && r.assets.length) { c.background = { kind: 'asset', asset_id: r.assets[0].id }; changed(true); toast('AI background added ✓'); }
+      if (r.error) status.replaceChildren(h('div', { class: 'notice warn' }, r.error.message));
+      else status.replaceChildren(h('p', { class: 'small' }, 'AI pictures are illustrations, not photos of real properties. A small “Illustrative image” note is added to the poster.'));
+    } catch (e) { status.replaceChildren(errorBox(e)); }
+    btn.disabled = false;
+  };
+  return h('div', {}, h('h3', {}, 'AI background (optional)'), btn, status);
+}
+
+async function chatgptHelp(c, changed) {
+  const r = await GET('/api/chatgpt/prompt?category=' + encodeURIComponent(Editor.post.category || 'company') + '&art=' + encodeURIComponent((Editor.post.review || {}).art || ''));
+  const box = h('textarea', { class: 'copybox', readonly: true }); box.value = r.prompt;
+  openModal(
+    h('h2', { id: 'modalTitle' }, 'Use ChatGPT for a new image'),
+    h('p', {}, 'This is optional and separate from this app. The free ChatGPT plan has limits.'),
+    h('ol', {},
+      h('li', {}, 'Copy the description below.'),
+      h('li', {}, 'Open chatgpt.com in your browser and sign in (with your own account).'),
+      h('li', {}, 'Paste the description and ask for the image.'),
+      h('li', {}, 'Download the picture to this device.'),
+      h('li', {}, 'Come back here and use “Add your own picture” to upload it.')),
+    box,
+    h('div', { class: 'row', style: { marginTop: '12px' } },
+      h('button', { class: 'btn', onclick: () => copyText(r.prompt, 'Description copied') }, '📋 Copy description'),
+      h('a', { class: 'btn', href: 'https://chatgpt.com/', target: '_blank', rel: 'noopener' }, 'Open ChatGPT ↗'),
+      h('button', { class: 'btn primary', onclick: closeModal }, 'Close')),
+    h('p', { class: 'small' }, 'Never type passwords or customer details into ChatGPT for this. The app never sees your ChatGPT account.'));
+}
+
+// ---------------------------------------------------------------- checklist
+async function viewCheck(id) {
+  const [post, cl] = await Promise.all([GET('/api/posts/' + id), GET(`/api/posts/${id}/checklist`)]);
+  const img = h('img', { alt: 'Final poster preview' });
+  const phoneImg = h('img', { alt: 'Poster at phone size', style: { width: '300px', maxWidth: '100%', border: '1px solid #ccc', borderRadius: '8px' } });
+  renderPreview(post.composition, 1080).then((r) => { img.src = r.image; phoneImg.src = r.image; });
+  const boxes = cl.items.map((it) => {
+    const cb = h('input', { type: 'checkbox', value: it.id });
+    return [cb, h('li', {}, h('label', {}, cb, h('span', {}, it.text)))];
+  });
+  const dateInp = cl.needs_date ? h('input', { type: 'date', max: todayISO() }) : null;
+  const msg = h('div', { 'aria-live': 'polite' });
+  const after = h('div');
+  const approve = async () => {
+    msg.replaceChildren();
+    const checked = boxes.filter(([cb]) => cb.checked).map(([cb]) => cb.value);
+    if (checked.length < boxes.length) { msg.replaceChildren(h('div', { class: 'notice warn' }, 'Please tick every box. If something is not right, go back and edit.')); return; }
+    if (dateInp && !dateInp.value) { msg.replaceChildren(h('div', { class: 'notice warn' }, 'Please enter the article’s date from the source.')); return; }
+    try {
+      const p = await POST(`/api/posts/${id}/approve`, { checked, confirmed_date: dateInp ? dateInp.value : null });
+      after.replaceChildren(readyActions(p));
+      after.scrollIntoView({ behavior: 'smooth' });
+    } catch (e) { msg.replaceChildren(errorBox(e)); }
+  };
+  setView(
+    backLink('#/edit/' + id, 'Back to editing'),
+    h('h1', {}, 'Check before posting'),
+    h('p', { class: 'lead' }, 'Look at the final picture and tick each check. These are your checks: the app does not verify facts, prices or legal rules.'),
+    h('div', { class: 'grid2' },
+      h('div', {},
+        h('div', { class: 'stage' }, img),
+        h('h3', {}, 'How it looks on a phone'), phoneImg,
+        ...(cl.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message))),
+      h('div', {},
+        sourceBox(post.source && post.source.url ? post.source : null, null),
+        ...(cl.problems || []).map((p) => h('div', { class: 'notice bad' }, p)),
+        dateInp ? h('label', { class: 'field' }, 'Article date (from the source)', dateInp) : null,
+        h('ul', { class: 'checklist' }, boxes.map(([, li]) => li)),
+        msg,
+        h('div', { class: 'row' },
+          h('button', { class: 'btn gold', onclick: approve }, '✓ I have checked everything – make the final image'),
+          h('a', { class: 'btn', href: '#/edit/' + id }, 'Go back and edit')),
+        after)));
+  if (post.status === 'ready' || post.status === 'posted') after.replaceChildren(readyActions(post));
+}
+
+function readyActions(p) {
+  return h('div', { class: 'card', style: { marginTop: '16px', borderColor: 'var(--ok)' } },
+    h('h2', {}, '✓ Ready to post'),
+    h('p', {}, 'On the laptop: download the picture, copy the caption, then open Meta Business Suite and create the post there.'),
+    h('div', { class: 'row' },
+      h('a', { class: 'btn gold', href: `/api/posts/${p.id}/download`, download: '' }, '⬇ Download picture (1080 px)'),
+      h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags'),
+      h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗')),
+    h('p', { class: 'small' }, 'After you have posted it, come back and press “Mark as posted” on the post page.'),
+    h('a', { class: 'btn small', href: '#/post/' + p.id }, 'Go to the post page'));
+}
+
+// ----------------------------------------------------------------- gallery
+const STATUS_LABEL = { draft: 'Draft', ready: 'Checked – ready', posted: 'Posted' };
+async function viewPosts() {
+  const [all, del] = await Promise.all([GET('/api/posts'), GET('/api/posts?include_deleted=true')]);
+  let tab = sessionStorage.getItem('gep_tab') || 'all';
+  const grid = h('div', { class: 'gallery' });
+  const tabs = h('div', { class: 'tabs', role: 'tablist' });
+  const deleted = del.posts.filter((p) => p.deleted);
+  const draw = () => {
+    tabs.replaceChildren(...[['all', 'All'], ['draft', 'Drafts'], ['ready', 'Ready'], ['posted', 'Posted'], ['deleted', 'Deleted']].map(([id, n]) =>
+      h('button', { class: 'chip', role: 'tab', 'aria-selected': String(tab === id), 'aria-pressed': String(tab === id), onclick: () => { tab = id; sessionStorage.setItem('gep_tab', id); draw(); } }, n)));
+    const list = tab === 'deleted' ? deleted : all.posts.filter((p) => tab === 'all' || p.status === tab);
+    if (!list.length) { grid.replaceChildren(h('div', { class: 'empty' }, tab === 'all' ? 'No saved posts yet. Press “What should I post today?” on the home screen.' : 'Nothing here.')); return; }
+    grid.replaceChildren(...list.map((p) => h('a', { class: 'post-card', href: '#/post/' + p.id },
+      h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '', loading: 'lazy' }),
+      h('div', { class: 'meta' },
+        h('span', { class: 'title' }, p.title || 'Untitled'),
+        h('span', {}, h('span', { class: 'badge ' + p.status }, STATUS_LABEL[p.status] || p.status), ' ', h('span', { class: 'small' }, p.category_name || '')),
+        h('span', { class: 'small' }, p.posted_date ? 'Posted ' + fmtDate(p.posted_date) : (p.planned_date ? 'Planned for ' + fmtDate(p.planned_date) : 'Saved ' + fmtDate(p.updated_at)))))));
+  };
+  setView(backLink('#/', 'Home'), h('h1', {}, 'My saved posts'),
+    h('p', { class: 'small' }, 'Everything here is stored on the laptop, so it is the same on your phone and laptop.'), tabs, grid);
+  draw();
+}
+
+async function viewPost(id) {
+  const p = await GET('/api/posts/' + id);
+  const isDev = p.kind === 'developer';
+  const editHref = isDev ? '#/developer/' + id : '#/edit/' + id;
+  const planned = h('input', { type: 'date', value: p.planned_date || '' });
+  planned.onchange = async () => { await PUT('/api/posts/' + id, { planned_date: planned.value || null }); toast('Saved in My week ✓'); };
+  const postedDate = h('input', { type: 'date', value: p.posted_date || todayISO(), max: todayISO() });
+  const m = p.metrics || {};
+  const metric = (k, n) => { const i = h('input', { type: 'number', min: '0', inputmode: 'numeric', value: m[k] ?? '' }); i.dataset.k = k; return h('label', { class: 'field' }, n, i); };
+  const metrics = [metric('reach', 'Reach'), metric('saves', 'Saves'), metric('shares', 'Shares'), metric('enquiries', 'Enquiries (messages/calls)'), metric('qualified_enquiries', 'Serious enquiries')];
+  const note = h('textarea', { rows: 2 }); note.value = p.note || '';
+  const saveLog = async () => {
+    const vals = {}; metrics.forEach((l) => { const i = l.querySelector('input'); vals[i.dataset.k] = i.value; });
+    await PUT(`/api/posts/${id}/log`, { metrics: vals, note: note.value }); toast('Post log saved ✓');
+  };
+  const canDerive = isDev || p.news_id;
+  const project = isDev ? h('input', { type: 'text', placeholder: 'Project name as shown on the poster (optional)' }) : null;
+  const derive = async () => {
+    try {
+      const r = await POST(`/api/posts/${id}/derive`, { project_name: project ? project.value : '' });
+      toast(`${r.posts.length} extra drafts saved ✓`); location.hash = '#/posts';
+    } catch (e) { toast(e.message, 5000); }
+  };
+  const ready = p.status === 'ready' || p.status === 'posted';
+  setView(
+    backLink('#/posts', 'My saved posts'),
+    h('h1', {}, p.title || 'Post'),
+    h('div', { class: 'grid2' },
+      h('div', {}, h('img', { src: `/api/posts/${id}/thumb?v=${p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
+        h('p', {}, h('span', { class: 'badge ' + p.status }, STATUS_LABEL[p.status]), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : '')),
+      h('div', {},
+        h('div', { class: 'row' },
+          h('a', { class: 'btn primary', href: editHref }, '✏️ Edit'),
+          ready ? h('a', { class: 'btn gold', href: `/api/posts/${id}/download`, download: '' }, '⬇ Download picture') : h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting'),
+          h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')),
+        ready ? null : h('p', { class: 'small' }, 'Download becomes available after “Check before posting”.'),
+        h('h2', {}, 'Caption'),
+        h('div', { class: 'card', style: { whiteSpace: 'pre-wrap' } }, p.caption || '(no caption)', '\n\n', p.hashtags || ''),
+        p.source && p.source.url ? sourceBox(p.source, null) : null,
+        h('h2', {}, 'Plan & posting'),
+        h('label', { class: 'field' }, 'Plan for a day (for your reference only – nothing is posted automatically)', planned),
+        p.status === 'posted'
+          ? h('button', { class: 'btn small', onclick: async () => { await POST(`/api/posts/${id}/posted`, { undo: true }); route(); } }, 'Undo “posted”')
+          : h('div', { class: 'row' }, h('label', { class: 'field', style: { flex: 1 } }, 'Date you posted it', postedDate),
+            h('button', { class: 'btn', disabled: !ready || null, onclick: async () => { try { await POST(`/api/posts/${id}/posted`, { date: postedDate.value }); toast('Marked as posted ✓'); route(); } catch (e) { toast(e.message, 5000); } } }, '✓ Mark as posted')),
+        canDerive ? h('details', { class: 'section' }, h('summary', {}, '➕ Make more posts from this'),
+          h('div', { class: 'inner' }, h('p', { class: 'small' }, isDev ? 'Creates a short project teaser (still needs the permit/QR checks) and a separate general buyer-education post. Each is saved as its own draft.' : 'Creates a “questions to ask” post and a “we can help” post, both keeping the original source link. Each is saved as its own draft.'),
+            project ? h('label', { class: 'field' }, 'Project name', project) : null,
+            h('button', { class: 'btn', onclick: derive }, 'Make the extra drafts'))) : null,
+        h('details', { class: 'section' }, h('summary', {}, '📈 Post log (optional)'),
+          h('div', { class: 'inner' }, h('p', { class: 'small' }, 'A week or so after posting, copy the numbers from Instagram Insights in Meta Business Suite. Do not write customer names or numbers here.'),
+            metrics, h('label', { class: 'field' }, 'Note', note), h('button', { class: 'btn', onclick: saveLog }, 'Save log'))),
+        h('div', { class: 'row', style: { marginTop: '16px' } },
+          h('button', { class: 'btn small', onclick: async () => { const d = await POST(`/api/posts/${id}/duplicate`); location.hash = '#/post/' + d.id; } }, 'Make a copy'),
+          p.deleted
+            ? h('button', { class: 'btn small', onclick: async () => { await POST(`/api/posts/${id}/restore`); toast('Restored ✓'); route(); } }, 'Restore')
+            : h('button', { class: 'btn small danger', onclick: async () => { if (confirm('Move this post to Deleted? You can restore it later.')) { await DEL('/api/posts/' + id); location.hash = '#/posts'; } } }, 'Delete')))));
+}
+
+// ------------------------------------------------------- developer flow
+async function viewDeveloper(postId) {
+  const D = { asset: null, patches: [], hist: [], cut: null, format: 'portrait', palette: 'navy_gold', project: '', post: null, step: 1 };
+  if (postId) {
+    D.post = await GET('/api/posts/' + postId);
+    const c = D.post.composition;
+    Object.assign(D, { asset: { id: c.source_asset }, patches: c.patches || [], cut: c.cut_bottom || null, format: c.format || 'portrait', palette: c.palette || 'navy_gold', project: D.post.title, step: 2 });
+  }
+  const wrap = h('div');
+  setView(backLink(postId ? '#/post/' + postId : '#/', postId ? 'Back to the post' : 'Home'), h('h1', {}, 'Brand a developer image'), wrap);
+  const draw = () => { if (D.step === 1) step1(); else if (D.step === 2) step2(); else step3(); };
+
+  function step1() {
+    const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp' });
+    const c1 = h('input', { type: 'checkbox' }), c2 = h('input', { type: 'checkbox' });
+    const proj = h('input', { type: 'text', placeholder: 'e.g. Venice Phase 1 (optional)' });
+    const msg = h('div', { 'aria-live': 'polite' });
+    const go = async () => {
+      if (!file.files[0]) { msg.replaceChildren(h('div', { class: 'notice warn' }, 'Please choose the developer image first.')); return; }
+      if (!c1.checked || !c2.checked) { msg.replaceChildren(h('div', { class: 'notice warn' }, 'Please confirm both boxes. If you are not sure, ask the developer first.')); return; }
+      msg.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }), ' Uploading…'));
+      const fd = new FormData(); fd.append('file', file.files[0]);
+      try {
+        const r = await UPLOAD('/api/developer/upload', fd);
+        D.asset = r.asset; D.suggestion = r.suggestion; D.project = proj.value; D.confirm = { current: true, permission: true }; D.step = 2; draw();
+      } catch (e) { msg.replaceChildren(errorBox(e)); }
+    };
+    wrap.replaceChildren(
+      h('p', { class: 'lead' }, 'Step 1 of 3 – Choose the developer’s poster'),
+      h('div', { class: 'card' },
+        h('label', { class: 'field' }, 'Developer poster (JPG, PNG or WEBP)', h('span', { class: 'hint' }, 'On a phone this opens your photos or files.'), file),
+        h('label', { class: 'field' }, 'Project name (optional)', proj),
+        h('label', { class: 'field' }, c1, ' This promotion is still current.'),
+        h('label', { class: 'field' }, c2, ' We have permission to adapt and share this developer material.'),
+        h('p', { class: 'small' }, 'Your original file is kept unchanged. Changing names or contacts on an advert may need a new or updated permit – the app cannot check this.'),
+        msg, h('button', { class: 'btn primary', onclick: go }, 'Continue →')));
+  }
+
+  function step2() {
+    const im = new Image();
+    im.src = `/api/developer/${D.asset.id}/original?w=1400`;
+    const canvas = h('canvas', { 'aria-label': 'Developer poster. Drag to draw a box over contact details.' });
+    const area = h('div', { class: 'mark-area' }, canvas);
+    let zoom = 1, mode = 'draw', start = null, cur = null;
+    const list = h('ul', { class: 'rect-list' });
+    const paint = () => {
+      if (!im.complete || !im.naturalWidth) return;
+      const W = Math.round(area.clientWidth * zoom) || 600;
+      const H = Math.round(W * im.naturalHeight / im.naturalWidth);
+      canvas.width = W; canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(im, 0, 0, W, H);
+      const all = cur ? D.patches.concat([cur]) : D.patches;
+      all.forEach((p, i) => {
+        ctx.fillStyle = 'rgba(255, 60, 60, 0.30)'; ctx.strokeStyle = '#ff3c3c'; ctx.lineWidth = 3;
+        ctx.fillRect(p.x * W, p.y * H, p.w * W, p.h * H); ctx.strokeRect(p.x * W, p.y * H, p.w * W, p.h * H);
+        ctx.fillStyle = '#ff3c3c'; ctx.font = 'bold 16px sans-serif'; ctx.fillText(String(i + 1), p.x * W + 6, p.y * H + 18);
+      });
+      if (D.cut) { ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, D.cut * H, W, H - D.cut * H); ctx.fillStyle = '#fff'; ctx.fillText('This strip will be cut off', 10, D.cut * H + 22); }
+      list.replaceChildren(...D.patches.map((p, i) => {
+        const sel = h('select', { 'aria-label': 'How to cover box ' + (i + 1) },
+          [['smooth', 'Smooth fill (blends edges)'], ['solid', 'Flat colour (matched)'], ['gradient', 'Two-colour gradient'], ['colour', 'Pick a colour']].map(([v, n]) => h('option', { value: v, selected: (p.mode || 'smooth') === v || null }, n)));
+        const col = h('input', { type: 'color', value: p.color || '#1c2f4f', 'aria-label': 'Colour', style: { width: '64px', minHeight: '44px', display: (p.mode === 'colour') ? '' : 'none' } });
+        sel.onchange = () => { p.mode = sel.value; col.style.display = p.mode === 'colour' ? '' : 'none'; };
+        col.oninput = () => { p.color = col.value; };
+        return h('li', {}, h('strong', {}, `Box ${i + 1}`), p.suggested ? h('span', { class: 'badge news' }, 'Suggested – check it') : null, sel, col,
+          h('button', { class: 'btn small danger', onclick: () => { pushH(); D.patches.splice(i, 1); paint(); } }, 'Remove'));
+      }));
+    };
+    const pushH = () => { D.hist.push(clone({ p: D.patches, c: D.cut })); if (D.hist.length > 40) D.hist.shift(); };
+    const pos = (e) => { const r = canvas.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
+    canvas.addEventListener('pointerdown', (e) => { if (mode !== 'draw') return; start = pos(e); canvas.setPointerCapture(e.pointerId); e.preventDefault(); });
+    canvas.addEventListener('pointermove', (e) => { if (!start) return; const p = pos(e); cur = { x: Math.min(start.x, p.x), y: Math.min(start.y, p.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y), mode: 'smooth' }; paint(); });
+    canvas.addEventListener('pointerup', () => { if (cur && cur.w > 0.01 && cur.h > 0.006) { pushH(); D.patches.push(cur); } start = null; cur = null; paint(); });
+    im.onload = paint; window.addEventListener('resize', paint);
+    const modeBtn = h('button', { class: 'btn small', 'aria-pressed': 'false' }, '✋ Move around (when zoomed)');
+    modeBtn.onclick = () => { mode = mode === 'draw' ? 'move' : 'draw'; canvas.style.touchAction = mode === 'move' ? 'auto' : 'none'; area.style.touchAction = mode === 'move' ? 'auto' : 'none'; modeBtn.setAttribute('aria-pressed', String(mode === 'move')); modeBtn.textContent = mode === 'move' ? '✏️ Back to drawing boxes' : '✋ Move around (when zoomed)'; };
+    const cutRange = h('input', { type: 'range', min: '0.6', max: '0.99', step: '0.005', value: String(D.cut || 0.9), 'aria-label': 'Where to cut' });
+    const cutOn = h('input', { type: 'checkbox' }); cutOn.checked = !!D.cut;
+    cutOn.onchange = () => { pushH(); D.cut = cutOn.checked ? parseFloat(cutRange.value) : null; paint(); };
+    cutRange.oninput = () => { if (cutOn.checked) { D.cut = parseFloat(cutRange.value); paint(); } };
+    wrap.replaceChildren(
+      h('p', { class: 'lead' }, 'Step 2 of 3 – Cover the old sales contact'),
+      h('div', { class: 'notice info' }, 'Drag on the picture to draw a box over each salesperson’s name, phone number or email – wherever it is. Do not cover the developer’s name, project details, prices or any QR code. The app does not find contacts by itself.'),
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'btn small', onclick: () => { pushH(); D.patches.push(Object.assign({}, D.suggestion || { x: 0, y: 0.88, w: 1, h: 0.12, mode: 'smooth', suggested: true })); paint(); } }, '⬇ Suggest bottom strip'),
+        h('button', { class: 'btn small', onclick: () => { const s = D.hist.pop(); if (s) { D.patches = s.p; D.cut = s.c; paint(); } } }, '↶ Undo'),
+        h('button', { class: 'btn small', onclick: () => { zoom = Math.min(3, zoom + 0.5); paint(); } }, '🔍 Zoom in'),
+        h('button', { class: 'btn small', onclick: () => { zoom = Math.max(1, zoom - 0.5); paint(); } }, 'Zoom out'),
+        modeBtn),
+      area, list,
+      h('details', { class: 'section' }, h('summary', {}, 'Alternative: cut off the bottom strip'),
+        h('div', { class: 'inner' }, h('p', { class: 'small' }, 'Use this only if everything below the line is contact details. Our contact bar replaces it.'),
+          h('label', { class: 'field' }, cutOn, ' Cut off the bottom of the poster'), h('label', { class: 'field' }, 'Where to cut', cutRange))),
+      h('div', { class: 'row', style: { marginTop: '12px' } },
+        h('button', { class: 'btn primary', onclick: () => { D.step = 3; draw(); } }, 'Next: preview →'),
+        D.post ? null : h('button', { class: 'btn', onclick: () => { D.step = 1; draw(); } }, 'Choose a different image')));
+    setTimeout(paint, 30);
+  }
+
+  function devComp() {
+    return { layout: 'developer', source_asset: D.asset.id, patches: D.patches, cut_bottom: D.cut, format: D.format, palette: D.palette,
+      logo_mode: 'bar', padding_style: 'blur', show_footer: true, contact: (D.post && D.post.composition.contact) || {}, qr: (D.post && D.post.composition.qr) || {} };
+  }
+
+  async function step3() {
+    const result = h('img', { alt: 'Branded poster preview' });
+    const original = h('img', { alt: 'Original developer poster', src: `/api/developer/${D.asset.id}/original?w=900` });
+    const warn = h('div', { 'aria-live': 'polite' });
+    const update = async () => {
+      result.removeAttribute('src');
+      try { const r = await renderPreview(devComp(), 900); result.src = r.image; warn.replaceChildren(...(r.info.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message))); }
+      catch (e) { warn.replaceChildren(errorBox(e)); }
+    };
+    const fmtChips = h('div', { class: 'chips' }, [['portrait', 'Portrait 4:5'], ['square', 'Square'], ['original', 'Original shape (keeps small print largest)']].map(([id, n]) =>
+      h('button', { class: 'chip', 'aria-pressed': String(D.format === id), onclick: (e) => { D.format = id; [...fmtChips.children].forEach((b) => b.setAttribute('aria-pressed', 'false')); e.target.setAttribute('aria-pressed', 'true'); update(); } }, n)));
+    const palChips = h('div', { class: 'chips' }, Object.entries(S.meta.palettes).map(([id, p]) => h('button', { class: 'swatch', title: p.name, 'aria-label': p.name, 'aria-pressed': String(D.palette === id), style: { background: p.bg },
+      onclick: (e) => { D.palette = id; [...palChips.children].forEach((b) => b.setAttribute('aria-pressed', 'false')); e.currentTarget.setAttribute('aria-pressed', 'true'); update(); } }, h('i', { style: { background: p.gold } }))));
+    const zoomBtn = h('button', { class: 'btn small', onclick: async () => {
+      const r = await renderPreview(devComp(), 1080);
+      openModal(h('h2', { id: 'modalTitle' }, 'Full size – check the small print'), h('div', { style: { overflow: 'auto', maxHeight: '70vh' } }, h('img', { src: r.image, alt: 'Full-size poster', style: { width: '1080px', maxWidth: 'none' } })),
+        h('button', { class: 'btn primary', onclick: closeModal, style: { marginTop: '10px' } }, 'Close'));
+    } }, '🔍 View full size');
+    const save = async () => {
+      try {
+        let p;
+        if (D.post) p = await PUT('/api/posts/' + D.post.id, { composition: devComp(), version: D.post.version });
+        else p = await POST('/api/developer/create', { source_asset: D.asset.id, patches: D.patches, cut_bottom: D.cut, format: D.format, palette: D.palette, project_name: D.project, confirmations: D.confirm || {} });
+        toast('Saved ✓'); location.hash = '#/post/' + p.id;
+      } catch (e) { toast(e.message, 5000); }
+    };
+    wrap.replaceChildren(
+      h('p', { class: 'lead' }, 'Step 3 of 3 – Check the result'),
+      h('div', { class: 'notice warn' }, h('strong', {}, 'Check no old contact details remain and the project details and QR code are clear.')),
+      h('h3', {}, 'Size'), fmtChips, h('h3', {}, 'Colour of our bars'), palChips,
+      warn,
+      h('div', { class: 'compare' }, h('figure', {}, h('figcaption', {}, 'Before (original, unchanged)'), original), h('figure', {}, h('figcaption', {}, 'After'), result)),
+      h('div', { class: 'row', style: { marginTop: '14px' } }, zoomBtn,
+        h('button', { class: 'btn', onclick: () => { D.step = 2; draw(); } }, '← Adjust the boxes'),
+        h('button', { class: 'btn primary', onclick: save }, 'Save this post'),
+        h('a', { class: 'btn', href: '#/' }, 'Cancel')),
+      h('p', { class: 'small' }, 'If the result is not clean enough, cancel and ask the developer for a version without the sales contact.'));
+    update();
+  }
+  draw();
+}
+
+// ----------------------------------------------------------------- week
+async function viewWeek(startArg) {
+  let start = sessionStorage.getItem('gep_week') || null;
+  const wrap = h('div');
+  const load = async () => {
+    const d = await GET('/api/calendar' + (start ? '?start=' + start : ''));
+    start = d.start;
+    const grid = h('div', { class: 'week' });
+    for (const day of d.days) {
+      const add = h('select', { 'aria-label': 'Add a draft to ' + day.weekday }, h('option', { value: '' }, '+ Add a draft…'), d.unplanned.map((p) => h('option', { value: p.id }, p.title || 'Untitled')));
+      add.onchange = async () => { if (!add.value) return; await PUT('/api/posts/' + add.value, { planned_date: day.date }); load(); };
+      grid.appendChild(h('section', { class: 'day' + (day.date === todayISO() ? ' today' : '') },
+        h('h3', {}, `${day.weekday} ${day.label}`), h('div', { class: 'hint' }, 'Idea: ', day.idea),
+        day.posts.map((p) => {
+          const move = h('input', { type: 'date', value: p.planned_date || day.date, 'aria-label': 'Move to another day' });
+          move.onchange = async () => { await PUT('/api/posts/' + p.id, { planned_date: move.value || null }); load(); };
+          const label = p.status === 'posted' ? ['posted', 'Posted ✓'] : (p.status === 'ready' ? ['planned', 'Planned (checked)'] : ['draft', 'Draft – planned']);
+          return h('div', { class: 'day-item' },
+            h('a', { href: '#/post/' + p.id }, h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '' })),
+            h('span', { class: 'badge ' + label[0] }, label[1]), h('strong', {}, p.title || 'Untitled'),
+            p.status !== 'posted' ? h('label', { class: 'small' }, 'Move to', move) : null,
+            p.status !== 'posted' ? h('button', { class: 'btn small', onclick: async () => { await PUT('/api/posts/' + p.id, { planned_date: null }); load(); } }, 'Remove from this day') : null);
+        }),
+        d.unplanned.length ? add : null));
+    }
+    const shift = (n) => { const x = new Date(start); x.setDate(x.getDate() + n); start = x.toISOString().slice(0, 10); sessionStorage.setItem('gep_week', start); load(); };
+    wrap.replaceChildren(
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => shift(-7) }, '← Previous week'),
+        h('button', { class: 'btn small', onclick: () => { start = null; sessionStorage.removeItem('gep_week'); load(); } }, 'This week'),
+        h('button', { class: 'btn small', onclick: () => shift(7) }, 'Next week →')),
+      h('p', { class: 'small' }, d.note), grid);
+  };
+  setView(backLink('#/', 'Home'), h('h1', {}, 'My week'),
+    h('p', { class: 'lead' }, 'Optional: plan which saved drafts you might post on which day. “Planned” is only a reminder; the app never posts for you.'), wrap);
+  await load();
+}
+
+// --------------------------------------------------------------- replies
+async function viewReplies() {
+  const d = await GET('/api/replies');
+  const list = h('div');
+  const draw = (replies) => {
+    list.replaceChildren(...replies.map((r) => {
+      const ta = h('textarea', { rows: 12, 'aria-label': r.title }); ta.value = r.body;
+      return h('section', { class: 'card', style: { marginBottom: '16px' } },
+        h('h2', {}, r.title, r.edited ? h('span', { class: 'small' }, ' (your version)') : null), ta,
+        h('div', { class: 'row', style: { marginTop: '10px' } },
+          h('button', { class: 'btn primary', onclick: () => copyText(ta.value, 'Reply copied') }, '📋 Copy'),
+          h('button', { class: 'btn', onclick: async () => { const x = await PUT('/api/replies/' + r.id, { body: ta.value }); toast('Saved ✓'); draw(x.replies); } }, 'Save my changes'),
+          r.edited ? h('button', { class: 'btn small', onclick: async () => { if (confirm('Go back to the original wording?')) { const x = await DEL('/api/replies/' + r.id); draw(x.replies); } } }, 'Reset to original') : null));
+    }));
+  };
+  setView(backLink('#/', 'Home'), h('h1', {}, 'Reply templates'),
+    h('p', { class: 'lead' }, 'Copy a reply, paste it into WhatsApp, Instagram or email, replace the [words in brackets], and send it yourself.'),
+    h('div', { class: 'notice info' }, 'The app does not read or send messages and does not store customer details. Never promise prices or availability before checking.'),
+    list);
+  draw(d.replies);
+}
+
+// --------------------------------------------------------------- news link
+async function viewNews() {
+  const url = h('input', { type: 'url', placeholder: 'https://…', inputmode: 'url' });
+  const out = h('div', { 'aria-live': 'polite' });
+  const manual = h('div');
+  const useIdea = async (idea) => {
+    const p = await POST('/api/posts', { kind: 'news', title: idea.title, category: 'news', news_id: idea.news_id, composition: idea.composition, caption: idea.caption, hashtags: idea.hashtags, source: idea.source, review: idea.review });
+    location.hash = '#/edit/' + p.id;
+  };
+  const showManual = (prefill = {}) => {
+    const t = h('input', { type: 'text', value: prefill.title || '' }), pub = h('input', { type: 'text', value: prefill.publisher || '' }), dt = h('input', { type: 'date', max: todayISO() });
+    manual.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Type the details yourself'),
+      h('label', { class: 'field' }, 'Headline (as written in the article)', t), h('label', { class: 'field' }, 'Publisher', pub),
+      h('label', { class: 'field' }, 'Date published', dt),
+      h('button', { class: 'btn primary', onclick: async () => {
+        try { const r = await POST('/api/news/link', { url: url.value, title: t.value, publisher: pub.value, published: dt.value || null }); await useIdea(r.idea); }
+        catch (e) { manual.appendChild(errorBox(e)); }
+      } }, 'Make a draft')));
+  };
+  const go = async () => {
+    out.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }), ' Reading the headline and date…'));
+    try {
+      const r = await POST('/api/news/link', { url: url.value });
+      if (!r.ok) { out.replaceChildren(h('div', { class: 'notice warn' }, r.message)); showManual(r.prefill || {}); return; }
+      const it = r.item;
+      out.replaceChildren(h('div', { class: 'card' },
+        h('h2', {}, it.title), h('p', {}, it.publisher, ' · ', it.published_at ? 'Published ' + fmtDate(it.published_at) : 'Date unknown'),
+        r.date_note ? h('div', { class: 'notice warn' }, r.date_note) : null,
+        (it.meta && it.meta.date_how) ? h('p', { class: 'small' }, 'Date found from: ', it.meta.date_how) : null,
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => useIdea(r.idea) }, 'Make a poster from this'),
+          h('button', { class: 'btn', onclick: async () => { const x = await POST(`/api/news/${it.id}/derive`); toast(`${x.posts.length} drafts saved ✓`); location.hash = '#/posts'; } }, 'Make 3 different posts'),
+          h('button', { class: 'btn small', onclick: () => showManual({ title: it.title, publisher: it.publisher }) }, 'Fix the details'))));
+    } catch (e) { out.replaceChildren(errorBox(e)); showManual(); }
+  };
+  const items = await GET('/api/news/items?include_old=false');
+  setView(backLink('#/', 'Home'), h('h1', {}, 'Paste a news link'),
+    h('p', { class: 'lead' }, 'Found a useful article (for example on the Dubai Land Department website)? Paste its address. The app reads only the headline, publisher and date.'),
+    h('div', { class: 'card' }, h('label', { class: 'field' }, 'Article address', url), h('button', { class: 'btn primary', onclick: go }, 'Read headline and date')),
+    out, manual,
+    h('h2', {}, 'Recent stories the app has found'),
+    items.items.length ? h('ul', {}, items.items.map((it) => h('li', { style: { marginBottom: '10px' } },
+      h('strong', {}, it.title), h('div', { class: 'small' }, `${it.publisher} · ${it.published_display} · `, h('a', { href: it.url, target: '_blank', rel: 'noopener' }, 'open')),
+      h('button', { class: 'btn small', onclick: async () => { const x = await POST(`/api/news/${it.id}/derive`); toast(`${x.posts.length} drafts saved ✓`); location.hash = '#/posts'; } }, 'Make 3 different posts')))) : h('p', { class: 'small' }, 'None yet. Press “What should I post today?” to check the news.'));
+}
+
+// ---------------------------------------------------------------- settings
+async function viewSettings() {
+  const st = await loadStatus();
+  const s = st.settings;
+  const local = st.is_laptop;
+  const f = {};
+  const inp = (k, label, type = 'text', hint) => { f[k] = h('input', { type, value: s[k] ?? '' }); return h('label', { class: 'field' }, label, hint ? h('span', { class: 'hint' }, hint) : null, f[k]); };
+  const ta = (k, label, hint) => { f[k] = h('textarea', { rows: 3 }); f[k].value = s[k] || ''; return h('label', { class: 'field' }, label, h('span', { class: 'hint' }, hint), f[k]); };
+  const saveCompany = async () => { const v = {}; for (const k of Object.keys(f)) v[k] = f[k].value; await PUT('/api/settings', v); await loadStatus(); toast('Saved ✓'); };
+  const logoImg = h('img', { src: '/api/logo.png?' + Date.now(), alt: 'Current logo', style: { maxWidth: '140px', background: '#0E1B33', padding: '10px', borderRadius: '10px' }, onerror: (e) => { e.target.replaceWith(h('p', {}, 'Placeholder in use (no logo).')); } });
+  const logoFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  logoFile.onchange = async () => { const fd = new FormData(); fd.append('file', logoFile.files[0]); try { const r = await UPLOAD('/api/logo', fd); toast(r.warning || 'Logo saved ✓', r.warning ? 6000 : 2500); viewSettings(); } catch (e) { toast(e.message, 5000); } };
+
+  const sections = [
+    h('details', { class: 'section', open: true }, h('summary', {}, '🏢 Company details on posters'),
+      h('div', { class: 'inner' }, inp('phone', 'Phone', 'tel'), inp('email', 'Email', 'email'), inp('website', 'Website'),
+        inp('wordmark_1', 'Name line 1', 'text', 'Shown next to the logo'), inp('wordmark_2', 'Name line 2'), inp('wordmark_3', 'City line'),
+        inp('company_name', 'Full company name'),
+        h('button', { class: 'btn primary', onclick: saveCompany }, 'Save company details'))),
+    h('details', { class: 'section' }, h('summary', {}, '🦅 Logo'),
+      h('div', { class: 'inner' }, logoImg,
+        h('p', { class: 'small' }, st.logo.uploaded ? 'Your uploaded logo is used.' : (st.logo.present ? 'The Golden Era crest supplied with the app is used (512 px). Upload a larger transparent PNG for the sharpest result.' : 'A clearly marked placeholder is shown until you upload the logo.')),
+        h('label', { class: 'field' }, 'Upload logo (transparent PNG is best)', logoFile),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn small', onclick: async () => { await DEL('/api/logo'); toast('Using the supplied crest'); viewSettings(); } }, 'Use the supplied crest'),
+          h('button', { class: 'btn small', onclick: async () => { await DEL('/api/logo?placeholder=true'); toast('Placeholder on'); viewSettings(); } }, 'Use a placeholder')))),
+    h('details', { class: 'section' }, h('summary', {}, '👥 Our customers (helps you choose topics)'),
+      h('div', { class: 'inner' },
+        h('p', { class: 'small' }, 'Optional notes for yourself. Use real enquiries, not guesses. Do not store customer names or numbers.'),
+        ta('audience_notes', 'Who usually contacts us?', 'e.g. families renting in Dubai, overseas investors from …'),
+        ta('customer_questions', 'Common questions we get', 'One per line – good ideas for future posts'),
+        ta('preferred_areas', 'Areas, price ranges and projects we focus on', ''),
+        h('button', { class: 'btn', onclick: saveCompany }, 'Save notes'))),
+  ];
+  if (local) {
+    const net = await GET('/api/admin/network');
+    sections.splice(1, 0, h('details', { class: 'section', open: true }, h('summary', {}, '📱 Connect phone'),
+      h('div', { class: 'inner' },
+        h('ol', {},
+          h('li', {}, 'Make sure the phone is on the ', h('strong', {}, 'same Wi‑Fi'), ' as this laptop (not mobile data).'),
+          h('li', {}, 'Open the phone camera and point it at this code, or type the address into the phone’s browser.'),
+          h('li', {}, 'Type this PIN on the phone: ', h('strong', { style: { fontSize: '1.6rem', letterSpacing: '.2em' } }, net.pin))),
+        net.qr ? h('img', { class: 'qr', src: net.qr, alt: 'QR code with the laptop address' }) : h('div', { class: 'notice warn' }, 'This laptop does not seem to be on a network right now.'),
+        h('p', {}, 'Address: ', net.urls.map((u) => h('strong', { style: { marginRight: '12px' } }, u))),
+        h('details', {}, h('summary', {}, 'Phone won’t connect?'),
+          h('ul', {},
+            h('li', {}, 'Keep the laptop awake and this app running (the black window stays open).'),
+            h('li', {}, 'If the phone is on mobile data (4G/5G), switch it to the home Wi‑Fi.'),
+            h('li', {}, 'Guest or hotel Wi‑Fi often blocks devices from seeing each other. Use the main home Wi‑Fi, or use the laptop directly.'),
+            h('li', {}, 'The first time the app started, Windows may have asked about the firewall. Allow it on ', h('strong', {}, 'Private networks'), ' only. To fix it later, run “allow-phone-access.bat” as administrator (see README).'),
+            h('li', {}, 'A phone hotspot can work if both devices join it, but some phones block this.'))),
+        h('button', { class: 'btn small', onclick: async () => { if (confirm('Make a new PIN? Connected phones will need to enter the new PIN.')) { await POST('/api/admin/pin/reset'); viewSettings(); } } }, 'Make a new PIN'),
+        h('h3', {}, 'Add to the phone’s home screen'),
+        h('p', { class: 'small' }, 'iPhone (Safari): tap the Share button, then “Add to Home Screen”. Android (Chrome): tap ⋮, then “Add to Home screen”.'))));
+    sections.push(await newsSettings(), await aiSettings(st), backupSection(net));
+  } else {
+    sections.push(h('div', { class: 'notice info' }, 'Some settings (phone connection, news sources, AI pictures, backups) can only be changed on the laptop.'));
+  }
+  sections.push(await insightsSection(), h('a', { class: 'btn', href: '#/help', style: { marginTop: '12px' } }, '❓ How to use this app'));
+  setView(backLink('#/', 'Home'), h('h1', {}, 'Settings / Help'), ...sections);
+}
+
+async function newsSettings() {
+  const d = await GET('/api/news/status');
+  const rows = d.sources.map((src) => {
+    const cb = h('input', { type: 'checkbox', disabled: !src.available || null }); cb.checked = !!src.enabled;
+    cb.onchange = async () => { await PUT('/api/admin/news/sources', { [src.id]: cb.checked }); toast('Saved ✓'); };
+    const lr = src.last_result;
+    return h('tr', {}, h('td', {}, cb), h('td', {}, h('strong', {}, src.name), h('div', { class: 'small' }, src.note)),
+      h('td', { class: 'small' }, !src.available ? 'Not usable' : (lr ? (lr.ok ? 'Last check OK' : 'Last check failed: ' + lr.error) : 'Not checked yet'), src.last_ok ? h('div', {}, 'Last success: ' + fmtDateTime(src.last_ok)) : null));
+  });
+  const days = h('input', { type: 'number', min: '1', max: '60', value: String(d.fresh_days) });
+  days.onchange = async () => { await PUT('/api/settings', { news_fresh_days: parseInt(days.value, 10) }); toast('Saved ✓'); };
+  return h('details', { class: 'section' }, h('summary', {}, '📰 News sources'),
+    h('div', { class: 'inner' },
+      h('p', { class: 'small' }, 'Each time you press “What should I post today?”, the app checks the ticked sources first. It reads only headlines, dates, links and the short summary in each publisher’s public feed.'),
+      h('table', { class: 'simple' }, h('tbody', {}, rows)),
+      h('label', { class: 'field' }, 'Count a story as “current news” for this many days', days),
+      h('p', { class: 'small' }, 'Ranking is a simple starting rule: relevance to Dubai property + how recent + source type + not shown before. It is not proof of what gets more enquiries. Negative news is not hidden.')));
+}
+
+async function aiSettings(st) {
+  const ai = await GET('/api/ai/status');
+  const acct = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Cloudflare Account ID' });
+  const tok = h('input', { type: 'password', autocomplete: 'off', placeholder: 'API token (Workers AI permission only)' });
+  const out = h('div', { 'aria-live': 'polite' });
+  const cap = h('input', { type: 'number', min: '0', max: '50', value: String(ai.daily_cap) });
+  const per = h('input', { type: 'number', min: '1', max: '4', value: String(ai.max_per_action) });
+  return h('details', { class: 'section' }, h('summary', {}, '✨ AI backgrounds (optional, Cloudflare free plan)'),
+    h('div', { class: 'inner' },
+      h('p', {}, 'Status: ', h('strong', {}, ai.enabled ? `Set up (account ${ai.secret.account_hint})` : 'Not set up'), ai.enabled ? ` · used today: ${ai.used_today} of ${ai.daily_cap}` : ''),
+      h('p', { class: 'small' }, 'For a family helper. Everything works without this. Uses Cloudflare Workers AI (', ai.model, ') on the Workers Free plan; never add a payment card or upgrade. The token is kept in this Windows user’s private folder, never in backups, and is never sent to phones. Anyone who can log into this Windows account could read it, so give it only Workers AI permission. See README → “Optional AI backgrounds”.'),
+      ai.enabled ? null : [h('label', { class: 'field' }, 'Account ID', acct), h('label', { class: 'field' }, 'API token', tok),
+        h('button', { class: 'btn', onclick: async () => { try { await POST('/api/admin/cloudflare', { account_id: acct.value, api_token: tok.value }); tok.value = ''; toast('Saved ✓'); viewSettings(); } catch (e) { out.replaceChildren(errorBox(e)); } } }, 'Save')],
+      ai.enabled ? h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: async () => {
+          out.replaceChildren(h('p', {}, 'Testing… (uses 1 picture from today’s allowance)'));
+          const r = await POST('/api/admin/cloudflare/test');
+          out.replaceChildren(r.error ? h('div', { class: 'notice warn' }, r.error.message) : h('div', {}, h('div', { class: 'notice ok' }, 'It works ✓'), h('img', { src: `/api/assets/${r.assets[0].id}/image?w=300`, alt: 'Test picture' })));
+        } }, 'Test (makes 1 picture)'),
+        h('button', { class: 'btn danger', onclick: async () => { if (confirm('Remove the Cloudflare token from this laptop? (Also revoke it in the Cloudflare dashboard.)')) { await DEL('/api/admin/cloudflare'); viewSettings(); } } }, 'Remove token')) : null,
+      out,
+      h('label', { class: 'field' }, 'Most AI pictures per day (app limit)', cap),
+      h('label', { class: 'field' }, 'Most pictures per button press', per),
+      h('button', { class: 'btn small', onclick: async () => { await PUT('/api/settings', { ai_daily_cap: parseInt(cap.value, 10), ai_max_per_action: parseInt(per.value, 10) }); toast('Saved ✓'); } }, 'Save limits'),
+      h('p', { class: 'small' }, 'This limit is an extra safety net in the app; it is not a guarantee about Cloudflare’s own billing.')));
+}
+
+function backupSection(net) {
+  return h('details', { class: 'section' }, h('summary', {}, '💾 Backup'),
+    h('div', { class: 'inner' },
+      h('p', {}, 'Download one file with all saved posts, pictures and settings. Keep it on a USB stick or cloud drive.'),
+      h('a', { class: 'btn primary', href: '/api/admin/backup', download: '' }, '⬇ Download backup'),
+      h('p', { class: 'small' }, 'Saved files live in: ', net.data_dir, '. To restore, see README → “Backup and restore”. The optional Cloudflare token is not in backups.')));
+}
+
+async function insightsSection() {
+  const d = await GET('/api/insights');
+  const rows = Object.entries(d.by_category);
+  return h('details', { class: 'section' }, h('summary', {}, '📈 What seems to be working'),
+    h('div', { class: 'inner' },
+      rows.length ? h('table', { class: 'simple' }, h('thead', {}, h('tr', {}, h('th', {}, 'Topic type'), h('th', {}, 'Posted'), h('th', {}, 'With numbers'), h('th', {}, 'Avg. enquiries'), h('th', {}, 'Avg. reach'))),
+        h('tbody', {}, rows.map(([c, b]) => h('tr', {}, h('td', {}, (S.meta.categories[c] || c)), h('td', {}, b.posts), h('td', {}, b.with_numbers), h('td', {}, b.avg_enquiries ?? '—'), h('td', {}, b.avg_reach ?? '—')))))
+        : h('p', {}, 'Nothing yet. Mark posts as posted and (optionally) add numbers in the post log.'),
+      h('p', { class: 'small' }, d.caution)));
+}
+
+// ------------------------------------------------------------------- help
+function viewHelp() {
+  setView(backLink('#/settings', 'Settings'), h('h1', {}, 'How to use Golden Era Posters'),
+    h('div', { class: 'card' },
+      h('h2', {}, 'Making a post'),
+      h('ol', {},
+        h('li', {}, 'Press “What should I post today?”. The app checks the news first, then shows four posters.'),
+        h('li', {}, 'Press “Use this one” under the poster you like.'),
+        h('li', {}, 'Change the words, colours or picture if you wish. Everything saves by itself. “Undo” goes back a step.'),
+        h('li', {}, 'Press “Next: Check before posting”, tick each check, then “make the final image”.'),
+        h('li', {}, 'On the laptop: “Download picture” and “Copy caption + hashtags”.'),
+        h('li', {}, 'Open Meta Business Suite, create a post, add the picture, paste the caption, and publish.'),
+        h('li', {}, 'Come back and press “Mark as posted”.')),
+      h('h2', {}, 'News posts'),
+      h('p', {}, 'News posters use the publisher’s headline. Always open the article and check the words, numbers and dates before posting. If a story is old, it is labelled old.'),
+      h('h2', {}, 'Developer posters'),
+      h('p', {}, 'Upload the poster, draw boxes over the salesperson’s name and number, check the before/after, and save. Never cover the developer’s name, project details or QR code.'),
+      h('h2', {}, 'If something goes wrong'),
+      h('ul', {},
+        h('li', {}, '“Cannot reach the laptop”: make sure the laptop is on, the black app window is open, and the phone is on the same Wi‑Fi.'),
+        h('li', {}, '“News unavailable”: the internet or a news site is down. You still get good ideas from the saved list.'),
+        h('li', {}, 'Text too small warning: shorten the words a little.'))));
+}
+
+// boot
+route();

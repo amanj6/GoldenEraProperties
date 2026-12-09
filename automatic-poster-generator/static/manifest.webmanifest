@@ -1,0 +1,12 @@
+{
+  "name": "Golden Era Posters",
+  "short_name": "GE Posters",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F4EE",
+  "theme_color": "#0E1B33",
+  "icons": [
+    {"src": "/static/img/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"},
+    {"src": "/static/img/favicon-96x96.png", "sizes": "96x96", "type": "image/png"}
+  ]
+}
