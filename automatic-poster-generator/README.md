@@ -51,6 +51,8 @@ The phone must be on the **same Wi‑Fi** as the laptop (not mobile data).
    type the address shown, like `http://192.168.1.20:8765`) and type the 6‑digit PIN.
 4. Optional: add it to the phone's home screen (*Share → Add to Home Screen* on iPhone,
    *⋮ → Add to Home screen* on Android).
+5. Optional but recommended: set up **phone away mode** (section 9), so the phone keeps
+   working while the laptop is off.
 
 Security rules built into the app:
 
@@ -116,7 +118,36 @@ Before using a picture, check these rules:
   and add an entry to `credits.json` with the author, licence and source URL. Avoid
   "CC BY-SA" files.
 
-## 5. Swipe posts, client stories and short videos
+## 5. Round 3: our own properties, reply words and the weekly plan
+
+* **🏠 A property we have** (home screen): one question per screen – photos, sale or rent,
+  area, type and bedrooms, size, price (optional), and the advert permit number and QR code.
+  It makes a poster ("Just listed" or "For rent") and a swipe post of the photos. Photos get a
+  gentle automatic correction (levels, colour, sharpness); nothing is added or removed.
+  "Check before posting" will not finish a property advert without its permit QR code.
+  When the property has sold or been rented, it offers a big "SOLD" or "RENTED" post instead.
+* **Lighter look:** most posters now have a small logo badge and no contact bar, like the
+  leading brokerages' posts. The phone, email and website go at the end of the caption.
+  Property, last-slide and developer posts keep the contact bar.
+* **Short cover lines:** news posters use the publisher's own words up to the first natural
+  break ("Dubai rental market set for record-breaking year"), with the full headline in
+  smaller text. The editor warns when a cover line is longer than 8 words.
+* **Reply words:** every post gets a word such as `MARINA` or `GUIDE2`. The caption ends with
+  "Message us “MARINA” on Instagram or WhatsApp", plus a WhatsApp link with the word already
+  typed (only if a WhatsApp number is set in Settings).
+* **📞 Someone got in touch:** three taps to note an enquiry (which post, how, who). After a
+  few weeks, *📈 What seems to be working* shows enquiries by kind of post. It only counts
+  what you note; the app cannot see Instagram's numbers.
+* **Profile grid preview:** "Check before posting" shows the new post next to your last
+  8 posted ones, as they will look on the profile.
+* **New layouts:** *Big word* ("SOLD", "4 checks"), *Ask the expert* (a real client question
+  answered by a named team member, with their photo and agreement) and *Market Notes* (one
+  figure with its period and source; the poster warns if either is missing).
+* **The weekly plan:** *My week* shows the 3-a-week plan (Monday explain, Wednesday a property,
+  Friday market or trust) and which are done. The daily suggestions fill what is missing,
+  for example one of your properties that has had no post in 14 days.
+
+## 5b. Swipe posts, client stories and short videos
 
 These copy what the most successful real estate brands do (see the
 [marketing playbook](docs/MARKETING_PLAYBOOK.md)):
@@ -252,12 +283,61 @@ In the editor, **"Use ChatGPT for a new image"** only copies a text prompt you c
 paste into ChatGPT yourself (free account). Upload the resulting picture as a background
 and confirm you are allowed to use it. The app never logs in to or automates ChatGPT.
 
-## 9. Offline behaviour
+## 9. Offline, and phone away mode (laptop off)
 
 * **No internet:** news shows "News unavailable; showing saved ideas", AI backgrounds are
   unavailable, and everything else works: library ideas, editor, developer posters,
   downloads, saved posts, calendar and replies.
-* **Laptop off or app closed:** the phone can't reach the app. The data is on the laptop.
+* **Laptop off or app closed:** with **phone away mode** (below) the phone keeps working on its
+  own copy. Without it, the phone can't reach the app.
+
+### Phone away mode: set up once (about 15 minutes, free)
+
+Phones only keep an app for offline use when it comes from a secure (`https://`) address.
+The free **Tailscale** app gives the laptop one, private to your own devices. No paid plan,
+no router changes, nothing is put on the public internet.
+
+1. **Laptop:** install Tailscale from <https://tailscale.com/download/windows> and sign in
+   (a free personal account, e.g. with a Google account).
+2. **Phone:** install Tailscale from the App Store / Play Store and sign in with the **same**
+   account. Leave it switched on.
+3. **Laptop:** with the poster app running, double-click **`Turn on phone away mode.bat`**.
+   The first time, Tailscale may show a link asking to turn on *HTTPS certificates*: open it,
+   turn it on, and run the file again. This is remembered, also after a restart.
+4. **Laptop:** open *Settings → Use the phone when the laptop is off*. Scan the QR code with
+   the phone (the address looks like `https://laptop-name.tail1234.ts.net`) and enter the PIN.
+5. **Phone:** add that page to the home screen (*Share → Add to Home Screen* on iPhone,
+   *⋮ → Add to Home screen* on Android) and **always open the app from that icon**.
+6. On the phone open *Settings → Use the phone when the laptop is off* and press
+   **Get this phone ready now** (the first time takes a minute: it stores about 40 MB).
+
+### How it works day to day
+
+* **Laptop on:** everything works as before. Each time the app is opened, the phone quietly
+  takes a fresh copy of the posts, settings and pictures.
+* **Laptop off:** the app opens anyway and shows a yellow bar *"Laptop off – working on this
+  phone"*. You can make, change, check and download posters, using exactly the same poster
+  drawing code as the laptop.
+* **Laptop back on:** open the app (or tap *Try the laptop again*). The phone first sends what
+  it made, then takes the fresh copy. Nothing is overwritten:
+  * If a post was changed on the phone **and** on the laptop, both versions are kept. The
+    phone's is called "… (phone copy)".
+  * For company settings and reply templates changed in both places, the laptop's version
+    is kept, and the app says so.
+  * Pictures are only ever added, never replaced or deleted.
+* **What needs the laptop:** checking the news (news websites don't allow phones to read them
+  directly; while away, ideas use the news saved last time and say so), AI pictures, short
+  videos, *Save to my Downloads folder*, backups and the laptop-only settings.
+* **Keep the copy safe:** use the home-screen icon, and let the phone sync with the laptop
+  regularly. Phone changes only become permanent once they reach the laptop (and its daily
+  backup). Clearing the browser's data before that would lose them.
+* The old home‑Wi‑Fi address (`http://192.168…`) still works as before, but only while the
+  laptop is on.
+
+**Security:** the secure address only works for devices signed in to your Tailscale account,
+and they still need the PIN. Requests that come through Tailscale are never treated as "the
+laptop itself", so laptop-only settings stay on the laptop. The phone's copy never contains
+the PIN, connected-phone keys or the Cloudflare token.
 
 ## 10. Troubleshooting
 
@@ -275,7 +355,7 @@ and confirm you are allowed to use it. The app never logs in to or automates Cha
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 109 tests, no network needed (feeds and Cloudflare are mocked)
+.venv/bin/python -m pytest -q          # 121 tests, no network needed (feeds and Cloudflare are mocked)
 GEP_NO_BROWSER=1 .venv/bin/python -m app.run
 ```
 
@@ -287,6 +367,13 @@ GEP_NO_BROWSER=1 .venv/bin/python -m app.run
   * `app/content/`: the 40 topics, 12 swipe posts (`carousels.py`), reply templates and checklists.
   * `app/trust.py`: client stories, team and deals.
   * `static/`: the web UI (no build step).
+  * Away mode: `app/sync.py` (snapshot and 3-way push), `app/phone.py` (the app inside the
+    phone's browser), `app/phone_assets.py` (offline bundle), `static/phone/` (service worker,
+    engine worker, `away.js`, and the vendored Pyodide 314.0.3 runtime; see its NOTICE.txt).
+    `node tests/phone/engine_in_pyodide.mjs <bundle.zip>` runs the engine in real Pyodide;
+    `tests/test_phone_node.py` does this automatically when Node.js is installed.
+    To try away mode on `http://localhost`, run `localStorage.setItem('gep_phone_test','1')`
+    in the browser console.
 * **Environment variables:**
   * `GEP_DATA_DIR`
   * `GEP_PORT`

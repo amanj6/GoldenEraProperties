@@ -32,6 +32,7 @@ def base_comp(layout: str, palette: str, gen: str, seed: int, text: dict) -> dic
         "background": {"kind": "generated", "gen": gen, "seed": seed},
         "text": text, "logo": {"x": 0.06, "y": 0.03, "w": 0.13}, "show_wordmark": True,
         "show_footer": True, "contact": {}, "qr": {}, "illustrative_tag": True,
+        "brand_level": "light",   # small logo, no contact bar: contact details go in the caption
     }
 
 
@@ -169,8 +170,26 @@ def carousel_idea(c: dict, picker: _Picker, rng: random.Random, why: str) -> dic
     }
 
 
-def _pick_carousel(rng: random.Random) -> tuple[dict, str] | None:
-    """A ready-made or library-made swipe post not used recently; ready-made ones are a little preferred."""
+def _listing_idea_for_week(rng: random.Random) -> dict | None:
+    """This week has no property post yet: offer one of our available listings that has not
+    had a post in the last 14 days (the hero poster)."""
+    from . import listings
+    since = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+    recent = {((r["source"] or {}).get("listing") or {}).get("id") for r in
+              db.query("SELECT source FROM posts WHERE deleted=0 AND category='listing' AND created_at > ?", (since,))}
+    for li in listings.list_items():
+        if li.get("status") == "available" and li["id"] not in recent and li.get("photo_ids"):
+            ideas = listing_ideas(li, db.get_settings(), rng)
+            if ideas:
+                idea = ideas[0]
+                idea["why"] = "This week has no property post yet. " + idea["why"]
+                return idea
+    return None
+
+
+def _pick_carousel(rng: random.Random, prefer: str | None = None) -> tuple[dict, str] | None:
+    """A ready-made or library-made swipe post not used recently; ready-made ones are a little preferred.
+    prefer: a category to favour (the weekly plan's missing 'explain' post)."""
     usage = {u["topic_id"]: u for u in db.query("SELECT * FROM topic_usage")}
     recent = {r["topic_id"] for r in _recent_posts(20) if r.get("topic_id")}
     best = None
@@ -179,7 +198,7 @@ def _pick_carousel(rng: random.Random) -> tuple[dict, str] | None:
             continue
         u = usage.get(c["id"]) or {}
         score = rng.random() + (1.0 if not u.get("last_suggested") else 0.0) - 0.2 * (u.get("suggested_count") or 0) \
-            - (0.15 if c.get("generated") else 0.0)
+            - (0.15 if c.get("generated") else 0.0) + (0.8 if prefer and c.get("category") == prefer else 0.0)
         if best is None or score > best[0]:
             best = (score, c)
     if not best:
@@ -405,8 +424,15 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
             ideas.append(news_idea(item, picker, rng))
             used_titles.add(nt)
             publishers.add(item["publisher"])
+    # the weekly plan (3 posts: explain, property, market or trust): fill what this week is missing
+    from .content import pillars
+    week = pillars.week_status(pillars.this_week_rows(db))
+    if "property" in week["missing"] and len(ideas) < 4:
+        li_idea = _listing_idea_for_week(rng)
+        if li_idea:
+            ideas.append(li_idea)
     # a swipe post and (when the trust library has material) a trust post, then evergreen ideas
-    pick = None if use_roundup else _pick_carousel(rng)
+    pick = None if use_roundup else _pick_carousel(rng, prefer="education" if "explain" in week["missing"] else None)
     if use_roundup and len(ideas) < 4:
         ideas.append(news_roundup_idea(roundup, picker, rng))
     elif pick and len(ideas) < 4:
@@ -455,7 +481,13 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
     # honest status line
     srcs = refresh_result.get("sources") or {}
     ok_n = sum(1 for s in srcs.values() if s.get("ok"))
-    if not refresh_result.get("any_enabled"):
+    if refresh_result.get("away"):
+        last = refresh_result.get("last_success")
+        status_text = ("The laptop is off, so the news could not be checked just now. "
+                       + (f"These ideas use news found up to {drafts.fmt_date(last)} and evergreen topics."
+                          if last else "These are evergreen ideas."))
+        state = "away"
+    elif not refresh_result.get("any_enabled"):
         status_text = "News checking is turned off in Settings; showing saved ideas."
         state = "off"
     elif not refresh_result.get("ok"):
@@ -469,6 +501,7 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
         state = "ok"
     older = [r for r in news.rank(settings, include_old=True, limit=40) if not r["fresh"] and r["age_days"] is not None][:3]
     return {
+        "week": week,
         "news": {"state": state, "text": status_text, "checked_at": refresh_result.get("checked_at"),
                  "last_success": refresh_result.get("last_success"), "sources": srcs},
         "ideas": ideas[:4],
@@ -589,3 +622,76 @@ def derive_from_developer(post: dict, settings: dict, project_name: str = "", rn
     edu = topic_idea(edu_t, picker, rng, "Educational companion post")
     edu.update({"key": f"derived-e:{post['id']}", "kind": "derived", "angle": "Buyer education (generic)"})
     return [teaser, edu]
+
+
+# ------------------------------------------------------------ our own listings
+
+def listing_ideas(li: dict, settings: dict, rng: random.Random | None = None) -> list[dict]:
+    """Posts made from one of our listings: a hero poster and a photo swipe post (while it is
+    available), or a big SOLD / RENTED post once it has gone. Only what the user typed in."""
+    from . import listings
+    rng = rng or random.Random()
+    picker = _Picker(rng)
+    photos = list(li.get("photo_ids") or [])
+    if not photos:
+        return []
+    area = li.get("area") or ""
+    rent = li.get("purpose") == "rent"
+    tag = "For rent" if rent else "Just listed"
+    qr = {"asset_id": li.get("permit_qr_id"), "ref": f"Permit {li['permit']}" if li.get("permit") else "",
+          "pos": "bottom-right", "size": 0.17} if li.get("permit_qr_id") else {"ref": f"Permit {li['permit']}" if li.get("permit") else ""}
+    hero_text = {"kicker": tag, "headline": listings.type_line(li), "area": f"in {area}" if area else "",
+                 "details": listings.details_line(li), "price": listings.price_line(li),
+                 "cta": "Message us to view" if rent else "Message us for details"}
+    src = {"listing": {"id": li["id"]}, "area": area}
+    tags = listings.hashtags(li)
+    ideas = []
+
+    def comp_for(layout: str, text: dict, photo: str) -> dict:
+        c = base_comp(layout, picker.palette(dark_only=True), "skyline_dusk", rng.randint(1, 9999), text)
+        c["background"] = {"kind": "asset", "asset_id": photo, "enhance": True}
+        c["qr"] = dict(qr)
+        c["illustrative_tag"] = False
+        return c
+
+    status = li.get("status") or "available"
+    if status in ("sold", "rented"):
+        word = "SOLD" if status == "sold" else "RENTED"
+        text = {"kicker": "", "figure": word, "headline": listings.type_line(li) + (f" in {area}" if area else ""),
+                "body": "Thank you to our client for their trust.", "cta": "Thinking of selling? Ask us"}
+        c = comp_for("bigword", text, photos[0])
+        c.pop("qr", None)
+        ideas.append({"key": f"listing:{li['id']}:{status}", "kind": "listing", "label": f"{word.title()} – proof of results",
+                      "category": "listing", "category_name": CATEGORY_NAMES["listing"],
+                      "title": f"{word.title()}: {listings.type_line(li)} in {area}", "why": "Shows real results; ask the client first.",
+                      "audience": "Owners thinking of selling or letting", "source": src, "review": None,
+                      "composition": c, "caption": listings.caption(li, status), "hashtags": tags,
+                      "topic_id": None, "news_id": None, "art": None})
+        return ideas
+
+    hero = comp_for("listing", hero_text, photos[0])
+    ideas.append({"key": f"listing:{li['id']}:hero", "kind": "listing", "label": f"{tag} – single picture",
+                  "category": "listing", "category_name": CATEGORY_NAMES["listing"],
+                  "title": f"{tag}: {listings.type_line(li)} in {area}", "why": "Your own photo of a real home.",
+                  "audience": "Tenants" if rent else "Buyers and investors", "source": src, "review": None,
+                  "composition": hero, "caption": listings.caption(li), "hashtags": tags,
+                  "topic_id": None, "news_id": None, "art": None})
+    if len(photos) >= 2:
+        car = comp_for("cover", {}, photos[0])
+        slides = [{"layout": "listing", "text": dict(hero_text)}]
+        for p in photos[1:7]:
+            slides.append({"layout": "listing_photo", "text": {"headline": ""},
+                           "background": {"kind": "asset", "asset_id": p, "enhance": True}})
+        slides.append({"layout": "end", "qr": {}, "text": {"headline": "Like what you see?", "accent": "Message us",
+                                                  "body": f"{listings.type_line(li)} in {area}. We reply the same day.",
+                                                  "cta": "Book a viewing"}})
+        car["slides"] = slides
+        n = len(slides)
+        ideas.append({"key": f"listing:{li['id']}:swipe", "kind": "carousel", "label": f"Swipe post · {n} slides of photos",
+                      "category": "listing", "category_name": CATEGORY_NAMES["listing"],
+                      "title": f"{tag}: {listings.type_line(li)} in {area} (photos)",
+                      "why": "People can swipe through the rooms before they message you.",
+                      "audience": "Tenants" if rent else "Buyers and investors", "source": src, "review": None,
+                      "composition": car, "caption": listings.caption(li), "hashtags": tags,
+                      "topic_id": None, "news_id": None, "art": None, "slides": n})
+    return ideas

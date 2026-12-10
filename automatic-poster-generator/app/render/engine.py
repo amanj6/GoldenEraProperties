@@ -11,7 +11,7 @@ import copy
 import re
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from .. import config, storage
 from . import backgrounds
@@ -45,11 +45,24 @@ LAYOUTS = {
     "review": "Google review",
     "team": "Meet the team",
     "deal": "Deal closed",
+    # round 3
+    "listing": "Property we have (photo)",
+    "listing_photo": "Swipe post: property photo",
+    "bigword": "Big word",
+    "ask_expert": "Ask the expert",
+    "market_notes": "Market Notes",
 }
-SLIDE_LAYOUTS = ("cover", "step", "stat", "end")
+SLIDE_LAYOUTS = ("cover", "step", "stat", "end", "listing_photo")
 TRUST_LAYOUTS = ("testimonial", "review", "team", "deal")
 # layouts whose main text is not a scroll-stopping headline (no "keep it short" nudge)
-NO_HEADLINE_NUDGE = {"step", "end", "testimonial", "review", "team", "stat"}
+NO_HEADLINE_NUDGE = {"step", "end", "testimonial", "review", "team", "stat", "listing_photo", "ask_expert"}
+
+# "light" brand frame: a small logo badge and no contact bar, like the leading brokerages'
+# covers. Contact details then go in the caption. These layouts always keep the full frame.
+FULL_FRAME_LAYOUTS = {"end", "listing", "developer"}
+COMPACT_LOGO_LAYOUTS = {"listing", "listing_photo"}   # contact bar kept, but only a small logo badge
+COVER_LAYOUTS = {"cover", "skyline", "editorial", "insight", "lifestyle", "neighbourhood", "question", "bigword",
+                 "listing", "market_notes"}
 
 SMALL_TEXT_PX = 26  # at 1080 px wide; below this text is hard to read on a phone
 
@@ -72,10 +85,14 @@ class Ctx:
         self.draw = ImageDraw.Draw(self.canvas)
         self.warnings: list[dict] = []
         self.min_px: int | None = None
-        self.footer_h = int(self.H * 0.105) if comp.get("show_footer", True) else 0
+        self.light = comp.get("brand_level") == "light" and comp.get("layout") not in FULL_FRAME_LAYOUTS
+        self.compact_logo = self.light or comp.get("layout") in COMPACT_LOGO_LAYOUTS
+        self.footer_h = int(self.H * 0.105) if comp.get("show_footer", True) and not self.light else 0
         self.content_bottom = self.H - self.footer_h
         if comp.get("_slide") and not self.footer_h:
             self.content_bottom = self.H - 120   # inner swipe slides: room for the brand line and dots
+        elif self.light:
+            self.content_bottom = self.H - 64
         self.M = int(self.W * 0.065)  # side margin
         self.used_photo: dict | None = None
 
@@ -240,6 +257,8 @@ def background_image(ctx: Ctx, size) -> Image.Image:
     if bg.get("kind") == "asset" and bg.get("asset_id"):
         im = storage.load_asset_image(bg["asset_id"])
         if im is not None:
+            if bg.get("enhance"):
+                im = _enhanced_asset(bg["asset_id"], im)
             return _maybe_under(ctx, im, size, focus)
         ctx.warn("missing_background", "The chosen picture could not be found, so a drawn background is used.")
     gen = bg.get("gen") or "skyline_dusk"
@@ -247,6 +266,37 @@ def background_image(ctx: Ctx, size) -> Image.Image:
     # Generate at canvas size for crispness, then crop to the requested box.
     base = backgrounds.generate(gen, ctx.comp.get("palette") or "navy_gold", seed, (ctx.W, ctx.H))
     return cover(base, size, focus)
+
+
+_ENHANCED: dict[str, Image.Image] = {}
+
+
+def _enhanced_asset(asset_id: str, im: Image.Image) -> Image.Image:
+    if asset_id not in _ENHANCED:
+        if len(_ENHANCED) > 6:
+            _ENHANCED.pop(next(iter(_ENHANCED)))
+        _ENHANCED[asset_id] = enhance_photo(im)
+    return _ENHANCED[asset_id]
+
+
+def enhance_photo(im: Image.Image) -> Image.Image:
+    """Gentle automatic correction for phone photos of homes: levels, a little colour,
+    warmth and sharpness. Nothing is added or removed from the picture."""
+    rgb = ImageOps.exif_transpose(im).convert("RGB")
+    rgb = ImageOps.autocontrast(rgb, cutoff=0.6, preserve_tone=True) if _AUTOCONTRAST_TONE else \
+        ImageOps.autocontrast(rgb, cutoff=0.6)
+    rgb = ImageEnhance.Color(rgb).enhance(1.07)
+    r, g, b = rgb.split()
+    r = r.point(lambda v: min(255, int(v * 1.02 + 2)))     # a touch warmer
+    b = b.point(lambda v: int(v * 0.98))
+    return ImageEnhance.Sharpness(Image.merge("RGB", (r, g, b))).enhance(1.15)
+
+
+try:
+    ImageOps.autocontrast(Image.new("RGB", (2, 2)), preserve_tone=True)
+    _AUTOCONTRAST_TONE = True
+except TypeError:   # older Pillow
+    _AUTOCONTRAST_TONE = False
 
 
 def _maybe_under(ctx: Ctx, im: Image.Image, size, focus) -> Image.Image:
@@ -390,6 +440,8 @@ def _logo_image():
 def draw_logo_and_wordmark(ctx: Ctx, on_photo: bool = False) -> None:
     lg = ctx.comp.get("logo") or {}
     lx, ly, lw = float(lg.get("x", 0.06)), float(lg.get("y", 0.03)), float(lg.get("w", 0.13))
+    if ctx.compact_logo:
+        lw = min(lw, 0.095)
     x, y, w = int(lx * ctx.W), int(ly * ctx.H), max(40, int(lw * ctx.W))
     logo = _logo_image()
     if logo is None:
@@ -417,6 +469,9 @@ def draw_logo_and_wordmark(ctx: Ctx, on_photo: bool = False) -> None:
         ctx.canvas.alpha_composite(lim, (x, y))
     if not ctx.comp.get("show_wordmark", True):
         return
+    if ctx.compact_logo:
+        _compact_wordmark(ctx, x, y, w, lh, on_photo)
+        return
     s = ctx.settings
     l1 = s.get("wordmark_1", "GOLDEN ERA")
     l2 = s.get("wordmark_2", "PROPERTIES LLC")
@@ -441,6 +496,21 @@ def draw_logo_and_wordmark(ctx: Ctx, on_photo: bool = False) -> None:
     ly3 = y3 + 16
     d.line([(mid - w3 / 2 - 90, ly3), (mid - w3 / 2 - 22, ly3)], fill=gold, width=3)
     d.line([(mid + w3 / 2 + 22, ly3), (mid + w3 / 2 + 90, ly3)], fill=gold, width=3)
+
+
+def _compact_wordmark(ctx: Ctx, x: int, y: int, w: int, lh: int, on_photo: bool) -> None:
+    """Light frame: the company name on one quiet line next to the logo badge."""
+    s = ctx.settings
+    name = " ".join(p for p in (s.get("wordmark_1", "GOLDEN ERA"), "PROPERTIES") if p)
+    color = (255, 255, 255) if on_photo else ctx.c("ink")
+    f = font("sans_b", 28)
+    tw = _width(name, f, 6)
+    left = x + w / 2 < ctx.W / 2
+    bx = x + w + 26 if left else x - 26 - tw
+    by = y + (lh - 30) // 2
+    ensure_contrast(ctx, (bx, by, bx + tw, by + 34), color, False)
+    draw_tracked(ImageDraw.Draw(ctx.canvas), (bx, by), name, f, color, 6)
+    ctx.track_size(28)
 
 
 def _icon_phone(d, cx, cy, r, col):
@@ -536,8 +606,10 @@ def draw_qr(ctx: Ctx) -> None:
     d.rounded_rectangle([x, y, x + cw, y + ch], radius=12, fill=(255, 255, 255))
     ctx.canvas.paste(qim, (x + pad, y + pad))
     if ref:
+        keep = ctx.min_px   # the permit number is a reference for scanning, not reading text: not counted as small text
         text_box(ctx, ref, "sans_b", (x + 6, y + pad + qim.height + 6, cw - 12, ref_h - 4),
                  max_size=22, min_size=14, color=(20, 20, 20), align="center", auto_contrast=False)
+        ctx.min_px = keep
     if side < 150:
         ctx.warn("qr_small", "The permit QR code may be too small to scan. Make it larger.")
 
@@ -1257,11 +1329,182 @@ def L_deal(ctx: Ctx):
     cta_pill(ctx, t.get("cta", ""), M, cta_y)
 
 
+# ------------------------------------------------------------- round 3 layouts
+
+def L_listing(ctx: Ctx):
+    """Our own listing: full photo, tag (Just listed / For rent), type and area, key details,
+    the permit QR (draw_qr) and the contact bar."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+    tint = (12, 14, 20)
+    ctx.canvas.alpha_composite(eased_fade((W, H), [(0.0, 150), (0.13, 30), (0.3, 0), (0.5, 40), (0.66, 190),
+                                                    (1.0, 235)], tint))
+    draw_logo_and_wordmark(ctx, on_photo=True)
+    white, gold = (255, 255, 255), ctx.c("gold_light")
+    has_qr = bool((ctx.comp.get("qr") or {}).get("asset_id"))
+    qr_w = int(W * float((ctx.comp.get("qr") or {}).get("size", 0.17))) + 60 if has_qr else 0
+    text_w = W - 2 * M - qr_w
+    y = int(H * 0.56)
+    tag = (t.get("kicker") or "Just listed").upper()
+    f = font("sans_k", 32)
+    tw = _width(tag, f, 4)
+    bw, bh = int(tw + 64), 66
+    mask = Image.new("L", (bw, bh), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=bh // 2, fill=255)
+    ctx.canvas.paste(gold_gradient((bw, bh), ctx.pal), (M, y), mask)
+    draw_tracked(ImageDraw.Draw(ctx.canvas), (M + 32, y + 15), tag, f, (24, 22, 20), 4)
+    ctx.track_size(32)
+    y += bh + 26
+    y = text_box(ctx, t.get("headline"), "serif", (M, y, text_w, int(H * 0.15)), max_size=96, min_size=56,
+                 color=white, line_h=1.02, max_lines=2) + 6
+    if t.get("area"):
+        y = text_box(ctx, t["area"], "serif_i", (M, y, text_w, 80), max_size=72, min_size=44, color=gold,
+                     max_lines=1) + 18
+    if t.get("details"):
+        y = text_box(ctx, t["details"], "sans_b", (M, y, text_w, 92), max_size=38, min_size=30,
+                     color=(240, 236, 228), line_h=1.2, max_lines=2) + 10
+    if t.get("price"):
+        y = text_box(ctx, t["price"], "sans_k", (M, y, text_w, 54), max_size=44, min_size=32, color=gold,
+                     max_lines=1) + 10
+    cta_y = ctx.content_bottom - int(H * 0.1)
+    if t.get("cta") and cta_y > y + 10:
+        cta_pill(ctx, t["cta"], M, cta_y, max_w=text_w)
+    if not has_qr:
+        ctx.warn("listing_permit", "Add the advert permit QR code for this property (Permit QR in the editor).")
+
+
+def L_listing_photo(ctx: Ctx):
+    """Inner slide of a listing swipe post: the photo large, one short line about it."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+    ctx.canvas.alpha_composite(eased_fade((W, H), [(0.0, 120), (0.12, 0), (0.7, 0), (0.86, 170), (1.0, 220)],
+                                          (12, 14, 20)))
+    draw_logo_and_wordmark(ctx, on_photo=True)
+    if t.get("headline"):
+        text_box(ctx, t["headline"], "sans_b", (M, ctx.content_bottom - 150, W - 2 * M, 100), max_size=48,
+                 min_size=32, color=(255, 255, 255), valign="bottom", line_h=1.15, max_lines=2)
+
+
+def L_bigword(ctx: Ctx):
+    """Typography first: one or two big words ("SOLD", "4 checks"), a short line, lots of space."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    if is_photo(ctx):
+        ctx.canvas.paste(background_image(ctx, (W, H)), (0, 0))
+        ctx.canvas.alpha_composite(Image.new("RGBA", (W, H), ctx.c("bg") + (222,)))
+    else:
+        ctx.canvas.paste(backgrounds.vgradient((W, H), [ctx.c("bg2"), ctx.c("bg"), ctx.c("bg")]), (0, 0))
+    draw_logo_and_wordmark(ctx)
+    ink, gold = ctx.c("ink"), ctx.gold_text
+    d = ImageDraw.Draw(ctx.canvas)
+    y = int(H * 0.25)
+    if t.get("kicker"):
+        y = text_box(ctx, t["kicker"], "sans_b", (M, y, W - 2 * M, 36), max_size=30, min_size=24, color=gold,
+                     tracking=8, upper=True, max_lines=1) + 26
+    y = text_box(ctx, t.get("figure") or t.get("headline") or "", "serif", (M - 8, y, W - 2 * M + 8, int(H * 0.3)),
+                 max_size=300, min_size=120, color=gold, line_h=0.92, max_lines=2, auto_contrast=False) + 30
+    d.line([(M, y), (M + 160, y)], fill=ctx.c("gold"), width=5)
+    y += 46
+    if t.get("figure") and t.get("headline"):
+        y = text_box(ctx, t["headline"], "serif", (M, y, W - 2 * M, int(H * 0.15)), max_size=78, min_size=48,
+                     color=ink, line_h=1.05, max_lines=2) + 24
+    cta_y = ctx.content_bottom - int(H * 0.11)
+    if t.get("body") and cta_y - y - 30 > 50:
+        y = text_box(ctx, t["body"], "sans", (M, y, int(W * 0.84), cta_y - y - 30), max_size=38, min_size=28,
+                     color=ctx.c("muted"), line_h=1.28, max_lines=3)
+    source_line(ctx, cta_y - 50)
+    cta_pill(ctx, t.get("cta", ""), M, cta_y)
+
+
+def L_ask_expert(ctx: Ctx):
+    """A recurring series: a real client question, answered by a named person from our team."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(backgrounds.vgradient((W, H), [ctx.c("bg2"), ctx.c("bg"), ctx.c("bg")]), (0, 0))
+    draw_logo_and_wordmark(ctx)
+    ink, gold = ctx.c("ink"), ctx.gold_text
+    d = ImageDraw.Draw(ctx.canvas)
+    name = (t.get("name") or "").strip()
+    series = t.get("kicker") or (f"Ask {name.split()[0]}" if name else "Ask the expert")
+    y = int(H * 0.16)
+    y = text_box(ctx, series, "sans_b", (M, y, W - 2 * M, 40), max_size=32, min_size=24, color=gold, tracking=8,
+                 upper=True, max_lines=1) + 30
+    # the question, large
+    qf = font("serif", 150)
+    d.text((M - 6, y - 30), "“", font=qf, fill=ctx.c("gold"))
+    y = text_box(ctx, t.get("headline") or "", "serif", (M + 70, y, W - 2 * M - 70, int(H * 0.22)), max_size=84,
+                 min_size=48, color=ink, line_h=1.06, max_lines=4) + 36
+    d.line([(M, y), (M + 140, y)], fill=ctx.c("gold"), width=4)
+    y += 36
+    foot_y = ctx.content_bottom - int(H * 0.17)
+    if t.get("body") and foot_y - y > 60:
+        text_box(ctx, t["body"], "sans", (M, y, W - 2 * M, foot_y - y - 20), max_size=40, min_size=28, color=ink,
+                 line_h=1.3, max_lines=6)
+    # who answers: small round portrait, name and role
+    dia = int(W * 0.15)
+    py = foot_y + 10
+    im = _portrait(ctx)
+    mask = Image.new("L", (dia, dia), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, dia - 1, dia - 1], fill=255)
+    if im is not None:
+        ctx.canvas.paste(cover(im, (dia, dia), tuple((ctx.comp.get("portrait") or {}).get("focus") or (0.5, 0.3))),
+                         (M, py), mask)
+        d.ellipse([M - 4, py - 4, M + dia + 3, py + dia + 3], outline=ctx.c("gold"), width=4)
+        tx = M + dia + 30
+    else:
+        tx = M
+    if name:
+        text_box(ctx, name, "serif", (tx, py + 6, W - tx - M, 64), max_size=56, min_size=36, color=ink,
+                 max_lines=1)
+    if t.get("role"):
+        text_box(ctx, t["role"], "sans_b", (tx, py + 76, W - tx - M, 40), max_size=28, min_size=24, color=gold,
+                 tracking=4, upper=True, max_lines=1)
+
+
+def L_market_notes(ctx: Ctx):
+    """Monthly 'Market Notes': one figure with its period and source, never without them."""
+    t = ctx.comp.get("text", {})
+    M, W, H = ctx.M, ctx.W, ctx.H
+    ctx.canvas.paste(backgrounds.vgradient((W, H), [ctx.c("bg"), ctx.c("bg"), ctx.c("bg2")]), (0, 0))
+    draw_logo_and_wordmark(ctx)
+    ink, gold, muted = ctx.c("ink"), ctx.gold_text, ctx.c("muted")
+    d = ImageDraw.Draw(ctx.canvas)
+    y = int(H * 0.17)
+    d.rectangle([M, y, M + 10, y + 92], fill=ctx.c("gold"))
+    text_box(ctx, t.get("kicker") or "Market Notes", "serif", (M + 34, y - 4, W - 2 * M - 34, 64), max_size=58,
+             min_size=40, color=ink, max_lines=1)
+    text_box(ctx, t.get("period") or "", "sans_b", (M + 34, y + 60, W - 2 * M - 34, 36), max_size=30, min_size=24,
+             color=gold, tracking=6, upper=True, max_lines=1)
+    y += 150
+    y = text_box(ctx, t.get("figure") or "", "serif", (M - 6, y, W - 2 * M, int(H * 0.2)), max_size=250,
+                 min_size=110, color=gold, line_h=0.95, max_lines=1, auto_contrast=False) + 14
+    if t.get("figure_label"):
+        y = text_box(ctx, t["figure_label"], "sans_b", (M, y, W - 2 * M, 90), max_size=40, min_size=30, color=ink,
+                     line_h=1.2, max_lines=2) + 30
+    d.line([(M, y), (W - M, y)], fill=ctx.c("gold") + (255,), width=2)
+    y += 36
+    cta_y = ctx.content_bottom - int(H * 0.11)
+    if t.get("headline"):
+        y = text_box(ctx, t["headline"], "serif", (M, y, W - 2 * M, int(H * 0.12)), max_size=64, min_size=42,
+                     color=ink, line_h=1.08, max_lines=2) + 18
+    if t.get("body") and cta_y - y - 80 > 50:
+        text_box(ctx, t["body"], "sans", (M, y, W - 2 * M, cta_y - y - 80), max_size=36, min_size=28, color=muted,
+                 line_h=1.28, max_lines=3)
+    if not t.get("source_line") or not t.get("period"):
+        ctx.warn("market_source", "Market Notes need the period and the source (publisher and date) of the figure.")
+    source_line(ctx, cta_y - 56)
+    cta_pill(ctx, t.get("cta", ""), M, cta_y)
+
+
 LAYOUT_FUNCS = {
     "skyline": L_skyline, "editorial": L_editorial, "insight": L_insight, "neighbourhood": L_neighbourhood,
     "lifestyle": L_lifestyle, "checklist": L_checklist, "services": L_services, "question": L_question,
     "cover": L_cover, "step": L_step, "stat": L_insight, "end": L_end,
     "testimonial": L_testimonial, "review": L_review, "team": L_team, "deal": L_deal,
+    "listing": L_listing, "listing_photo": L_listing_photo, "bigword": L_bigword, "ask_expert": L_ask_expert,
+    "market_notes": L_market_notes,
 }
 
 
@@ -1307,8 +1550,11 @@ def _render_one(comp: dict, settings: dict, size) -> tuple[Image.Image, dict, Ct
     draw_footer(ctx)
     draw_slide_marks(ctx)
     hl = str((comp.get("text") or {}).get("headline") or "")
-    if comp.get("layout") not in NO_HEADLINE_NUDGE and (len(hl.split()) > 9 or len(hl) > 60):
-        ctx.warn("long_headline", "Tip: short headlines stop the scroll. Try 9 words or fewer.")
+    cover = comp.get("layout") in COVER_LAYOUTS and (comp.get("_slide") or [0])[0] == 0
+    limit = 8 if cover else 9
+    if comp.get("layout") not in NO_HEADLINE_NUDGE and (len(hl.split()) > limit or len(hl) > 60):
+        ctx.warn("long_headline", f"Tip: short headlines stop the scroll. Try {limit} words or fewer"
+                 + (" on the first picture people see." if cover else "."))
     if ctx.min_px is not None and ctx.min_px < SMALL_TEXT_PX:
         ctx.warn("small_text", "Some text is quite small and may be hard to read on a phone. Consider shortening it.")
     info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size)}

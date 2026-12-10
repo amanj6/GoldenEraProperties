@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .. import db
+from .. import config, db
 from . import adapters as A
 
 RELEVANCE_MIN = 0.55
@@ -82,6 +82,13 @@ def refresh(settings: dict | None = None, *, force: bool = False) -> dict:
     """Fetch every enabled source now (with conditional requests) and cache results.
     Never raises: failures are reported per source."""
     settings = settings or db.get_settings()
+    if config.PHONE_MODE:
+        # The phone cannot read news websites by itself (they do not allow it from a
+        # browser), so while the laptop is off we say so and use the news saved at the
+        # last sync. Nothing is pretended.
+        last_ok = db.one("SELECT finished_at FROM news_refresh WHERE ok=1 ORDER BY id DESC LIMIT 1")
+        return {"checked_at": None, "ok": False, "away": True, "any_enabled": bool(enabled_adapters(settings)),
+                "sources": {}, "new_items": 0, "last_success": last_ok["finished_at"] if last_ok else None}
     timeout = float(settings.get("news_timeout_seconds", 8))
     started = db.now_iso()
     cache = dict(settings.get("_feed_cache") or {})

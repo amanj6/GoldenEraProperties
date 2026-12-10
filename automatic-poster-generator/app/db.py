@@ -70,12 +70,22 @@ CREATE TABLE IF NOT EXISTS deals (
     kind TEXT DEFAULT 'sold', consent INTEGER DEFAULT 0, consent_date TEXT,
     created_at TEXT, last_used TEXT, deleted INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS enquiries (
+    id TEXT PRIMARY KEY, created_at TEXT, post_id TEXT, channel TEXT, who TEXT, code TEXT DEFAULT '',
+    note TEXT DEFAULT '', deleted INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS listings (
+    id TEXT PRIMARY KEY, purpose TEXT NOT NULL, area TEXT NOT NULL, property_type TEXT DEFAULT '',
+    bedrooms TEXT DEFAULT '', size_sqft TEXT DEFAULT '', price TEXT DEFAULT '', permit TEXT DEFAULT '',
+    permit_qr_id TEXT, photo_ids TEXT DEFAULT '[]', features TEXT DEFAULT '', status TEXT DEFAULT 'available',
+    created_at TEXT, updated_at TEXT, deleted INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY, created_at TEXT, label TEXT
 );
 """
 
-JSON_COLS = {"composition", "review", "source", "metrics", "meta", "details"}
+JSON_COLS = {"composition", "review", "source", "metrics", "meta", "details", "photo_ids"}
 
 
 def now_iso() -> str:
@@ -93,7 +103,7 @@ def _connect() -> sqlite3.Connection:
         config.ensure_dirs()
         _conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA journal_mode=" + ("DELETE" if config.PHONE_MODE else "WAL"))
         _conn.execute("PRAGMA foreign_keys=ON")
         _conn.executescript(SCHEMA)
         _conn_path = path

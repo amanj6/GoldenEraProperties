@@ -73,12 +73,25 @@ library includes "Buying from abroad", "Rental yield, explained" and "Service ch
 
 ## 3. A simple weekly plan
 
+Try this for 8 weeks, then look at *Settings → 📈 What seems to be working* to see which kinds
+of post brought enquiries. It is a starting point to test, not a proven formula. *My week*
+shows how many of the three are done.
+
 | Day | Post |
 |---|---|
-| Monday | 🖐 A swipe post (a guide or an area guide) |
-| Wednesday | ⭐ A trust post (client story, deal closed, or meet the team) |
-| Friday | A news or market post, or a 🎬 short video of the week's best post |
-| Optional | A greeting for occasions (Ramadan, Eid, UAE National Day on 2 December) |
+| Monday | **Explain Dubai property:** 🖐 a swipe guide (buying steps, costs, landlord tips) |
+| Wednesday | **A property:** 🏠 one of ours, with our own photos and its permit (or a developer project you may share) |
+| Friday | **Market & news** (news post, weekly round-up, monthly Market Notes) **or trust** (client story, deal closed, team, "Ask [name]") – alternate weeks |
+| Optional | A 4th post when there is a new listing; a greeting for occasions (Ramadan, Eid, UAE National Day on 2 December) |
+
+Target mix over a month: properties 35%, explaining 25%, market 15%, trust and people 15%,
+services and community 10%. The leading brokerages we looked at (72 posts, Nov–Dec 2026)
+were about 44% property-specific, 15% market and 40% people and company, but they also
+use their feeds for hiring, which we don't need.
+
+**How enquiries are traced:** every post gets a short reply word (for example `MARINA`) at the
+end of its caption: "Message us “MARINA” on Instagram or WhatsApp". When someone gets in
+touch, press *📞 Someone got in touch* on the home screen: which post, how, who. Three taps.
 
 ## 4. What would make the posts even better (send when you can)
 

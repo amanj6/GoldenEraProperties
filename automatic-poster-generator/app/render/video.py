@@ -38,6 +38,9 @@ class VideoUnavailable(RuntimeError):
 
 
 def _ffmpeg_writer(path: Path):
+    from .. import config
+    if config.PHONE_MODE:
+        raise VideoUnavailable("Short videos are made by the laptop. When the laptop is on, open this post again and tap Make a short video.")
     try:
         import imageio_ffmpeg
     except ImportError as e:  # pragma: no cover - depends on the install

@@ -69,8 +69,12 @@ async function api(method, url, body, isForm) {
     else { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
   }
   let r;
-  try { r = await fetch(url, opts); }
-  catch (e) { throw new ApiError('Cannot reach the laptop. Is the app still running, and are you on the same Wi‑Fi?'); }
+  const NET = window.GEP_NET;
+  try { r = await (NET && NET.supported ? NET.fetch(url, opts) : fetch(url, opts)); }
+  catch (e) {
+    if (NET && NET.mode === 'away') throw new ApiError(e.message);
+    throw new ApiError('Cannot reach the laptop. Is the app still running, and are you on the same Wi‑Fi?');
+  }
   if (r.status === 401) {
     if (location.hash !== '#/pair') location.hash = '#/pair';
     throw new ApiError('Please connect with the PIN first.');
@@ -157,6 +161,9 @@ const routes = [
   [/^#\/welcome$/, viewWelcome],
   [/^#\/trust$/, viewTrust],
   [/^#\/swipe$/, viewSwipeLibrary],
+  [/^#\/enquiry$/, viewEnquiry],
+  [/^#\/property$/, () => viewProperty(null)],
+  [/^#\/property\/(\w+)$/, viewProperty],
 ];
 let leaveGuard = null;
 async function route() {
@@ -181,6 +188,7 @@ async function route() {
   location.hash = '#/';
 }
 window.addEventListener('hashchange', route);
+if (window.GEP_NET) window.GEP_NET.isEditing = () => Editor.dirty;
 window.addEventListener('beforeunload', (e) => { if (Editor.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 // --------------------------------------------------------------------- home
@@ -196,13 +204,15 @@ async function viewHome() {
       h('a', { class: 'big-action primary', href: '#/suggest' },
         h('span', { class: 'ico', 'aria-hidden': 'true' }, '✨'),
         h('span', {}, 'What should I post today?', h('small', {}, 'Checks the latest Dubai property news, then shows 4 ready posters'))),
-      h('a', { class: 'big-action', href: '#/developer' },
-        h('span', { class: 'ico', 'aria-hidden': 'true' }, '🏢'),
-        h('span', {}, 'Brand a developer image', h('small', {}, 'Put our logo and contact details on a developer poster'))),
+      h('a', { class: 'big-action', href: '#/property' },
+        h('span', { class: 'ico', 'aria-hidden': 'true' }, '🏠'),
+        h('span', {}, 'A property we have', h('small', {}, 'Your photos of a home for sale or rent, made into posts'))),
       h('a', { class: 'big-action', href: '#/posts' },
         h('span', { class: 'ico', 'aria-hidden': 'true' }, '🗂️'),
         h('span', {}, 'My saved posts', h('small', {}, 'Download, copy captions, mark as posted')))),
     h('div', { class: 'home-more' },
+      h('a', { class: 'btn', href: '#/enquiry' }, '📞 Someone got in touch'),
+      h('a', { class: 'btn', href: '#/developer' }, '🏢 Brand a developer image'),
       h('a', { class: 'btn', href: '#/swipe' }, '🖐 Swipe posts'),
       h('a', { class: 'btn', href: '#/trust' }, '⭐ Clients & team'),
       h('a', { class: 'btn', href: '#/week' }, '📅 My week'),
@@ -312,7 +322,7 @@ async function viewSuggest() {
   steps.children[2].className = 'now';
 
   const n = data.news;
-  const cls = { ok: 'ok', no_articles: 'info', failed: 'warn', off: 'info' }[n.state] || 'info';
+  const cls = { ok: 'ok', no_articles: 'info', failed: 'warn', off: 'info', away: 'info' }[n.state] || 'info';
   const statusBox = h('div', { class: 'notice ' + cls, role: 'status' },
     h('strong', {}, n.text),
     h('div', { class: 'small' }, 'Checked: ', fmtDateTime(n.checked_at),
@@ -410,8 +420,13 @@ const LAYOUT_FIELDS = {
   review: ['quote', 'name', 'context', 'rating', 'cta'],
   team: ['name', 'role', 'languages', 'brn', 'body', 'cta'],
   deal: ['kicker', 'headline', 'details', 'body', 'cta'],
+  listing: ['kicker', 'headline', 'area', 'details', 'price', 'cta'],
+  listing_photo: ['headline'],
+  bigword: ['kicker', 'figure', 'headline', 'body', 'cta', 'source_line'],
+  ask_expert: ['kicker', 'headline', 'body', 'name', 'role'],
+  market_notes: ['kicker', 'period', 'figure', 'figure_label', 'headline', 'body', 'cta', 'source_line'],
 };
-const SLIDE_ONLY = ['step', 'stat', 'end'];
+const SLIDE_ONLY = ['step', 'stat', 'end', 'listing_photo'];
 const FIELD_LABELS = {
   kicker: ['Small line above the headline', 'e.g. BUYER GUIDE'],
   headline: ['Headline', 'Keep it short: one clear idea'],
@@ -432,6 +447,8 @@ const FIELD_LABELS = {
   languages: ['Languages spoken', 'e.g. English · Hindi · Arabic'],
   brn: ['BRN (broker number)', 'From the RERA broker card'],
   details: ['Details line', 'e.g. 2-bedroom apartment · November 2026'],
+  price: ['Price', 'Only the price the owner agreed to advertise. Leave empty for none.'],
+  period: ['Period', 'e.g. November 2026'],
 };
 
 const Editor = { post: null, comp: null, caption: '', hashtags: '', hist: [], hi: -1, dirty: false, saving: false, logoAspect: 1.17 };
@@ -879,9 +896,12 @@ async function viewCheck(id) {
       h('div', {},
         car ? [h('h3', {}, `All ${post.composition.slides.length} slides, in order`), slideGrid]
           : [h('div', { class: 'stage' }, img), h('h3', {}, 'How it looks on a phone'), phoneImg],
-        ...(cl.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message))),
+        ...(cl.warnings || []).map((w) => h('div', { class: 'notice warn' }, w.message)),
+        gridPreview(post)),
       h('div', {},
         sourceBox(post.source && post.source.url ? post.source : null, null),
+        post.review && post.review.cta_code ? h('div', { class: 'notice' }, 'Reply word for this post: ', h('strong', {}, `“${post.review.cta_code}”`),
+          '. The caption asks people to send it, so when someone does, you know which post they saw (note it with “📞 Someone got in touch”).') : null,
         ...(cl.problems || []).map((p) => h('div', { class: 'notice bad' }, p)),
         dateInp ? h('label', { class: 'field' }, 'Article date (from the source)', dateInp) : null,
         h('ul', { class: 'checklist' }, boxes.map(([, li]) => li)),
@@ -891,6 +911,19 @@ async function viewCheck(id) {
           h('a', { class: 'btn', href: '#/edit/' + id }, 'Go back and edit')),
         after)));
   if (post.status === 'ready' || post.status === 'posted') after.replaceChildren(readyActions(post));
+}
+
+// how our Instagram profile grid will look with this post added (newest first, 3:4 tiles like Instagram)
+function gridPreview(post) {
+  const box = h('div', { class: 'grid-preview', 'aria-label': 'Preview of our profile grid' });
+  Promise.all([GET('/api/posts'), renderPreview(post.composition, 360)]).then(([pl, r]) => {
+    const others = pl.posts.filter((p) => p.id !== post.id && p.status === 'posted')
+      .sort((a, b) => String(b.posted_date || b.updated_at).localeCompare(String(a.posted_date || a.updated_at))).slice(0, 8);
+    box.replaceChildren(h('div', { class: 'new' }, h('img', { src: r.image, alt: 'This post' })),
+      ...others.map((p) => h('div', {}, h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '', loading: 'lazy' }))));
+  }).catch(() => box.replaceChildren());
+  return h('div', {}, h('h3', {}, 'How our profile grid will look'),
+    h('p', { class: 'small' }, 'This post (gold frame) next to the last posts you marked as posted. Different colours and layouts side by side look more professional.'), box);
 }
 
 function readyActions(p) {
@@ -970,7 +1003,7 @@ async function viewPosts() {
         h('span', { class: 'small' }, p.posted_date ? 'Posted ' + fmtDate(p.posted_date) : (p.planned_date ? 'Planned for ' + fmtDate(p.planned_date) : 'Saved ' + fmtDate(p.updated_at)))))));
   };
   setView(backLink('#/', 'Home'), h('h1', {}, 'My saved posts'),
-    h('p', { class: 'small' }, 'Everything here is stored on the laptop, so it is the same on your phone and laptop.'), tabs, grid);
+    h('p', { class: 'small' }, window.GEP_NET && GEP_NET.mode === 'away' ? 'The laptop is off: these are the copies on this phone. New posts and changes go to the laptop when it is on again.' : 'Everything here is stored on the laptop, so it is the same on your phone and laptop.'), tabs, grid);
   draw();
 }
 
@@ -1213,6 +1246,8 @@ async function viewWeek(startArg) {
       h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => shift(-7) }, '← Previous week'),
         h('button', { class: 'btn small', onclick: () => { start = null; sessionStorage.removeItem('gep_week'); load(); } }, 'This week'),
         h('button', { class: 'btn small', onclick: () => shift(7) }, 'Next week →')),
+      h('div', { class: 'week-plan', role: 'status' }, h('strong', {}, `This week: ${d.plan.slots.filter((s) => s.done).length} of 3 `),
+        d.plan.slots.map((s) => h('span', { class: 'badge ' + (s.done ? 'posted' : 'draft') }, (s.done ? '✓ ' : '◻ ') + `${s.day}: ${s.label}`))),
       h('p', { class: 'small' }, d.note), grid);
   };
   setView(backLink('#/', 'Home'), h('h1', {}, 'My week'),
@@ -1288,6 +1323,46 @@ async function viewNews() {
 }
 
 // ---------------------------------------------------------------- settings
+// Away mode: the phone keeps working while the laptop is off (static/phone/away.js).
+function awaySection(st, net) {
+  const NET = window.GEP_NET || {};
+  const inner = h('div', { class: 'inner' });
+  const box = h('details', { class: 'section', open: NET.mode === 'away' }, h('summary', {}, '📴 Use the phone when the laptop is off'), inner);
+  if (st.is_laptop) {
+    const ts = net && net.tailscale_url;
+    inner.append(
+      h('p', {}, 'The phone can keep a copy of the app and your posts, so it still works when this laptop is off. When the laptop is back on, the phone sends what it made, and the laptop keeps everything: nothing is overwritten.'),
+      ts ? h('div', {},
+        h('p', {}, 'On the phone, open this secure address (the Tailscale app must be on, on both devices), enter the PIN, then add it to the home screen:'),
+        net.tailscale_qr ? h('img', { class: 'qr', src: net.tailscale_qr, alt: 'QR code with the secure address' }) : null,
+        h('p', {}, h('strong', {}, ts)),
+        h('p', { class: 'small' }, 'If that address does not open, run “Turn on phone away mode.bat” once on this laptop (see the README).'))
+        : h('div', { class: 'notice info' }, 'Set up the free Tailscale app first (once): see “Phone away mode” in the README. Then this box shows the secure address for the phone.'));
+    return box;
+  }
+  if (!NET.supported) {
+    inner.append(h('p', {}, 'This phone is using the home Wi‑Fi address, which only works while the laptop is on. To keep working when the laptop is off, open the app with the secure Tailscale address shown in Settings on the laptop (ask whoever set up the app), then add it to the home screen.'));
+    return box;
+  }
+  const status = h('p', {}, NET.ready
+    ? ['✅ This phone is ready. Last brought in step with the laptop: ', h('strong', {}, NET.lastSync ? fmtDateTime(NET.lastSync) : '—'), '.']
+    : '⏳ This phone has not taken its copy yet. Tap the button below while the laptop is on.');
+  const btn = h('button', { class: 'btn primary', onclick: async () => {
+    btn.disabled = true; btn.textContent = 'Working… (the first time can take a minute)';
+    const r = await NET.syncNow();
+    toast(r.ok ? (r.message || 'This phone is ready ✓') : r.message, 7000);
+    viewSettings();
+  } }, NET.ready ? 'Bring in step now' : 'Get this phone ready now');
+  inner.append(status,
+    h('ul', { class: 'small' },
+      h('li', {}, 'When the laptop is off, the app opens on this phone by itself and you can make, change and download posters.'),
+      h('li', {}, 'News cannot be checked while the laptop is off; ideas use the news saved last time and evergreen topics. AI pictures and short videos also need the laptop.'),
+      h('li', {}, 'When the laptop is on again, open the app: your phone changes are sent automatically. If a post was changed in both places, both versions are kept.'),
+      h('li', {}, 'Use the app from the home‑screen icon, so the phone keeps its copy safe.')),
+    btn);
+  return box;
+}
+
 async function viewSettings() {
   const st = await loadStatus();
   const s = st.settings;
@@ -1322,6 +1397,7 @@ async function viewSettings() {
         ta('preferred_areas', 'Areas, price ranges and projects we focus on', ''),
         h('button', { class: 'btn', onclick: saveCompany }, 'Save notes'))),
   ];
+  if (!local) sections.splice(1, 0, awaySection(st));
   if (local) {
     const net = await GET('/api/admin/network');
     sections.splice(1, 0, h('details', { class: 'section', open: true }, h('summary', {}, '📱 Connect phone'),
@@ -1342,6 +1418,7 @@ async function viewSettings() {
         h('button', { class: 'btn small', onclick: async () => { if (confirm('Make a new PIN? Connected phones will need to enter the new PIN.')) { await POST('/api/admin/pin/reset'); viewSettings(); } } }, 'Make a new PIN'),
         h('h3', {}, 'Add to the phone’s home screen'),
         h('p', { class: 'small' }, 'iPhone (Safari): tap the Share button, then “Add to Home Screen”. Android (Chrome): tap ⋮, then “Add to Home screen”.'))));
+    sections.splice(2, 0, awaySection(st, net));
     sections.push(await newsSettings(), await aiSettings(st), backupSection(net));
   } else {
     sections.push(h('div', { class: 'notice info' }, 'Some settings (phone connection, news sources, AI pictures, backups) can only be changed on the laptop.'));
@@ -1406,14 +1483,189 @@ function backupSection(net) {
 }
 
 async function insightsSection() {
-  const d = await GET('/api/insights');
+  const [d, en] = await Promise.all([GET('/api/insights'), GET('/api/enquiries')]);
+  const es = en.summary;
+  const pillarRows = Object.keys(es.labels.pillars).map((k) => h('tr', {}, h('td', {}, es.labels.pillars[k]),
+    h('td', {}, es.posts_by_pillar[k] || 0), h('td', {}, es.by_pillar[k] || 0)));
+  const enquiryTable = es.total ? h('div', {},
+    h('h3', {}, `Enquiries you noted: ${es.total}`),
+    h('table', { class: 'simple' }, h('thead', {}, h('tr', {}, h('th', {}, 'Kind of post'), h('th', {}, 'Posts posted'), h('th', {}, 'Enquiries'))),
+      h('tbody', {}, pillarRows)),
+    h('p', { class: 'small' }, `Swipe posts: ${es.by_format.swipe || 0} · single pictures: ${es.by_format.single || 0} · post not known: ${es.unknown_post}`))
+    : h('p', { class: 'small' }, 'When someone gets in touch, press “📞 Someone got in touch” on the home screen. It takes three taps.');
   const rows = Object.entries(d.by_category);
   return h('details', { class: 'section' }, h('summary', {}, '📈 What seems to be working'),
     h('div', { class: 'inner' },
       rows.length ? h('table', { class: 'simple' }, h('thead', {}, h('tr', {}, h('th', {}, 'Topic type'), h('th', {}, 'Posted'), h('th', {}, 'With numbers'), h('th', {}, 'Avg. enquiries'), h('th', {}, 'Avg. reach'))),
         h('tbody', {}, rows.map(([c, b]) => h('tr', {}, h('td', {}, (S.meta.categories[c] || c)), h('td', {}, b.posts), h('td', {}, b.with_numbers), h('td', {}, b.avg_enquiries ?? '—'), h('td', {}, b.avg_reach ?? '—')))))
         : h('p', {}, 'Nothing yet. Mark posts as posted and (optionally) add numbers in the post log.'),
+      enquiryTable,
       h('p', { class: 'small' }, d.caution)));
+}
+
+// --------------------------------------------- "a property we have" (one question per screen)
+async function viewProperty(id) {
+  const meta = await GET('/api/listings');
+  if (id) return propertyIdeas(id, meta);
+  const li = { photo_ids: [], purpose: null, area: '', property_type: '', bedrooms: '', size_sqft: '', features: '', price: '', permit: '', permit_qr_id: null };
+  const body = h('div', { class: 'prop-step' });
+  const STEPS = 7;
+  const head = (n, q) => [h('p', { class: 'prop-progress' }, `Step ${n} of ${STEPS}`), h('h2', {}, q)];
+  const nav = (n, ok, skip) => h('div', { class: 'row' },
+    n > 1 ? h('button', { class: 'btn', onclick: () => step(n - 1) }, '← Back') : null,
+    skip ? h('button', { class: 'btn', onclick: () => step(n + 1) }, 'Skip') : null,
+    h('button', { class: 'btn primary', onclick: () => { const m = ok ? ok() : null; if (m) toast(m, 4000); else step(n + 1); } }, 'Next →'));
+  const choices = (list, cur, set, n) => h('div', { class: 'choice-grid' }, list.map(([k, v]) =>
+    h('button', { class: 'btn big' + (cur === k ? ' on' : ''), onclick: () => { set(k); step(n + 1); } }, v)));
+  const upload = async (file, kind) => {
+    const fd = new FormData(); fd.append('file', file); fd.append('kind', kind); fd.append('permission', 'true');
+    fd.append('source', kind === 'qr' ? 'Permit QR uploaded by user' : 'Our own property photo');
+    return UPLOAD('/api/assets', fd);
+  };
+  const step = async (n) => {
+    if (n === 1) {
+      const grid = h('div', { class: 'prop-photos' });
+      const draw = () => grid.replaceChildren(...li.photo_ids.map((pid, i) => h('div', {},
+        h('img', { src: `/api/assets/${pid}/image?w=200`, alt: 'Photo ' + (i + 1) }),
+        h('button', { class: 'btn small', onclick: () => { li.photo_ids.splice(i, 1); draw(); } }, 'Remove'))));
+      const file = h('input', { type: 'file', accept: 'image/*', multiple: true, 'aria-label': 'Choose photos' });
+      const status = h('p', { class: 'small', 'aria-live': 'polite' });
+      file.onchange = async () => {
+        for (const f of file.files) {
+          if (li.photo_ids.length >= 10) break;
+          status.textContent = 'Adding photos…';
+          try { const a = await upload(f, 'background'); li.photo_ids.push(a.id); draw(); } catch (e) { toast(e.message, 5000); }
+        }
+        status.textContent = ''; file.value = '';
+      };
+      draw();
+      body.replaceChildren(...head(1, 'Add photos of the property'),
+        h('p', {}, 'Your own photos, taken in daylight with the lights on. The first photo is the main one. Up to 10.'),
+        h('label', { class: 'btn big gold' }, '📷 Choose photos', file), status, grid,
+        nav(1, () => li.photo_ids.length ? null : 'Please add at least one photo.'));
+    } else if (n === 2) {
+      body.replaceChildren(...head(2, 'Is it for sale or for rent?'),
+        choices(Object.entries(meta.purposes), li.purpose, (k) => { li.purpose = k; }, 2), nav(2, () => li.purpose ? null : 'Please choose one.'));
+    } else if (n === 3) {
+      const pref = (meta.preferred_areas || '').split(/[,\n]/).map((a) => a.trim()).filter(Boolean);
+      const areas = [...new Set([...pref, ...meta.areas])];
+      const other = h('input', { type: 'text', value: areas.includes(li.area) ? '' : li.area, placeholder: 'Another area', 'aria-label': 'Another area' });
+      body.replaceChildren(...head(3, 'Which area is it in?'),
+        choices(areas.map((a) => [a, a]), li.area, (k) => { li.area = k; }, 3),
+        h('label', { class: 'field' }, 'Not in the list? Type it:', other),
+        nav(3, () => { if (other.value.trim()) li.area = other.value.trim(); return li.area ? null : 'Please choose or type the area.'; }));
+    } else if (n === 4) {
+      const noBeds = ['Office', 'Shop', 'Plot'];
+      const beds = h('div');
+      const drawBeds = () => beds.replaceChildren(noBeds.includes(li.property_type) || !li.property_type ? '' :
+        h('div', {}, h('h3', {}, 'Bedrooms'), h('div', { class: 'choice-grid' }, meta.beds.map((b) =>
+          h('button', { class: 'btn big' + (li.bedrooms === b ? ' on' : ''), onclick: () => { li.bedrooms = b; step(5); } }, b)))));
+      body.replaceChildren(...head(4, 'What kind of property?'),
+        h('div', { class: 'choice-grid' }, meta.types.map((t) => h('button', { class: 'btn big' + (li.property_type === t ? ' on' : ''), onclick: (e) => {
+          li.property_type = t; if (noBeds.includes(t)) { li.bedrooms = ''; step(5); return; }
+          e.target.parentNode.querySelectorAll('.on').forEach((b) => b.classList.remove('on')); e.target.classList.add('on'); drawBeds(); } }, t))),
+        beds, nav(4, () => li.property_type ? null : 'Please choose the kind of property.'));
+      drawBeds();
+    } else if (n === 5) {
+      const size = h('input', { type: 'text', inputmode: 'numeric', value: li.size_sqft, placeholder: 'e.g. 1250', 'aria-label': 'Size in square feet' });
+      const feats = h('input', { type: 'text', value: li.features, placeholder: 'e.g. Sea view, Balcony', 'aria-label': 'Best features' });
+      body.replaceChildren(...head(5, 'How big is it? (optional)'),
+        h('label', { class: 'field' }, 'Size in square feet', size),
+        h('label', { class: 'field' }, 'One or two best features (optional)', feats),
+        nav(5, () => { li.size_sqft = size.value; li.features = feats.value; return null; }));
+    } else if (n === 6) {
+      const price = h('input', { type: 'text', inputmode: 'numeric', value: li.price, placeholder: li.purpose === 'rent' ? 'e.g. 120000' : 'e.g. 2400000', 'aria-label': 'Price in AED' });
+      body.replaceChildren(...head(6, li.purpose === 'rent' ? 'Rent per year in AED? (optional)' : 'Asking price in AED? (optional)'),
+        h('p', { class: 'small' }, 'Leave it empty to show no price. Only the price the owner agreed to advertise.'),
+        h('label', { class: 'field' }, 'Price', price),
+        nav(6, () => { li.price = price.value; return null; }));
+    } else if (n === 7) {
+      const permit = h('input', { type: 'text', value: li.permit, placeholder: 'e.g. 7123456789', 'aria-label': 'Advert permit number' });
+      const qrFile = h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Permit QR code photo' });
+      const qrBox = h('div', {}, li.permit_qr_id ? h('img', { src: `/api/assets/${li.permit_qr_id}/image?w=200`, alt: 'Permit QR' }) : '');
+      qrFile.onchange = async () => {
+        try { const a = await upload(qrFile.files[0], 'qr'); li.permit_qr_id = a.id; qrBox.replaceChildren(h('img', { src: `/api/assets/${a.id}/image?w=200`, alt: 'Permit QR' })); }
+        catch (e) { toast(e.message, 5000); }
+      };
+      const msg = h('div', { 'aria-live': 'polite' });
+      const save = async () => {
+        li.permit = permit.value.trim();
+        if (!li.permit) { toast('Please type the advert permit number.', 4000); return; }
+        try { const r = await POST('/api/listings', li); location.hash = '#/property/' + r.id; }
+        catch (e) { msg.replaceChildren(errorBox(e)); }
+      };
+      body.replaceChildren(...head(7, 'The advert permit'),
+        h('p', {}, 'Property adverts in Dubai need a DLD/RERA advert permit. Type its number and add a photo or screenshot of its QR code, exactly as issued.'),
+        h('label', { class: 'field' }, 'Permit number', permit),
+        h('label', { class: 'btn big' }, '📷 Add the permit QR code', qrFile), qrBox,
+        h('p', { class: 'small' }, 'You can add the QR code later, but the post cannot be finished without it. The app cannot check that a permit is valid.'),
+        msg,
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => step(6) }, '← Back'),
+          h('button', { class: 'btn primary', onclick: save }, '✓ Save and show my posts')));
+    }
+    body.scrollIntoView({ block: 'start' });
+  };
+  const list = meta.listings.length ? h('details', { class: 'section' }, h('summary', {}, `Properties you added (${meta.listings.length})`),
+    h('div', { class: 'inner' }, h('div', { class: 'thumbs enquiry-posts' }, meta.listings.map((l) => h('a', { class: 'thumb-btn', href: '#/property/' + l.id },
+      l.photo_ids[0] ? h('img', { src: `/api/assets/${l.photo_ids[0]}/image?w=240`, alt: '' }) : '',
+      h('span', { class: 'small' }, `${l.area} · ${meta.statuses[l.status] || l.status}`)))))) : null;
+  setView(backLink('#/', 'Home'), h('h1', {}, '🏠 A property we have'), list, body);
+  step(1);
+}
+
+async function propertyIdeas(id, meta) {
+  const r = await GET(`/api/listings/${id}/ideas`);
+  const li = r.listing;
+  const setStatus = async (s) => { await PUT('/api/listings/' + id, { status: s }); viewProperty(id); };
+  setView(backLink('#/property', 'Properties'),
+    h('h1', {}, `${li.area}: ${li.property_type || 'property'}`),
+    h('p', { class: 'lead' }, li.status === 'available' ? 'Here are posts made from your photos. Choose one, check it, then post it yourself.'
+      : `Marked as ${(meta.statuses[li.status] || '').toLowerCase()}. Ask the client before you post about it.`),
+    h('div', { class: 'ideas' }, r.ideas.map(ideaCard)),
+    h('details', { class: 'section' }, h('summary', {}, 'Has it sold or been rented?'),
+      h('div', { class: 'inner' }, h('div', { class: 'choice-grid' }, Object.entries(meta.statuses).map(([k, v]) =>
+        h('button', { class: 'btn big' + (li.status === k ? ' on' : ''), onclick: () => setStatus(k) }, v))),
+        h('p', { class: 'small' }, 'Sold or rented properties give a “SOLD” or “RENTED” post instead.'))),
+    h('p', { class: 'small' }, 'Tip: from a saved post you can also make a short video for Reels.'));
+}
+
+// ------------------------------------------------ "someone got in touch" (3 taps)
+async function viewEnquiry() {
+  const [d, pl] = await Promise.all([GET('/api/enquiries'), GET('/api/posts')]);
+  const recentPosts = pl.posts.filter((p) => ['posted', 'ready'].includes(p.status)).slice(0, 8);
+  const pick = { post_id: null, code: '', channel: null, who: null };
+  const body = h('div');
+  const step = (n) => {
+    if (n === 1) {
+      const code = h('input', { type: 'text', placeholder: 'e.g. MARINA', 'aria-label': 'Reply word they sent', style: { textTransform: 'uppercase', maxWidth: '14em' } });
+      body.replaceChildren(
+        h('h2', {}, '1. Which post was it about?'),
+        h('div', { class: 'thumbs enquiry-posts' }, recentPosts.map((p) => h('button', {
+          class: 'thumb-btn', onclick: () => { pick.post_id = p.id; step(2); }, 'aria-label': p.title },
+          h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '', loading: 'lazy' }),
+          h('span', { class: 'small' }, (p.review && p.review.cta_code) ? `“${p.review.cta_code}”` : '')))),
+        h('p', { class: 'small' }, 'Or type the word they sent (it is in each caption):'),
+        h('div', { class: 'row' }, code, h('button', { class: 'btn', onclick: () => { pick.code = code.value; step(2); } }, 'Next')),
+        h('button', { class: 'btn big', onclick: () => step(2) }, 'Don’t know'));
+    } else if (n === 2) {
+      body.replaceChildren(h('h2', {}, '2. How did they get in touch?'),
+        h('div', { class: 'choice-grid' }, Object.entries(d.channels).map(([k, v]) => h('button', { class: 'btn big', onclick: () => { pick.channel = k; step(3); } }, v))));
+    } else {
+      body.replaceChildren(h('h2', {}, '3. Who are they?'),
+        h('div', { class: 'choice-grid' }, Object.entries(d.who).map(([k, v]) => h('button', { class: 'btn big', onclick: async () => {
+          pick.who = k;
+          try { await POST('/api/enquiries', pick); toast('Noted ✓ Thank you'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); }
+        } }, v))));
+    }
+  };
+  step(1);
+  const list = d.recent.length ? h('details', { class: 'section' }, h('summary', {}, `Recent notes (${d.recent.length})`),
+    h('div', { class: 'inner' }, h('ul', { class: 'plain' }, d.recent.map((e) => h('li', {},
+      `${fmtDate(e.created_at)} · ${d.channels[e.channel] || e.channel} · ${d.who[e.who] || e.who}`,
+      e.post_title ? h('span', { class: 'small' }, ` · about “${e.post_title}”`) : h('span', { class: 'small' }, ' · post not known'),
+      ' ', h('button', { class: 'btn small', onclick: async (ev) => { await DEL(`/api/enquiries/${e.id}`); ev.target.closest('li').remove(); } }, 'Remove')))))) : null;
+  setView(backLink('#/', 'Home'), h('h1', {}, 'Someone got in touch'),
+    h('p', { class: 'lead' }, 'Three taps. Over a few weeks this shows which kinds of post bring enquiries.'), body, list);
 }
 
 // ------------------------------------------------------------------- help

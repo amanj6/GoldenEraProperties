@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+import mimetypes
 import random
 import shutil
 import sqlite3
@@ -15,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, netinfo, posts, storage, suggest, trust
+from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, trust
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
@@ -32,6 +34,13 @@ VERSION = "1.0.0"
 app = FastAPI(title="Golden Era Posters", version=VERSION, docs_url=None, redoc_url=None)
 
 PUBLIC_PATHS = {"/api/status", "/api/pair"}
+
+# Explicit types: some Windows computers report odd ones, and phones refuse
+# JavaScript modules or WebAssembly served with the wrong type.
+for _ext, _type in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".wasm", "application/wasm"),
+                    (".webmanifest", "application/manifest+json"), (".whl", "application/zip"),
+                    (".zip", "application/zip"), (".json", "application/json")):
+    mimetypes.add_type(_type, _ext)
 
 
 @app.middleware("http")
@@ -87,7 +96,7 @@ def public_settings() -> dict:
 @app.get("/api/status")
 def status(request: Request):
     local = auth.is_local(request)
-    data = {"version": VERSION, "is_laptop": local, "paired": auth.allowed(request)}
+    data = {"version": VERSION, "is_laptop": local, "paired": auth.allowed(request), "away": config.PHONE_MODE}
     if auth.allowed(request):
         logo, uploaded = storage.get_logo()
         aspect = None
@@ -230,6 +239,9 @@ def add_link(body: dict = Body(...)):
                                    body.get("summary", ""), "entered by you")
         except news.LinkError as e:
             err(400, str(e))
+    elif config.PHONE_MODE:
+        return {"ok": False, "needs_manual": True,
+                "message": "The laptop is off, so the page cannot be read automatically. Please type the headline and date yourself."}
     else:
         try:
             md = news.fetch_link_metadata(url, float(db.get_settings().get("news_timeout_seconds", 8)))
@@ -633,6 +645,65 @@ def post_log(pid: str, body: dict = Body(...)):
     return _post_out(posts.set_log(pid, body.get("metrics") or {}, body.get("note")))
 
 
+@app.get("/api/listings")
+def get_listings():
+    return {"listings": listings.list_items(), "purposes": listings.PURPOSES, "types": listings.TYPES,
+            "beds": listings.BEDS, "statuses": listings.STATUSES, "areas": [a for a in AREAS if a not in ("Team", "Other")],
+            "preferred_areas": db.get_settings().get("preferred_areas") or ""}
+
+
+@app.post("/api/listings")
+def add_listing(body: dict = Body(...)):
+    try:
+        return listings.save(body)
+    except listings.Invalid as e:
+        err(400, str(e))
+
+
+@app.put("/api/listings/{lid}")
+def edit_listing(lid: str, body: dict = Body(...)):
+    try:
+        return listings.save(body, lid)
+    except KeyError:
+        err(404, "Property not found.")
+    except listings.Invalid as e:
+        err(400, str(e))
+
+
+@app.delete("/api/listings/{lid}")
+def delete_listing(lid: str):
+    listings.delete(lid)
+    return {"ok": True}
+
+
+@app.get("/api/listings/{lid}/ideas")
+def listing_ideas(lid: str):
+    li = listings.get(lid)
+    if not li:
+        err(404, "Property not found.")
+    return {"listing": li, "ideas": suggest.listing_ideas(li, db.get_settings())}
+
+
+@app.get("/api/enquiries")
+def get_enquiries():
+    return {"recent": enquiries.recent(), "summary": enquiries.summary(),
+            "channels": enquiries.CHANNELS, "who": enquiries.WHO}
+
+
+@app.post("/api/enquiries")
+def add_enquiry(body: dict = Body(...)):
+    try:
+        return enquiries.add(body)
+    except enquiries.Invalid as e:
+        err(400, str(e))
+
+
+@app.delete("/api/enquiries/{eid}")
+def delete_enquiry(eid: str):
+    enquiries.delete(eid)
+    return {"ok": True}
+
+
 @app.get("/api/insights")
 def get_insights():
     return posts.insights()
@@ -730,18 +801,23 @@ def calendar(start: str | None = None, days: int = 7):
     d1 = d0 + timedelta(days=days - 1)
     rows = db.query("SELECT * FROM posts WHERE deleted=0 AND ((planned_date BETWEEN ? AND ?) OR (posted_date BETWEEN ? AND ?))",
                     (d0.isoformat(), d1.isoformat(), d0.isoformat(), d1.isoformat()))
-    rotation = ["company", "education", "location", "news", "company", "market", None]
+    rotation = ["education", None, "listing", None, "news", None, None]   # the 3-a-week trial plan
     out = []
     for i in range(days):
         d = d0 + timedelta(days=i)
         ds = d.isoformat()
         items = [_post_out(p) for p in rows if (p.get("posted_date") == ds) or (p.get("planned_date") == ds and p.get("posted_date") != ds and p["status"] != "posted")]
         cat = rotation[d.weekday()]
+        idea = {"education": "Explain Dubai property (a swipe guide)", "listing": "A property we have",
+                "news": "Market & news, or a client / team post"}.get(cat, "Rest day (optional)")
         out.append({"date": ds, "weekday": d.strftime("%A"), "label": f"{d.day} {d.strftime('%b')}",
-                    "posts": items, "idea": CATEGORY_NAMES.get(cat) if cat else "Rest day (optional)"})
+                    "posts": items, "idea": idea})
     unplanned = [_post_out(p) for p in db.query("SELECT * FROM posts WHERE deleted=0 AND planned_date IS NULL AND status!='posted' ORDER BY updated_at DESC LIMIT 30")]
+    from .content import pillars
     return {"start": d0.isoformat(), "days": out, "unplanned": unplanned,
-            "note": "The suggested topic per day is an optional rotation idea, not a rule. Nothing is posted automatically."}
+            "plan": pillars.week_status(pillars.this_week_rows(db, d0)),
+            "note": "The plan is 3 posts a week for 8 weeks, then compare which kinds bring enquiries. "
+                    "It is a starting point, not a rule. Nothing is posted automatically."}
 
 
 # ----------------------------------------------------------------- replies
@@ -786,6 +862,9 @@ def ai_status():
 @app.post("/api/ai/background")
 def ai_background(body: dict = Body(...)):
     s = db.get_settings()
+    if config.PHONE_MODE:
+        return {"assets": [], "status": ai.status(s),
+                "error": {"code": "away", "message": "AI pictures are made by the laptop. Use a Dubai photo for now, or try again when the laptop is on."}}
     res = ai.generate_backgrounds(s, key=str(body.get("key") or "x")[:80], category=body.get("category"),
                                   art=body.get("art"), count=int(body.get("count", 1)))
     res["status"] = ai.status(s)
@@ -798,13 +877,72 @@ def chatgpt_prompt(category: str = "company", art: str = ""):
     return {"prompt": f"Create a vertical 4:5 background image: {p}. Leave the top third calm and empty for text."}
 
 
+# ------------------------------------------------------- phone away mode
+
+@app.post("/api/sync/push")
+async def sync_push(request: Request):
+    """The phone sends what it changed while the laptop was off."""
+    if config.PHONE_MODE:
+        err(400, "Not available here.")
+    form = await request.form(max_files=5000, max_fields=10)
+    changes = form.get("changes")
+    if changes is None or not hasattr(changes, "read"):
+        err(400, "No changes were sent.")
+    try:
+        payload = json.loads(await changes.read())
+    except ValueError:
+        err(400, "The changes could not be read.")
+    files, total = {}, 0
+    for part in form.getlist("file"):
+        if not hasattr(part, "read"):
+            continue
+        data = await part.read()
+        total += len(data)
+        if total > sync.MAX_PUSH_BYTES:
+            err(400, "Too much to send at once.")
+        files[part.filename or ""] = data
+    try:
+        return sync.apply_push(str(payload.get("push_id") or ""), payload.get("items"), files)
+    except sync.SyncError as e:
+        err(400, str(e))
+
+
+@app.post("/api/sync/snapshot")
+def sync_snapshot(body: dict = Body(default={})):
+    """A copy of everything for the phone (without the PIN, phone sessions or the Cloudflare token)."""
+    if config.PHONE_MODE:
+        err(400, "Not available here.")
+    have = body.get("have") if isinstance(body.get("have"), dict) else {}
+    data = sync.make_snapshot({str(k): v for k, v in have.items() if isinstance(v, int)})
+    return Response(data, media_type="application/zip")
+
+
+@app.get("/sw.js")
+def service_worker():
+    return Response(phone_assets.service_worker(), media_type="text/javascript",
+                    headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/phone/bundle.zip")
+def phone_bundle():
+    return Response(phone_assets.bundle(), media_type="application/zip",
+                    headers={"Cache-Control": "no-cache", "ETag": f'"{phone_assets.version()}"'})
+
+
+@app.get("/phone/version")
+def phone_version():
+    return {"version": phone_assets.version()}
+
+
 # ------------------------------------------------------------ admin (laptop)
 
 @app.get("/api/admin/network")
 def network():
     urls = netinfo.urls()
+    ts = netinfo.tailscale_url()
     return {"urls": urls, "pin": auth.get_pin(), "qr": netinfo.qr_data_uri(urls[0]) if urls else None,
-            "port": config.PORT, "data_dir": str(config.DATA_DIR)}
+            "port": config.PORT, "data_dir": str(config.DATA_DIR),
+            "tailscale_url": ts, "tailscale_qr": netinfo.qr_data_uri(ts) if ts else None}
 
 
 @app.post("/api/admin/pin/reset")

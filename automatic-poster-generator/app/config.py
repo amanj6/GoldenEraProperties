@@ -14,6 +14,10 @@ DEFAULT_LOGO = STATIC_DIR / "defaults" / "golden-era-logo.png"
 
 DATA_DIR = Path(os.environ.get("GEP_DATA_DIR", APP_ROOT / "data")).resolve()
 
+# True only inside the phone's offline engine (the same Python code running in the
+# phone's browser while the laptop is off). See app/phone.py.
+PHONE_MODE = os.environ.get("GEP_PHONE") == "1"
+
 
 def secrets_dir() -> Path:
     """Private, per-Windows-user folder for the optional Cloudflare token."""

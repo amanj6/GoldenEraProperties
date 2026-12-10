@@ -19,6 +19,8 @@ CATEGORY_NAMES = {
     MARKET: "Market explainer",
     "news": "In the news",
     "developer": "Developer project",
+    "listing": "Property we have",
+    "trust": "Clients & team",
 }
 
 AUD_RES = "Resident buyers & families"

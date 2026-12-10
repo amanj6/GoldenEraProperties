@@ -40,3 +40,43 @@ def qr_data_uri(text: str) -> str:
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+_ts_cache: dict = {}
+
+
+def _tailscale_exe() -> str | None:
+    import shutil
+    import sys
+    from pathlib import Path
+    exe = shutil.which("tailscale")
+    if exe:
+        return exe
+    for p in ([r"C:\Program Files\Tailscale\tailscale.exe"] if sys.platform.startswith("win")
+              else ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]):
+        if Path(p).exists():
+            return p
+    return None
+
+
+def tailscale_url() -> str | None:
+    """The laptop's secure https address on the free Tailscale app, if it is installed
+    and signed in (it works once 'tailscale serve' is turned on, see the README)."""
+    import json
+    import subprocess
+    import time
+    if time.time() - _ts_cache.get("at", 0) < 60:
+        return _ts_cache.get("url")
+    url = None
+    exe = _tailscale_exe()
+    if exe:
+        try:
+            out = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=4,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            name = (json.loads(out.stdout or b"{}").get("Self") or {}).get("DNSName", "").rstrip(".")
+            if name.endswith(".ts.net"):
+                url = f"https://{name}"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            url = None
+    _ts_cache.update(at=time.time(), url=url)
+    return url

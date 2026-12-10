@@ -22,6 +22,8 @@ def _no_network(request: httpx.Request) -> httpx.Response:
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    from app.content import photos
+    monkeypatch.setattr(photos, "MY_DIR", tmp_path / "my-photos")  # never touch the real photos folder
     monkeypatch.setenv("GEP_SECRETS_DIR", str(tmp_path / "secrets"))
     monkeypatch.delenv("GEP_CF_ACCOUNT_ID", raising=False)
     monkeypatch.delenv("GEP_CF_API_TOKEN", raising=False)

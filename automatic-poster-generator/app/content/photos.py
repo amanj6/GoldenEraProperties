@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 from functools import lru_cache
@@ -23,7 +24,7 @@ from .. import config
 PHOTOS_ROOT = config.APP_ROOT / "photos"
 LANDMARK_DIR = PHOTOS_ROOT / "landmarks"
 MANIFEST = LANDMARK_DIR / "credits.json"
-MY_DIR = PHOTOS_ROOT / "my-photos"
+MY_DIR = Path(os.environ.get("GEP_MY_PHOTOS_DIR") or PHOTOS_ROOT / "my-photos")
 MY_PREFIX = "my--"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 WORKING_SHORT_SIDE = 1600
@@ -91,8 +92,9 @@ def path(photo_id: str) -> Path | None:
     if not p:
         return None
     f = Path(p["file"]) if p.get("own") else LANDMARK_DIR / f"{p['id']}.jpg"
+    root = MY_DIR if p.get("own") else LANDMARK_DIR
     try:
-        f.resolve().relative_to(PHOTOS_ROOT.resolve())
+        f.resolve().relative_to(root.resolve())
     except ValueError:
         return None
     return f if f.exists() else None
