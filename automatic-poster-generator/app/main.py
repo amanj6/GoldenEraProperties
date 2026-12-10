@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, netinfo, phone_assets, posts, storage, suggest, sync, trust
+from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, trust
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
@@ -645,6 +645,65 @@ def post_log(pid: str, body: dict = Body(...)):
     return _post_out(posts.set_log(pid, body.get("metrics") or {}, body.get("note")))
 
 
+@app.get("/api/listings")
+def get_listings():
+    return {"listings": listings.list_items(), "purposes": listings.PURPOSES, "types": listings.TYPES,
+            "beds": listings.BEDS, "statuses": listings.STATUSES, "areas": [a for a in AREAS if a not in ("Team", "Other")],
+            "preferred_areas": db.get_settings().get("preferred_areas") or ""}
+
+
+@app.post("/api/listings")
+def add_listing(body: dict = Body(...)):
+    try:
+        return listings.save(body)
+    except listings.Invalid as e:
+        err(400, str(e))
+
+
+@app.put("/api/listings/{lid}")
+def edit_listing(lid: str, body: dict = Body(...)):
+    try:
+        return listings.save(body, lid)
+    except KeyError:
+        err(404, "Property not found.")
+    except listings.Invalid as e:
+        err(400, str(e))
+
+
+@app.delete("/api/listings/{lid}")
+def delete_listing(lid: str):
+    listings.delete(lid)
+    return {"ok": True}
+
+
+@app.get("/api/listings/{lid}/ideas")
+def listing_ideas(lid: str):
+    li = listings.get(lid)
+    if not li:
+        err(404, "Property not found.")
+    return {"listing": li, "ideas": suggest.listing_ideas(li, db.get_settings())}
+
+
+@app.get("/api/enquiries")
+def get_enquiries():
+    return {"recent": enquiries.recent(), "summary": enquiries.summary(),
+            "channels": enquiries.CHANNELS, "who": enquiries.WHO}
+
+
+@app.post("/api/enquiries")
+def add_enquiry(body: dict = Body(...)):
+    try:
+        return enquiries.add(body)
+    except enquiries.Invalid as e:
+        err(400, str(e))
+
+
+@app.delete("/api/enquiries/{eid}")
+def delete_enquiry(eid: str):
+    enquiries.delete(eid)
+    return {"ok": True}
+
+
 @app.get("/api/insights")
 def get_insights():
     return posts.insights()
@@ -742,18 +801,23 @@ def calendar(start: str | None = None, days: int = 7):
     d1 = d0 + timedelta(days=days - 1)
     rows = db.query("SELECT * FROM posts WHERE deleted=0 AND ((planned_date BETWEEN ? AND ?) OR (posted_date BETWEEN ? AND ?))",
                     (d0.isoformat(), d1.isoformat(), d0.isoformat(), d1.isoformat()))
-    rotation = ["company", "education", "location", "news", "company", "market", None]
+    rotation = ["education", None, "listing", None, "news", None, None]   # the 3-a-week trial plan
     out = []
     for i in range(days):
         d = d0 + timedelta(days=i)
         ds = d.isoformat()
         items = [_post_out(p) for p in rows if (p.get("posted_date") == ds) or (p.get("planned_date") == ds and p.get("posted_date") != ds and p["status"] != "posted")]
         cat = rotation[d.weekday()]
+        idea = {"education": "Explain Dubai property (a swipe guide)", "listing": "A property we have",
+                "news": "Market & news, or a client / team post"}.get(cat, "Rest day (optional)")
         out.append({"date": ds, "weekday": d.strftime("%A"), "label": f"{d.day} {d.strftime('%b')}",
-                    "posts": items, "idea": CATEGORY_NAMES.get(cat) if cat else "Rest day (optional)"})
+                    "posts": items, "idea": idea})
     unplanned = [_post_out(p) for p in db.query("SELECT * FROM posts WHERE deleted=0 AND planned_date IS NULL AND status!='posted' ORDER BY updated_at DESC LIMIT 30")]
+    from .content import pillars
     return {"start": d0.isoformat(), "days": out, "unplanned": unplanned,
-            "note": "The suggested topic per day is an optional rotation idea, not a rule. Nothing is posted automatically."}
+            "plan": pillars.week_status(pillars.this_week_rows(db, d0)),
+            "note": "The plan is 3 posts a week for 8 weeks, then compare which kinds bring enquiries. "
+                    "It is a starting point, not a rule. Nothing is posted automatically."}
 
 
 # ----------------------------------------------------------------- replies

@@ -36,6 +36,14 @@ res['render'] = (r['status'], len(r['body']), round(time.time()-t,2))
 r = await call('POST','/api/posts', {'composition': comp, 'title': 'Phone test', 'caption': 'hi'})
 pid = json.loads(r['body']).get('id'); res['create'] = (r['status'], pid)
 r = await call('GET', f'/api/posts/{pid}/thumb'); res['thumb'] = (r['status'], r['body'][:3])
+r3 = []
+for lay, txt in (('bigword', {'figure': 'SOLD', 'headline': 'In Dubai Marina'}), ('ask_expert', {'headline': 'Off-plan or ready?', 'body': 'It depends.', 'name': 'R J'}),
+                 ('market_notes', {'period': 'Nov 2026', 'figure': '5%', 'source_line': 'Source: X'}), ('listing', {'kicker': 'For rent', 'headline': '2-bed apartment'})):
+    c2 = dict(comp, layout=lay, text=txt, brand_level='light'); c2.pop('slides', None)
+    r = await call('POST','/api/render', {'composition': c2, 'width': 400}); r3.append(r['status'])
+r = await call('POST','/api/enquiries', {'channel': 'call', 'who': 'buyer'}); r3.append(r['status'])
+r = await call('GET','/api/enquiries'); r3.append(json.loads(r['body'])['summary']['total'])
+res['round3'] = r3
 r = await call('GET','/api/admin/network'); res['admin'] = r['status']
 r = await call('POST', f'/api/posts/{pid}/video'); res['video'] = (r['status'], json.loads(r['body'])['detail'][:40])
 json.dumps(res, default=str)

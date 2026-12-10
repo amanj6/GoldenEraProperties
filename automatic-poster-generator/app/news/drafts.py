@@ -57,6 +57,28 @@ def extract_figure(title: str) -> dict | None:
     return None
 
 
+_BREAKS = (": ", " – ", " — ", " - ", "; ", ", ", " as ", " amid ", " after ", " while ", " with ", " despite ")
+
+
+def short_hook(title: str, max_words: int = 8) -> str:
+    """A shorter cover line taken from the publisher's own headline: the words up to its
+    first natural break (":", ",", " as ", ...), if that leaves 3 to max_words words.
+    Nothing is reworded, so the meaning stays the publisher's. Otherwise the full title."""
+    title = " ".join((title or "").split())
+    if len(title.split()) <= max_words:
+        return title
+    best = None
+    low = title.lower()
+    for b in _BREAKS:
+        i = low.find(b)
+        if i > 0:
+            part = title[:i].rstrip(" ,;:–—-")
+            n = len(part.split())
+            if 3 <= n <= max_words and (best is None or i < best[0]):
+                best = (i, part)
+    return best[1] if best else title
+
+
 def news_text(item: dict) -> dict:
     pub = item.get("publisher") or "the publisher"
     date_s = fmt_date(item.get("published_at"))
@@ -64,10 +86,12 @@ def news_text(item: dict) -> dict:
     src_line = f"Source: {pub}, published {date_s}" if item.get("published_at") else f"Source: {pub} (publication date unknown – check before posting)"
     if fig:
         src_line += f". Period: {fig['period']}"
+    title = item.get("title", "")
+    hook = short_hook(title)
     text = {
         "kicker": "In the news",
-        "headline": item.get("title", ""),
-        "body": "",
+        "headline": hook,
+        "body": title if hook != title else "",   # the full headline stays on the poster, smaller
         "cta": "Ask us what this means for you",
         "source_line": src_line,
     }

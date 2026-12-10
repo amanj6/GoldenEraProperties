@@ -39,8 +39,9 @@ from .content import photos as photo_lib
 
 # table -> primary key
 SYNC_TABLES = {"settings": "key", "assets": "id", "posts": "id", "news_items": "id", "topic_usage": "topic_id",
-               "replies": "id", "testimonials": "id", "team": "id", "deals": "id"}
-COPY_ON_CONFLICT = {"posts", "testimonials", "team", "deals"}
+               "replies": "id", "testimonials": "id", "team": "id", "deals": "id", "enquiries": "id",
+               "listings": "id"}
+COPY_ON_CONFLICT = {"posts", "testimonials", "team", "deals", "listings"}
 # Counters the app updates by itself (e.g. when showing ideas): synced, but not "your changes".
 BOOKKEEPING = {"news_items", "topic_usage"}
 # Settings a phone may change (the same ones it may change through the normal screens).
@@ -155,7 +156,8 @@ def _describe(table: str, row: dict | None) -> str:
         return f"the setting “{row.get('key')}”"
     if table == "replies":
         return "a reply template"
-    return {"testimonials": "a client quote", "team": "a team member", "deals": "a deal"}.get(table, table)
+    return {"testimonials": "a client quote", "team": "a team member", "deals": "a deal",
+            "enquiries": "an enquiry note", "listings": "a property"}.get(table, table)
 
 
 def _merge_counter(table: str, current: dict, phone: dict) -> dict:

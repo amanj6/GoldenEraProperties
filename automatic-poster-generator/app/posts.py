@@ -42,6 +42,8 @@ def create(data: dict) -> dict:
         "status": "draft", "planned_date": data.get("planned_date"), "review": data.get("review") or {},
         "source": data.get("source") or {}, "created_at": now, "updated_at": now, "version": 1,
     }
+    row["review"] = dict(row["review"])
+    row["review"].setdefault("cta_code", new_cta_code(row))
     db.insert("posts", row)
     tr = (row["source"] or {}).get("trust") if isinstance(row["source"], dict) else None
     if tr and tr.get("table") and tr.get("id"):
@@ -127,6 +129,10 @@ def checklist(pid: str) -> dict:
         problems.append("The poster still contains a [placeholder]. Replace it with your own words or figures.")
     if review.get("needs_date") and not review.get("confirmed_date"):
         problems.append("The news date is unknown. Enter the article's date (from the source) below.")
+    comp = p.get("composition") or {}
+    first = (comp.get("slides") or [comp])[0]
+    if "listing" in {comp.get("layout"), first.get("layout")} and not ((first.get("qr") or comp.get("qr") or {}).get("asset_id")):
+        problems.append("A property advert needs its permit QR code. Add it under “Permit QR” in the editor.")
     _, info = engine.render_all(p["composition"], s)
     return {"items": items, "problems": problems, "warnings": info["warnings"], "review": review,
             "slides": len((p.get("composition") or {}).get("slides") or []),
@@ -172,6 +178,91 @@ def with_photo_credit(caption: str, comp: dict) -> str:
     return caption + "".join(f"\n\n{c}" if i == 0 else f"\n{c}" for i, c in enumerate(credits))
 
 
+# ------------------------------------------------------------- replies and captions
+# Each post gets a short reply word ("MARINA", "GUIDE4"): the caption asks people to send it,
+# and the WhatsApp link pre-fills it, so an enquiry can be traced back to the post.
+
+_CODE_WORDS = {"news": "NEWS", "market": "MARKET", "education": "GUIDE", "location": "AREA", "company": "HELLO",
+               "developer": "PROJECT", "listing": "HOME", "trust": "HELLO"}
+_AREA_WORDS = {"dubai marina": "MARINA", "downtown dubai": "DOWNTOWN", "downtown": "DOWNTOWN", "palm jumeirah": "PALM",
+               "business bay": "BAYHOMES", "jumeirah village circle": "JVC", "jvc": "JVC", "dubai hills": "HILLS",
+               "dubai creek harbour": "CREEK", "jbr": "JBR", "difc": "DIFC", "arabian ranches": "RANCHES",
+               "emirates hills": "EMIRATES", "al furjan": "FURJAN", "dubai south": "SOUTH"}
+_TRUST_WORDS = {"testimonial": "STORY", "review": "STORY", "team": "TEAM", "deal": "SOLD"}
+
+
+def _code_base(row: dict) -> str:
+    comp = row.get("composition") or {}
+    text = comp.get("text") or {}
+    if engine.is_carousel(comp):
+        text = (comp["slides"][0] or {}).get("text") or {}
+    lay = comp.get("layout")
+    area = str(text.get("area") or (row.get("source") or {}).get("area") or "").strip().lower()
+    for k, v in _AREA_WORDS.items():
+        if k in area:
+            return v
+    if area:
+        word = re.sub(r"[^A-Z]", "", area.split()[-1].upper())
+        if 3 <= len(word) <= 10:
+            return word
+    if lay in _TRUST_WORDS:
+        return _TRUST_WORDS[lay]
+    if "landlord" in str(row.get("title") or "").lower():
+        return "LANDLORD"
+    return _CODE_WORDS.get(row.get("category") or "", "HELLO")
+
+
+def new_cta_code(row: dict) -> str:
+    base = _code_base(row)
+    used = {(r["review"] or {}).get("cta_code") for r in db.query(
+        "SELECT review FROM posts WHERE created_at > datetime('now', '-120 days') OR deleted=0")}
+    if base not in used:
+        return base
+    n = 2
+    while f"{base}{n}" in used:
+        n += 1
+    return f"{base}{n}"
+
+
+def whatsapp_link(settings: dict, code: str, comp: dict | None = None) -> str:
+    base = engine.whatsapp_url(settings, comp)
+    if not base:
+        return ""
+    from urllib.parse import quote
+    return f"{base}?text={quote(f'Hello Golden Era, I saw your post {code}')}"
+
+
+_APP_LINES = ("💬 Message us “", "WhatsApp: https://wa.me/", "📞 ", "RERA ORN ")
+
+
+def final_caption(post: dict, settings: dict | None = None) -> str:
+    """The caption as it will be posted: the user's text, then how to reach us (reply word,
+    WhatsApp link, and - when the picture has no contact bar - phone, email and ORN), then
+    the photo credits. Running it twice gives the same result."""
+    settings = settings or db.get_settings()
+    comp = post.get("composition") or {}
+    code = (post.get("review") or {}).get("cta_code") or ""
+    lines = [ln for ln in (post.get("caption") or "").split("\n") if not ln.startswith(_APP_LINES)]
+    body = _CREDIT_RE.sub("", "\n".join(lines)).rstrip()
+    extra = []
+    if code:
+        extra.append(f"💬 Message us “{code}” on Instagram or WhatsApp and we will get back to you.")
+        wa = whatsapp_link(settings, code, comp)
+        if wa:
+            extra.append(f"WhatsApp: {wa}")
+    first = (comp.get("slides") or [comp])[0]
+    framed = comp.get("show_footer", True) and (comp.get("brand_level") != "light" or
+                                                  (first.get("layout") or comp.get("layout")) in engine.FULL_FRAME_LAYOUTS)
+    if not framed:
+        bits = [b for b in (settings.get("phone"), settings.get("email"), settings.get("website")) if b]
+        if bits:
+            extra.append("📞 " + " · ".join(bits))
+    if settings.get("orn"):
+        extra.append(f"RERA ORN {settings['orn']}")
+    out = body + ("\n\n" + "\n".join(extra) if extra else "")
+    return with_photo_credit(out, comp)
+
+
 def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> dict:
     p = get(pid)
     if not p:
@@ -187,6 +278,8 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
         raise NotReady("Please tick every check first.")
     if cl["problems"]:
         raise NotReady(cl["problems"][0])
+    if not review.get("cta_code"):
+        review["cta_code"] = new_cta_code(p)     # posts saved before reply words existed
     review.update({"checked": [i["id"] for i in cl["items"]], "checked_at": db.now_iso(),
                    "statement": "Checked by the user. The app does not verify facts or legal compliance."})
     if review.get("status") == "needs_review":
@@ -194,7 +287,7 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
     export_file = render_export(pid)
     db.update("posts", "id", pid, {"review": review, "status": "ready" if p["status"] != "posted" else "posted",
                                    "export_file": export_file, "updated_at": db.now_iso(),
-                                   "caption": with_photo_credit(p.get("caption") or "", p.get("composition") or {}),
+                                   "caption": final_caption({**p, "review": review}),
                                    "version": int(p["version"]) + 1})
     return get(pid)
 

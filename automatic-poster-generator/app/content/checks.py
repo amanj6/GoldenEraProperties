@@ -10,7 +10,7 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
     email = contact.get("email", settings.get("email"))
     web = contact.get("website", settings.get("website"))
     items = [
-        {"id": "contacts", "text": f"Phone, email and website are spelled correctly: {phone} · {email} · {web}"},
+        {"id": "contacts", "text": f"Phone, email and website are spelled correctly (on the poster or at the end of the caption): {phone} · {email} · {web}"},
         {"id": "spelling", "text": "I have read every word on the poster and the caption; spelling and meaning are right."},
         {"id": "logo", "text": "The Golden Era logo is the correct one and clearly visible."},
         {"id": "images", "text": "We are allowed to use the pictures in this post (our own, licensed, or app-drawn)."},
@@ -35,6 +35,20 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
             {"id": "deal_private", "text": "No price, unit number or client name is shown unless the client agreed."},
             {"id": "deal_true", "text": "This deal really happened as described (area, type and month)."},
         ]
+    if layouts & {"listing", "listing_photo"}:
+        items += [
+            {"id": "listing_permit", "text": "The advert permit number and QR code belong to this property and this advert, and the QR scans."},
+            {"id": "listing_photos", "text": "The photos are ours, or the owner allowed us to use them, and they show this property as it is today."},
+            {"id": "listing_current", "text": "The property is still available, and the price, size and bedrooms are correct."},
+            {"id": "listing_private", "text": "Nothing private shows: no unit number, faces, documents, car plates or personal belongings that identify the owner."},
+        ]
+    if "ask_expert" in layouts:
+        items += [
+            {"id": "expert_consent", "text": "The person answering agreed to their name and photo being used."},
+            {"id": "expert_words", "text": "The answer is their own words and is general information, not advice for one person's situation."},
+        ]
+    if "market_notes" in layouts:
+        items.append({"id": "market_period", "text": "Every figure shows its period and source, and matches the source exactly."})
     if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and settings.get("whatsapp"):
         items.append({"id": "whatsapp", "text": "The WhatsApp QR code opens a chat with our number (scan it with a phone)."})
     kind = post.get("kind")
@@ -50,6 +64,8 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
             {"id": "permission", "text": "We have permission to adapt and share this developer material."},
             {"id": "permit", "text": "The advert permit / QR code (if required) is correct for this revised advert and scans."},
         ]
+    elif layouts & {"listing"}:
+        pass   # covered by listing_permit above
     elif (comp.get("qr") or {}).get("asset_id"):
         items.append({"id": "permit", "text": "The permit QR code and reference are correct for this advert and the QR scans."})
     else:

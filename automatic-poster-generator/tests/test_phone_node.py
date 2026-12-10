@@ -27,6 +27,7 @@ def test_engine_answers_like_the_laptop(tmp_path):
     code, out = run("engine_in_pyodide.mjs", bundle)
     assert code == 0, out
     assert '"status": [200, true]' in out and '"admin": 403' in out and '"away"' in out
+    assert '"round3": [200, 200, 200, 200, 200, 1]' in out, out
 
 
 def test_phone_cycle_in_pyodide_reaches_the_laptop(tmp_path, client):

@@ -118,7 +118,36 @@ Before using a picture, check these rules:
   and add an entry to `credits.json` with the author, licence and source URL. Avoid
   "CC BY-SA" files.
 
-## 5. Swipe posts, client stories and short videos
+## 5. Round 3: our own properties, reply words and the weekly plan
+
+* **🏠 A property we have** (home screen): one question per screen – photos, sale or rent,
+  area, type and bedrooms, size, price (optional), and the advert permit number and QR code.
+  It makes a poster ("Just listed" or "For rent") and a swipe post of the photos. Photos get a
+  gentle automatic correction (levels, colour, sharpness); nothing is added or removed.
+  "Check before posting" will not finish a property advert without its permit QR code.
+  When the property has sold or been rented, it offers a big "SOLD" or "RENTED" post instead.
+* **Lighter look:** most posters now have a small logo badge and no contact bar, like the
+  leading brokerages' posts. The phone, email and website go at the end of the caption.
+  Property, last-slide and developer posts keep the contact bar.
+* **Short cover lines:** news posters use the publisher's own words up to the first natural
+  break ("Dubai rental market set for record-breaking year"), with the full headline in
+  smaller text. The editor warns when a cover line is longer than 8 words.
+* **Reply words:** every post gets a word such as `MARINA` or `GUIDE2`. The caption ends with
+  "Message us “MARINA” on Instagram or WhatsApp", plus a WhatsApp link with the word already
+  typed (only if a WhatsApp number is set in Settings).
+* **📞 Someone got in touch:** three taps to note an enquiry (which post, how, who). After a
+  few weeks, *📈 What seems to be working* shows enquiries by kind of post. It only counts
+  what you note; the app cannot see Instagram's numbers.
+* **Profile grid preview:** "Check before posting" shows the new post next to your last
+  8 posted ones, as they will look on the profile.
+* **New layouts:** *Big word* ("SOLD", "4 checks"), *Ask the expert* (a real client question
+  answered by a named team member, with their photo and agreement) and *Market Notes* (one
+  figure with its period and source; the poster warns if either is missing).
+* **The weekly plan:** *My week* shows the 3-a-week plan (Monday explain, Wednesday a property,
+  Friday market or trust) and which are done. The daily suggestions fill what is missing,
+  for example one of your properties that has had no post in 14 days.
+
+## 5b. Swipe posts, client stories and short videos
 
 These copy what the most successful real estate brands do (see the
 [marketing playbook](docs/MARKETING_PLAYBOOK.md)):
