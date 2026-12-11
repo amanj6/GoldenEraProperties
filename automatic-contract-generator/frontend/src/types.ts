@@ -1,0 +1,198 @@
+export type Kind = "text" | "date" | "money" | "eid" | "email" | "phone" | "area" | "usage" | "digits";
+
+export interface FieldDef {
+  key: string;
+  label: string;
+  section: "parties" | "property" | "terms";
+  kind: Kind;
+  role?: "owner" | "lessor" | "tenant";
+  companyOnly?: boolean;
+  hint?: string;
+  placeholder?: string;
+}
+
+// Mirrors backend/app/domain.py FIELDS (the server re-validates everything).
+export const FIELDS: FieldDef[] = [
+  { key: "contract_date", label: "Date of contract", section: "terms", kind: "date", hint: "The date in the form's header. Not a signature date." },
+  { key: "owner_name", label: "Owner's name", section: "parties", kind: "text", role: "owner" },
+  { key: "lessor_name", label: "Lessor's name", section: "parties", kind: "text", role: "lessor" },
+  { key: "lessor_eid", label: "Lessor's Emirates ID", section: "parties", kind: "eid", role: "lessor", placeholder: "784-YYYY-NNNNNNN-N" },
+  { key: "lessor_licence_no", label: "Licence no.", section: "parties", kind: "text", role: "lessor", companyOnly: true },
+  { key: "lessor_licensing_authority", label: "Licensing authority", section: "parties", kind: "text", role: "lessor", companyOnly: true },
+  { key: "lessor_email", label: "Lessor's email", section: "parties", kind: "email", role: "lessor" },
+  { key: "lessor_phone", label: "Lessor's phone", section: "parties", kind: "phone", role: "lessor" },
+  { key: "tenant_name", label: "Tenant's name", section: "parties", kind: "text", role: "tenant" },
+  { key: "tenant_eid", label: "Tenant's Emirates ID", section: "parties", kind: "eid", role: "tenant", placeholder: "784-YYYY-NNNNNNN-N" },
+  { key: "tenant_licence_no", label: "Licence no.", section: "parties", kind: "text", role: "tenant", companyOnly: true },
+  { key: "tenant_licensing_authority", label: "Licensing authority", section: "parties", kind: "text", role: "tenant", companyOnly: true },
+  { key: "tenant_email", label: "Tenant's email", section: "parties", kind: "email", role: "tenant" },
+  { key: "tenant_phone", label: "Tenant's phone", section: "parties", kind: "phone", role: "tenant" },
+  { key: "property_usage", label: "Property usage", section: "property", kind: "usage" },
+  { key: "plot_no", label: "Plot no.", section: "property", kind: "digits" },
+  { key: "makani_no", label: "Makani no.", section: "property", kind: "digits" },
+  { key: "building_name", label: "Building name", section: "property", kind: "text" },
+  { key: "property_no", label: "Property no.", section: "property", kind: "text" },
+  { key: "property_type", label: "Property type", section: "property", kind: "text", placeholder: "e.g. Apartment, Villa, Office" },
+  { key: "area_sqm", label: "Property area (sq m)", section: "property", kind: "area", placeholder: "e.g. 85.47" },
+  { key: "location", label: "Location", section: "property", kind: "text" },
+  { key: "dewa_premises_no", label: "Premises no. (DEWA)", section: "property", kind: "digits" },
+  { key: "start_date", label: "Contract start date", section: "terms", kind: "date" },
+  { key: "end_date", label: "Contract end date", section: "terms", kind: "date" },
+  { key: "contract_value", label: "Contract value", section: "terms", kind: "money" },
+  { key: "annual_rent", label: "Annual rent", section: "terms", kind: "money" },
+  { key: "security_deposit", label: "Security deposit amount", section: "terms", kind: "money" },
+  { key: "payment_mode", label: "Mode of payment (as printed)", section: "terms", kind: "text" },
+];
+export const FIELD: Record<string, FieldDef> = Object.fromEntries(FIELDS.map((f) => [f.key, f]));
+
+export interface FieldValue {
+  v: any;
+  src: null | { type: string; label?: string; page?: number; confidence?: number; method?: string; edited?: boolean };
+}
+
+export interface VarDef {
+  kind: "text" | "money" | "date" | "choice" | "bound";
+  label: string;
+  hint?: string;
+  source?: string;
+  multiline?: boolean;
+  options?: (string | { value: string; label: string; text: string })[];
+}
+
+export interface Clause {
+  id: string;
+  key: string;
+  title: string;
+  text: string;
+  vars_def: Record<string, VarDef>;
+  vars: Record<string, any>;
+  included: boolean;
+  sensitive: boolean;
+  note: string;
+}
+
+export interface Suggestion {
+  id: string;
+  field: string;
+  value: any;
+  confidence: number;
+  low_confidence: boolean;
+  unreadable: boolean;
+  page: number;
+  source: string;
+  method: string;
+  snippet: string;
+  note: string;
+  status: "pending" | "accepted" | "rejected";
+  upload_id?: string;
+}
+
+export interface DraftData {
+  schema_version: number;
+  doc_type: "tenancy";
+  intake_mode: null | "manual" | "upload" | "both";
+  fields: Record<string, FieldValue>;
+  parties: {
+    lessor_kind: "person" | "company";
+    tenant_kind: "person" | "company";
+    lessor_same_as_owner: boolean | null;
+    applied: Record<string, { profile_id: string; name: string; applied_at: string }>;
+  };
+  property: {
+    profile_id: string | null;
+    profile_label: string | null;
+    furnishing: "furnished" | "unfurnished" | "partly_furnished" | "unknown";
+    utilities: { service: string; provider: string; responsible: string }[];
+    keys: { item: string; qty: string }[];
+    handover_notes: string;
+  };
+  inventory: { include: boolean; items: { id: string; item: string; qty: any; condition: string }[] };
+  payment: {
+    method: null | "cheques" | "bank_transfer" | "cash" | "custom";
+    cheque_count: number | null;
+    custom_text: string;
+    schedule: { date: string; amount: number | null; note: string }[];
+    schedule_in_addendum: boolean;
+  };
+  clauses: Clause[];
+  page3: { mode: "note" | "lines" | "blank"; lines: string[] };
+  suggestions: Suggestion[];
+  uploads: any[];
+  confirm: Record<string, string>;
+}
+
+export interface Issues {
+  complete: boolean;
+  missing: { field: string; label: string; section: string }[];
+  unconfirmed: { field: string; label: string; section: string }[];
+  invalid: { field: string; label: string; message: string; section: string }[];
+  clauses: { clause: string; title: string; message: string }[];
+  sections_unreviewed: string[];
+  conflicts: { field: string; label: string; current: any; values: any[] }[];
+  warnings: { field: string; message: string }[];
+  fit?: { field: string; label: string; message: string }[];
+  can_export_final?: boolean;
+}
+
+export interface DraftStatus {
+  fields: Record<string, boolean>;
+  clauses: Record<string, boolean>;
+  inventory: boolean;
+  sections: Record<string, boolean>;
+}
+
+export interface Draft {
+  id: string;
+  title: string;
+  revision: number;
+  updated_at: string;
+  data: DraftData;
+  status: DraftStatus;
+  issues: Issues;
+}
+
+export interface PersonProfile {
+  id: string;
+  kind: "person" | "company";
+  data: Record<string, string>;
+  updated_at: string;
+}
+
+export interface PropertyProfile {
+  id: string;
+  data: {
+    label: string;
+    fields: Record<string, string>;
+    furnishing: string;
+    utilities: { service: string; provider: string; responsible: string }[];
+    keys: { item: string; qty: string }[];
+    inventory: { item: string; qty: string; condition: string }[];
+    handover_notes: string;
+  };
+  updated_at: string;
+}
+
+export const SECTION_LABEL: Record<string, string> = {
+  parties: "People",
+  property: "Property",
+  terms: "Tenancy terms & payment",
+  addendum: "Addendum & inventory",
+};
+
+export const STEPS = [
+  { key: "intake", label: "Start" },
+  { key: "parties", label: "People" },
+  { key: "property", label: "Property" },
+  { key: "terms", label: "Terms" },
+  { key: "addendum", label: "Addendum" },
+  { key: "review", label: "Review" },
+  { key: "export", label: "Export" },
+] as const;
+export type StepKey = (typeof STEPS)[number]["key"];
+
+export const SECTION_STEP: Record<string, StepKey> = {
+  parties: "parties",
+  property: "property",
+  terms: "terms",
+  addendum: "addendum",
+};
