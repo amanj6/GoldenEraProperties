@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, saveBlob } from "../api";
 import { errorText, useToast } from "../components/ui";
-import { formatValue } from "../format";
+import { formatValue, parseServerTime } from "../format";
 import { FIELD, SECTION_STEP, type Blocker, type Review, type ReviewItem, type StepKey } from "../types";
 import { useWizard } from "./ctx";
 
@@ -265,7 +265,7 @@ export default function StepReview() {
     <div className="review" ref={top}>
       {rv.complete && current ? (
         <div className="notice ok big-notice">
-          <strong>Contract created.</strong> Signed off {rv.signoff.at ? new Date(rv.signoff.at).toLocaleString() : ""}. Download it below.
+          <strong>Contract created.</strong> Signed off {rv.signoff.at ? parseServerTime(rv.signoff.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : ""}. Download it below.
         </div>
       ) : rv.signoff.at && rv.signoff.changed.length > 0 ? (
         <div className="card changed">

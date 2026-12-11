@@ -16,23 +16,30 @@ On the iPhone, use Safari's **Share → Add to Home Screen** to open it like an 
 
 ## Making a contract
 
-**Contracts → New contract**, then choose how to start:
+The start page offers **New contract** (type it in, upload documents, or both), **Continue a draft**
+and **Renew a contract** (copies a created contract and opens it at Dates & rent).
 
-* **Type it in:** fill in each step by hand.
-* **From documents:** upload or photograph documents and accept what's found.
-* **Both:** start from documents and fill the gaps by hand.
+The steps are People, Property, Dates & rent, Additional terms and Review & create (plus Documents if
+you chose to upload). Each step ends with **Save and continue**:
 
-The seven steps are: Start, People, Property, Terms, Addendum, Review and Download. Everything saves
-automatically. You can stop on the laptop and carry on from the iPhone. If both devices edit the same
-contract at once, the app tells you and reloads the newer copy instead of overwriting it.
+* It moves on only once the server has saved your changes. The top of the page says **✓ All changes
+  saved** only then.
+* If saving fails (no connection, server down), your changes stay on screen, the reason is shown, and
+  **Retry** saves them. Nothing is ever replaced by an older copy.
+* Changes from the other device appear within about 30 seconds, or as soon as you return to the
+  window. If both devices changed the *same* value, the app shows both versions and you choose.
 
 ### Documents (OCR)
 
 * Pick the **document type** and, for Emirates IDs, passports and trade licences, **whose** document it is
   (owner, lessor or tenant). Values only ever go to that person.
 * On the iPhone, **Take photo** opens the camera. Lay the document flat, in good light, filling the frame.
-* Each value found appears as a **suggestion** with the text it was read from. Check it against the
-  document, correct it if needed, then **Use this**. Amber means the reading was uncertain.
+* Each value found appears as a **suggestion** that says where it was found (for example "in the Tenant
+  name box of the tenancy form"), how it was read (digital text, or a photo with OCR) and the exact
+  text it came from. Check it, correct it if needed, then **Use this**. "Check carefully" means the
+  match or the reading was uncertain.
+* The current Dubai tenancy form is read box by box, so printed labels are never mistaken for values
+  and empty boxes stay empty. Older layouts and other documents are read by their labels.
 * If a suggestion disagrees with a value you already have, the app shows both and changes nothing until
   you choose.
 * The file is deleted from the server as soon as it has been read. Only the values you accept are kept.
@@ -43,30 +50,54 @@ On the People or Property step, pick a saved entry from the list and press **Use
 app lists them first, and you can **Undo** straight after. The contract keeps its own copy, so later edits
 to a saved profile don't change contracts already made. **Save as person** / **Save as property** does the reverse.
 
-### Terms
+### Dates & rent
 
-Rent, contract value and deposit are separate amounts. The **use the annual rent** suggestion only copies
-the figure when you press it. Cheques, the payment schedule and the commission line appear only if you choose them.
+* After a start date, the app suggests an end date one year less a day (01/02/2027 → 31/01/2028).
+  It is filled in only if you press it.
+* Rent, contract value and deposit are separate amounts. **Use the annual rent** only copies the
+  figure when you press it.
+* **Split an amount into cheques** (under the payment schedule) makes editable rows that add up
+  exactly; any odd fils go on the first cheque. If you change the rows, the total and the difference
+  from the contract value are shown. The schedule is printed only if you tick it.
 
-### Addendum
+### Additional terms
 
-* Tick the clauses you want. Each shows blanks (amounts, notice periods, providers) that must be filled
-  for this deal; nothing is pre-set.
-* Clauses marked **Needs professional review** came from earlier samples and aren't legal advice.
-* Edit the wording if needed, add your own clause, or save a clause for reuse.
-* For furnished units, add the inventory (item, quantity, condition) and condition notes.
+1. **Starting set:** Furnished apartment, Unfurnished apartment, My standard (once saved) or an empty
+   addendum. The one matching the property is highlighted. **Change** lets you switch later; answers
+   you already typed are kept.
+2. **Details for this deal:** yes/no questions (early-leaving penalty, renewal charge, maintenance
+   threshold), who pays each utility, what the tenant pays for when leaving, the inventory with
+   condition, keys and access devices, and any other agreed conditions. A blank used by several
+   clauses is asked once.
+3. **Clauses in this contract** lists what is included and, separately, what is not. **Remove**
+   shows an **Undo**. **Save as my standard** keeps the selection, order, wording and who-pays choices,
+   never amounts, dates or names.
+4. **Advanced** has the full wording, reordering, your own clauses and saved wording. **Compare with
+   original sample** shows the wording from your earlier contracts next to the plain-English version.
 
-## Review and download
+The live preview (beside the form on the laptop, below it on the phone) shows the addendum as it will
+read, with missing blanks in red. The plain-English wording is a drafting aid: it has not been legally
+reviewed and may not have exactly the same legal effect. Have your standard set checked once by a
+Dubai lawyer. Clauses about money or penalties carry a ⚖ mark.
 
-1. **Review** lists anything missing, invalid or unconfirmed, with a link to each.
-2. Confirm each value and clause, then mark the four sections as reviewed. Changing anything later
-   un-confirms just that item.
-3. **Download** offers:
+## Review & create
+
+1. The review shows the whole contract once: people, property, dates, rent and payment, the full
+   addendum text, inventory items with their condition, the page-3 lines, and where each value from
+   a document came from.
+2. Anything missing, too long for its line, or where documents disagree is listed at the top with a
+   **Fix** button that takes you to that box. Disagreements must be resolved (pick a value or dismiss
+   the suggestion) before creating the contract.
+3. Tick **I've checked everything above** and press **Confirm and create contract**, once.
+4. If you change anything afterwards, the review lists just those changes (before → after) and asks
+   you to confirm once more. Unchanged items are not asked again, and old downloads are withdrawn.
+5. **Download** offers (all built from the same confirmed version, which is stamped in each file):
    * **Print PDF:** the official form with your values, plus the addendum pages.
-   * **Editable PDF:** the same, with fillable fields for last-minute changes in a PDF reader.
+   * **Editable PDF:** the same, with fillable boxes (including blank ones) for last-minute changes.
    * **Word addendum:** the addendum as an editable .docx.
    * **Print**, and **Share** (iPhone share sheet: Mail, WhatsApp, Files and so on).
-4. If something is still missing you can download an **incomplete draft**. Every page is marked
+   Changes made inside a downloaded file are **not** copied back into the app.
+6. If something is still missing you can download an **incomplete draft**. Every page is marked
    "INCOMPLETE DRAFT – NOT FOR SIGNING". Don't give those out for signature.
 
 If a value is too long for its line on the form, the app tells you which one and roughly how much to
@@ -77,7 +108,7 @@ shorten it. It never squashes or cuts text.
 * Signatures, dates of signing and stamps are left blank for wet ink.
 * The app doesn't register anything with Ejari. Register the signed contract through the usual channels.
 * Arabic can't be typed into the fields. Enter names in English as they appear on the document.
-* **Duplicate** a contract to renew it: the copy starts unconfirmed so everything gets checked again.
+* **Renew** a contract to copy it: the copy needs its own confirmation before it can be created.
 * **Settings → Download backup** saves everything to one file. Keep it private: it contains ID numbers.
 * Forgot your password? Use **Forgot password?** if email is set up; otherwise ask whoever runs the
   server to reset it (README section 8).

@@ -43,10 +43,19 @@ function SplitCheques() {
   const f = draft.data.fields;
   const pay = draft.data.payment;
   const base = typeof f.contract_value?.v === "number" ? f.contract_value.v : typeof f.annual_rent?.v === "number" ? f.annual_rent.v : null;
-  const [total, setTotal] = useState<number | null>(base);
-  const [count, setCount] = useState<number>(Number(pay.cheque_count) || 4);
-  const [first, setFirst] = useState<string>(f.start_date?.v || "");
-  const [gap, setGap] = useState<number>(defaultInterval(Number(pay.cheque_count) || 4));
+  // Until the user types their own, these follow the contract's current figures.
+  const [totalOwn, setTotal] = useState<number | null | undefined>(undefined);
+  const [countOwn, setCountOwn] = useState<number | undefined>(undefined);
+  const [firstOwn, setFirst] = useState<string | undefined>(undefined);
+  const [gapOwn, setGap] = useState<number | undefined>(undefined);
+  const total = totalOwn === undefined ? base : totalOwn;
+  const count = countOwn ?? (Number(pay.cheque_count) || 4);
+  const first = firstOwn ?? (f.start_date?.v || "");
+  const gap = gapOwn ?? defaultInterval(count);
+  const setCount = (n: number) => {
+    setCountOwn(n);
+    setGap(defaultInterval(n));
+  };
   const rows = total ? splitCheques(total, count, first, gap) : [];
   return (
     <div className="split-box">
@@ -54,7 +63,7 @@ function SplitCheques() {
       <div className="grid4">
         <label className="field">
           <span className="lbl">Total to split</span>
-          <MoneyCell value={total} onChange={setTotal} label="Total to split" />
+          <MoneyCell value={total ?? null} onChange={setTotal} label="Total to split" />
         </label>
         <label className="field">
           <span className="lbl">Number of cheques</span>
@@ -62,9 +71,7 @@ function SplitCheques() {
             inputMode="numeric"
             value={count || ""}
             onChange={(e) => {
-              const n = Number(e.target.value.replace(/\D/g, "").slice(0, 2)) || 0;
-              setCount(n);
-              setGap(defaultInterval(n));
+              setCount(Number(e.target.value.replace(/\D/g, "").slice(0, 2)) || 0);
             }}
           />
         </label>
@@ -85,7 +92,8 @@ function SplitCheques() {
       </div>
       {rows.length > 0 && (
         <p className="small muted">
-          {rows.length} × about {formatAED(rows[rows.length - 1].amount)}
+          {rows.length} × {rows[0].amount !== rows[rows.length - 1].amount ? "about " : ""}
+          {formatAED(rows[rows.length - 1].amount)}
           {rows[0].amount !== rows[rows.length - 1].amount ? ` (first cheque ${formatAED(rows[0].amount)} to make it add up)` : ""}, from {formatDate(rows[0].date) || "no date"}.
         </p>
       )}

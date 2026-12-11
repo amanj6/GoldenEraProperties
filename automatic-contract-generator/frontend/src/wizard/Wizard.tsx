@@ -23,7 +23,7 @@ function SaveStatus({ state, error, onRetry }: { state: string; error: string | 
   if (state === "conflict") return <span className="savestate bad">Also changed on another device: choose what to keep</span>;
   return (
     <span className="savestate bad" role="alert">
-      Not saved{error ? `: ${error}` : ""}. Your changes are still here.{" "}
+      Not saved{error ? `: ${error.replace(/[.\s]+$/, "")}` : ""}. Your changes are still here.{" "}
       <button className="small" onClick={onRetry}>
         Retry
       </button>

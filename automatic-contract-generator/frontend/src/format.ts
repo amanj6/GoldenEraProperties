@@ -41,13 +41,18 @@ export function formatValue(kind: string, v: any): string {
   return String(v);
 }
 
+/** Server times are UTC; SQLite returns them without an offset, so add one before parsing. */
+export function parseServerTime(iso: string): Date {
+  return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
+}
+
 export function timeAgo(iso: string): string {
-  const t = new Date(iso).getTime();
+  const t = parseServerTime(iso).getTime();
   const s = Math.round((Date.now() - t) / 1000);
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString("en-GB");
+  return parseServerTime(iso).toLocaleDateString("en-GB");
 }
 
 export function hasArabic(s: string): boolean {

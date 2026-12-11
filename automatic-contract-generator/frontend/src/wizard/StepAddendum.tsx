@@ -427,11 +427,11 @@ export default function StepAddendum() {
 
               {questions.map((q) => (
                 <label key={q.name} className="field" data-target={`clause:${q.clauses[0].id}`}>
-                  <span className="lbl">{q.def.label}</span>
+                  <span className="lbl">
+                    {q.def.label} <span className="muted small">({joinList(q.clauses.map((c) => c.title))})</span>
+                  </span>
                   <VarField id={`v-${q.name}`} def={q.def} value={firstVal(q.name)} onChange={(v) => setVar(q.name, v)} />
-                  <div className="help">
-                    {q.def.hint ? `${q.def.hint} ` : ""}Used in: {joinList(q.clauses.map((c) => c.title))}.
-                  </div>
+                  {q.def.hint && <div className="help">{q.def.hint}</div>}
                 </label>
               ))}
 
