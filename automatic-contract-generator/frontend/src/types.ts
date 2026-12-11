@@ -47,7 +47,7 @@ export const FIELD: Record<string, FieldDef> = Object.fromEntries(FIELDS.map((f)
 
 export interface FieldValue {
   v: any;
-  src: null | { type: string; label?: string; page?: number; confidence?: number; method?: string; edited?: boolean };
+  src: null | { type: string; label?: string; page?: number; confidence?: number; method?: string; where?: string; read?: string; edited?: boolean };
 }
 
 export interface VarDef {
@@ -81,6 +81,11 @@ export interface Suggestion {
   page: number;
   source: string;
   method: string;
+  /** How the value was matched, e.g. "Found in the Tenant name box of the tenancy form". */
+  where?: string;
+  /** How the text was read: "digital text" or "photo/scan, OCR 84%". */
+  read?: string;
+  match?: "box" | "label" | "pattern" | "mrz";
   snippet: string;
   note: string;
   status: "pending" | "accepted" | "rejected";

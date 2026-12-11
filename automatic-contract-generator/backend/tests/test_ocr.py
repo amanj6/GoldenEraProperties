@@ -206,3 +206,147 @@ def test_temp_files_are_deleted(make_client, app_env):
     # Filenames are sanitised and document text is not stored in the draft.
     dd = c.get(f"/api/drafts/{d['id']}").json()
     assert "Example Tower A" not in str(dd["data"]["uploads"])
+
+
+# --- the real (bilingual) tenancy form, read by position -----------------------------------
+
+def _filled_form_pdf(blank=("tenant_email", "makani_no")) -> tuple[bytes, dict]:
+    """Our own renderer fills the blank Dubai form with synthetic values: the same layout as a
+    typing-centre copy. Returns the PDF and the values that were written."""
+    from synthetic import filled_draft
+
+    from app.pdf.render import render
+
+    data = filled_draft()
+    for k in blank:
+        data["fields"][k] = {"v": None, "src": None}
+    pdf = render(data, mode="print")
+    pdf = pdf.pdf
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    out = pymupdf.open()
+    out.insert_pdf(doc, from_page=0, to_page=2)  # the three form pages, no addendum
+    return out.tobytes(), {k: v["v"] for k, v in data["fields"].items()}
+
+
+def _expected(values):
+    from app.ocr.template_read import CURRENT
+
+    return {k: v for k, v in values.items() if k in CURRENT.fields and v not in (None, "")}
+
+
+def test_digital_tenancy_form_is_read_box_by_box(make_client):
+    pdf, values = _filled_form_pdf()
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("form.pdf", pdf, "application/pdf")], "tenancy_contract")
+    assert r.status_code == 200, r.text
+    sugg = {s["field"]: s for s in r.json()["draft"]["data"]["suggestions"]}
+    expected = _expected(values)
+    right = [k for k, v in expected.items() if k in sugg and sugg[k]["value"] == v]
+    wrong = {k: (sugg[k]["value"], v) for k, v in expected.items() if k in sugg and sugg[k]["value"] != v}
+    assert not wrong, wrong
+    assert len(right) == len(expected), sorted(set(expected) - set(right))
+    # Empty boxes stay empty: nothing invented, and no printed label read as a value.
+    assert "tenant_email" not in sugg and "makani_no" not in sugg
+    for s in sugg.values():
+        assert s["match"] == "box" and "box of the tenancy form" in s["where"] and s["read"] == "digital text"
+        assert s["confidence"] < 0.99  # a match, not a certainty
+
+
+def test_page_that_is_not_the_form_uses_the_label_parser(make_client):
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("old.pdf", synthetic_contract_pdf(), "application/pdf")], "tenancy_contract")
+    sugg = r.json()["draft"]["data"]["suggestions"]
+    assert any(s["field"] == "tenant_name" for s in sugg)
+    assert all(s["match"] in ("label", "pattern") for s in sugg)
+    assert all(s["confidence"] <= 0.8 for s in sugg)  # never shown as near-certain
+
+
+@pytest.mark.skipif(not ocr_available(), reason="Tesseract not installed")
+def test_photo_of_the_tenancy_form_is_aligned_and_read(make_client):
+    pdf, values = _filled_form_pdf()
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    pix = doc[0].get_pixmap(dpi=200)
+    img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
+    # A slightly shifted, scaled, tilted and noisy "photo" of page 1.
+    canvas = Image.new("L", (int(img.width * 1.1), int(img.height * 1.08)), 235)
+    canvas.paste(img.resize((int(img.width * 0.97), int(img.height * 0.97))), (60, 45))
+    canvas = canvas.rotate(0.6, fillcolor=235)
+    import random
+
+    rnd = random.Random(7)
+    px = canvas.load()
+    for _ in range(40000):
+        x, y = rnd.randrange(canvas.width), rnd.randrange(canvas.height)
+        px[x, y] = rnd.choice((180, 255))
+    buf = io.BytesIO()
+    canvas.save(buf, "JPEG", quality=80)
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("photo.jpg", buf.getvalue(), "image/jpeg")], "tenancy_contract")
+    assert r.status_code == 200, r.text
+    from app.ocr.template_read import CURRENT
+
+    sugg = r.json()["draft"]["data"]["suggestions"]
+    by = {s["field"]: s for s in sugg}
+    page1 = {k: v for k, v in _expected(values).items() if CURRENT.fields[k].page == 0}
+    right = [k for k, v in page1.items() if k in by and by[k]["value"] == v]
+    print({k: (by[k]["snippet"], by[k]["confidence"], by[k]["value"] == page1.get(k)) for k in by})
+    assert all(s["match"] == "box" for s in sugg), "the photo should line up with the form"
+    assert len(right) >= 0.6 * len(page1), (len(right), len(page1))
+    # Blank boxes still give nothing, even through OCR noise.
+    assert "tenant_email" not in by and "makani_no" not in by
+    assert all(s["read"].startswith("photo/scan, OCR") for s in sugg)
+
+
+def _text_pdf(lines: list[str], two_columns: bool = False) -> bytes:
+    doc = pymupdf.open()
+    p = doc.new_page()
+    for i, t in enumerate(lines):
+        if two_columns and "|" in t:
+            a, b = t.split("|")
+            p.insert_text((50, 60 + i * 20), a.strip(), fontsize=10)
+            p.insert_text((320, 60 + i * 20), b.strip(), fontsize=10)
+        else:
+            p.insert_text((50, 60 + i * 20), t, fontsize=10)
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize("doc_type,lines,expected,absent", [
+    ("ejari", ["SYNTHETIC EJARI CERTIFICATE (TEST ONLY)", "Tenant Name: Sample Q Tenantson | Owner Name: Testa Ownerly",
+               "Contract Start Date: 01/02/2027 | Contract End Date: 31/01/2028", "Annual Rent: AED 85,000",
+               "Property Usage: Residential", "Building Name: Example Tower A | Unit No: 0907"],
+     {"tenant_name": "Sample Q Tenantson", "owner_name": "Testa Ownerly", "start_date": "2027-02-01",
+      "end_date": "2028-01-31", "annual_rent": 8500000, "property_usage": "residential", "building_name": "Example Tower A",
+      "property_no": "0907"}, {"security_deposit", "tenant_eid"}),
+    ("title_deed", ["SYNTHETIC TITLE DEED (TEST ONLY)", "Owners and their shares: Testa Ownerly (100%)",
+                    "Plot No: 0012-345 | Building Name: Example Tower A", "Property No: 0907 | Area in sq meters: 85.47",
+                    "Community: Sample District"],
+     {"plot_no": "0012-345", "building_name": "Example Tower A", "property_no": "0907", "area_sqm": "85.47",
+      "location": "Sample District"}, {"tenant_name", "annual_rent", "makani_no"}),
+])
+def test_other_document_layouts(make_client, doc_type, lines, expected, absent):
+    c = make_client()
+    for two in (False, True):
+        d = new_draft(c)
+        r = upload(c, d, [("doc.pdf", _text_pdf(lines, two), "application/pdf")], doc_type)
+        assert r.status_code == 200, r.text
+        sugg = {s["field"]: s for s in r.json()["draft"]["data"]["suggestions"]}
+        for k, v in expected.items():
+            assert k in sugg and sugg[k]["value"] == v, (two, k, sugg.get(k, {}).get("value"))
+        assert not (absent & set(sugg)), "nothing invented for fields the document doesn't have"
+        assert all(s["confidence"] <= 0.8 and s["where"] for s in sugg.values())
+
+
+def test_passport_name_comes_from_the_machine_readable_lines(make_client):
+    pdf = _text_pdf(["SYNTHETIC PASSPORT (TEST ONLY)", "Surname / Given names shown in the photo page",
+                     "P<XXXTENANTSON<<SAMPLE<Q<<<<<<<<<<<<<<<<<<<<<<<<",
+                     "X000000004XXX9001014M3001014<<<<<<<<<<<<<<02"])
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("pp.pdf", pdf, "application/pdf")], "passport", "tenant")
+    sugg = {s["field"]: s for s in r.json()["draft"]["data"]["suggestions"]}
+    assert sugg["tenant_name"]["value"] == "SAMPLE Q TENANTSON"
+    assert sugg["tenant_name"]["match"] == "mrz" and "machine-readable" in sugg["tenant_name"]["where"]
+    assert set(sugg) == {"tenant_name"}

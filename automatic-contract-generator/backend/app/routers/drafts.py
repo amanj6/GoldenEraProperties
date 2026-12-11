@@ -423,7 +423,8 @@ def accept_suggestion(did: str, sid: str, body: AcceptSuggestion, user: User = D
                                                   "current": cur, "new": value}]})
     data["fields"][key] = {"v": value, "src": {
         "type": "document", "label": s["source"], "page": s["page"], "confidence": s["confidence"],
-        "method": s["method"], "edited": value != s["value"]}}
+        "method": s["method"], "where": s.get("where", ""), "read": s.get("read", ""),
+        "edited": value != s["value"]}}
     for x in data["suggestions"]:
         if x["field"] == key and x["id"] != sid and x["status"] == "accepted":
             x["status"] = "rejected"  # replaced by this one; not a new conflict
