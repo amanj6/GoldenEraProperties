@@ -99,6 +99,7 @@ export default function StepProperty() {
           </span>
           <Choice
             name="usage"
+            label="Property usage"
             value={usage}
             onChange={(v) => setField("property_usage", v)}
             options={[
@@ -124,7 +125,7 @@ export default function StepProperty() {
         <p className="small muted" style={{ margin: 0 }}>These aren't on the form. They're used in the addendum only if you choose.</p>
         <div>
           <span className="lbl">Furnishing</span>
-          <Choice name="furn" value={pr.furnishing} onChange={(v) => update((d) => void (d.property.furnishing = v as any))} options={FURNISHING_OPTIONS as any} />
+          <Choice name="furn" label="Furnishing" value={pr.furnishing} onChange={(v) => update((d) => void (d.property.furnishing = v as any))} options={FURNISHING_OPTIONS as any} />
           {pr.furnishing === "unknown" && <div className="help">Not confirmed yet. The addendum won't describe the unit as furnished or unfurnished until you choose.</div>}
         </div>
         <details open={pr.utilities.length > 0}>

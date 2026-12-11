@@ -188,6 +188,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
             <span className="lbl">Date of contract</span>
             <Choice
               name="cdd"
+              label="Default contract date"
               value={prefs.contract_date_default}
               onChange={(v) => savePrefs({ ...prefs, contract_date_default: v })}
               options={[
@@ -200,6 +201,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
             <span className="lbl">Page 3 “Additional Terms” box</span>
             <Choice
               name="p3"
+              label="Default for the page 3 box"
               value={prefs.page3_mode_default}
               onChange={(v) => savePrefs({ ...prefs, page3_mode_default: v })}
               options={[
