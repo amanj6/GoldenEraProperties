@@ -48,7 +48,7 @@ export function useAcceptSuggestion() {
       action((revision, id) => api.post(`/api/drafts/${id}/suggestions/${s.id}/accept`, { revision, value: edited ?? null, overwrite }));
     try {
       await run(false);
-      toast({ text: `${FIELD[s.field].label} filled in. Check it in Review.` });
+      toast({ text: `${FIELD[s.field].label} filled in from the document.` });
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.detail?.overwrites) {
         const ok = await confirm({
@@ -127,7 +127,7 @@ export default function FieldInput({
   disabled?: boolean;
   help?: string;
 }) {
-  const { draft, server, setField, isConfirmed } = useWizard();
+  const { draft, server, setField } = useWizard();
   const f = FIELD[fkey];
   const v = draft.data.fields[fkey]?.v ?? null;
   const [moneyText, setMoneyText] = useState(f.kind === "money" ? formatMoneyInput(v) : "");
@@ -146,7 +146,6 @@ export default function FieldInput({
   if (v !== null && v !== "") values.add(JSON.stringify(v));
   const conflict = values.size > 1;
   const id = `f-${fkey}`;
-  const filled = v !== null && v !== "";
 
   let input;
   if (f.kind === "money") {
@@ -189,8 +188,7 @@ export default function FieldInput({
     <div className="field">
       <label className="lbl" htmlFor={id}>
         {label || f.label}
-        {filled && (isConfirmed(fkey) ? <span className="badge ok">✓ confirmed</span> : <span className="badge">not confirmed</span>)}
-        {conflict && <span className="badge bad">conflicting values</span>}
+        {conflict && <span className="badge bad">documents disagree</span>}
       </label>
       {input}
       {f.kind === "date" && v && <div className="help">{formatDate(v)}</div>}

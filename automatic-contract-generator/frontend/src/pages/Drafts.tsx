@@ -2,14 +2,21 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { go } from "../App";
 import { errorText, useConfirm, useToast } from "../components/ui";
-import { timeAgo } from "../format";
+import { formatDate, timeAgo } from "../format";
+import type { Progress } from "../types";
 
 interface Row {
   id: string;
   title: string;
   updated_at: string;
-  complete: boolean;
-  open_items: number;
+  progress: Progress;
+}
+
+function StatusBadge({ p }: { p: Progress }) {
+  if (p.state === "created") return <span className="badge ok">Created {p.signed_at ? formatDate(p.signed_at.slice(0, 10)) : ""}</span>;
+  if (p.state === "changed") return <span className="badge warn">Changed since created</span>;
+  if (p.state === "ready") return <span className="badge info">Ready to review</span>;
+  return <span className="badge">{p.open_items ? `Needs ${p.open_items} detail${p.open_items === 1 ? "" : "s"}` : "In progress"}</span>;
 }
 
 export default function DraftsPage() {
@@ -26,8 +33,8 @@ export default function DraftsPage() {
   async function duplicate(id: string) {
     try {
       const d = await api.post(`/api/drafts/${id}/duplicate`);
-      toast({ text: "Copy created. Every detail in it needs confirming again." });
-      go(`/draft/${d.id}/parties`);
+      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it." });
+      go(`/draft/${d.id}/terms`);
     } catch (e) {
       toast({ text: errorText(e), bad: true });
     }
@@ -72,19 +79,14 @@ export default function DraftsPage() {
             <div className="grow">
               <div className="title">{r.title}</div>
               <div className="small muted">
-                Edited {timeAgo(r.updated_at)} ·{" "}
-                {r.complete ? (
-                  <span className="badge ok">Ready to export</span>
-                ) : (
-                  <span className="badge warn">{r.open_items} item(s) to finish</span>
-                )}
+                <StatusBadge p={r.progress} /> · edited {timeAgo(r.updated_at)}
               </div>
             </div>
-            <button className="primary small" onClick={() => go(`/draft/${r.id}/review`)}>
-              Open
+            <button className="primary small" onClick={() => go(`/draft/${r.id}/${r.progress.state === "in_progress" ? "parties" : "review"}`)}>
+              {r.progress.state === "created" ? "Open" : "Continue"}
             </button>
-            <button className="small" onClick={() => duplicate(r.id)} title="Duplicate">
-              Duplicate
+            <button className="small" onClick={() => duplicate(r.id)} aria-label={`Renew ${r.title}`}>
+              Renew
             </button>
             <button className="small danger" onClick={() => remove(r)} aria-label={`Delete ${r.title}`}>
               Delete

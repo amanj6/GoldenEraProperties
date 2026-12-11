@@ -125,10 +125,22 @@ def test_accept_requires_explicit_action_and_conflicts_never_overwrite(make_clie
     d = r.json()
     assert d["data"]["fields"]["dewa_premises_no"]["v"] == first["value"]
     assert d["data"]["fields"]["dewa_premises_no"]["src"]["type"] == "document"
-    assert not d["status"]["fields"]["dewa_premises_no"]  # still needs confirmation
+    # The other document's different value is still an open conflict until dismissed,
+    # and it blocks the final sign-off with a pointer to the field.
+    assert "dewa_premises_no" in {x["field"] for x in d["issues"]["conflicts"]}
+    rv = c.get(f"/api/drafts/{d['id']}/review").json()
+    assert any(b["kind"] == "conflict" and b["target"] == "dewa_premises_no" for b in rv["blockers"])
     r = c.post(f"/api/drafts/{d['id']}/suggestions/{second['id']}/accept", json={"revision": d["revision"]})
     assert r.status_code == 409  # conflict: asks instead of overwriting
     assert c.get(f"/api/drafts/{d['id']}").json()["data"]["fields"]["dewa_premises_no"]["v"] == first["value"]
+    # Dismissing the other suggestion settles the conflict.
+    data = c.get(f"/api/drafts/{d['id']}").json()
+    for x in data["data"]["suggestions"]:
+        if x["id"] == second["id"]:
+            x["status"] = "rejected"
+    d2 = c.put(f"/api/drafts/{d['id']}", json={"revision": data["revision"], "data": data["data"]}).json()
+    assert "dewa_premises_no" not in {x["field"] for x in d2["issues"]["conflicts"]}
+    d = d2
     # The user may correct the value while accepting.
     tenant = next(s for s in d["data"]["suggestions"] if s["field"] == "tenant_name")
     r = c.post(f"/api/drafts/{d['id']}/suggestions/{tenant['id']}/accept",

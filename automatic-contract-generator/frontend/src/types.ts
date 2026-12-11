@@ -118,27 +118,23 @@ export interface DraftData {
   page3: { mode: "note" | "lines" | "blank"; lines: string[] };
   suggestions: Suggestion[];
   uploads: any[];
-  confirm: Record<string, string>;
+  addendum?: { pack: string | null };
 }
 
 export interface Issues {
-  complete: boolean;
+  ready: boolean;
   missing: { field: string; label: string; section: string }[];
-  unconfirmed: { field: string; label: string; section: string }[];
   invalid: { field: string; label: string; message: string; section: string }[];
   clauses: { clause: string; title: string; message: string }[];
-  sections_unreviewed: string[];
   conflicts: { field: string; label: string; current: any; values: any[] }[];
   warnings: { field: string; message: string }[];
-  fit?: { field: string; label: string; message: string }[];
-  can_export_final?: boolean;
 }
 
-export interface DraftStatus {
-  fields: Record<string, boolean>;
-  clauses: Record<string, boolean>;
-  inventory: boolean;
-  sections: Record<string, boolean>;
+export interface Progress {
+  state: "in_progress" | "ready" | "created" | "changed";
+  open_items: number;
+  signed_at: string | null;
+  changed: number;
 }
 
 export interface Draft {
@@ -147,8 +143,43 @@ export interface Draft {
   revision: number;
   updated_at: string;
   data: DraftData;
-  status: DraftStatus;
   issues: Issues;
+  progress: Progress;
+}
+
+export interface ReviewItem {
+  section: "parties" | "property" | "terms" | "addendum";
+  key: string;
+  label: string;
+  value: string;
+  target: string;
+  multiline: boolean;
+  source: null | { label: string; page: number; edited: boolean; excerpt: string | null; match: string | null };
+}
+
+export interface Blocker {
+  kind: "missing" | "invalid" | "clause" | "conflict" | "fit";
+  section: string;
+  target: string;
+  message: string;
+  values?: any[];
+}
+
+export interface Review {
+  revision: number;
+  items: ReviewItem[];
+  sections: Record<string, string>;
+  blockers: Blocker[];
+  warnings: { field: string; message: string }[];
+  ready: boolean;
+  complete: boolean;
+  review_hash: string;
+  addendum_pages: number;
+  signoff: {
+    signed: boolean;
+    at: string | null;
+    changed: { key: string; label: string; section: string; target: string; before: string; after: string }[];
+  };
 }
 
 export interface PersonProfile {
@@ -175,18 +206,17 @@ export interface PropertyProfile {
 export const SECTION_LABEL: Record<string, string> = {
   parties: "People",
   property: "Property",
-  terms: "Tenancy terms & payment",
-  addendum: "Addendum & inventory",
+  terms: "Dates, rent & payment",
+  addendum: "Additional terms",
 };
 
 export const STEPS = [
-  { key: "intake", label: "Start" },
-  { key: "parties", label: "People" },
-  { key: "property", label: "Property" },
-  { key: "terms", label: "Terms" },
-  { key: "addendum", label: "Addendum" },
-  { key: "review", label: "Review" },
-  { key: "export", label: "Export" },
+  { key: "intake", label: "Documents", short: "Docs" },
+  { key: "parties", label: "People", short: "People" },
+  { key: "property", label: "Property", short: "Property" },
+  { key: "terms", label: "Dates & rent", short: "Terms" },
+  { key: "addendum", label: "Additional terms", short: "Terms+" },
+  { key: "review", label: "Review & create", short: "Review" },
 ] as const;
 export type StepKey = (typeof STEPS)[number]["key"];
 

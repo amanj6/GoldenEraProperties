@@ -8,7 +8,7 @@ import { useWizard } from "./ctx";
 import FieldInput from "./FieldInput";
 
 export default function StepProperty() {
-  const { draft, update, action, setField, isConfirmed } = useWizard();
+  const { draft, update, action, setField } = useWizard();
   const toast = useToast();
   const confirm = useConfirm();
   const [props, setProps] = useState<PropertyProfile[]>([]);
@@ -95,7 +95,7 @@ export default function StepProperty() {
         <div className="field" style={{ marginBottom: 14 }}>
           <span className="lbl">
             Property usage (tick one)
-            {usage && (isConfirmed("property_usage") ? <span className="badge ok">✓ confirmed</span> : <span className="badge">not confirmed</span>)}
+
           </span>
           <Choice
             name="usage"

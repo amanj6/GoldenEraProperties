@@ -376,7 +376,7 @@ def _watermark(page: pymupdf.Page, fonts: Fonts) -> None:
     m = pymupdf.Matrix(1, 0, 0, 1, 0, 0).prerotate(-35)
     page.insert_text(pymupdf.Point(c.x - tl / 2, c.y + size / 3), text, fontsize=size,
                      fontname=fonts.bold_name, color=RED, fill_opacity=0.18, morph=(c, m))
-    page.insert_text((28, 22), "INCOMPLETE DRAFT: information is missing or unconfirmed (see the app). "
+    page.insert_text((28, 22), "INCOMPLETE DRAFT: not complete or not signed off in the app. "
                      "Not for signing.", fontsize=8, fontname=fonts.bold_name, color=RED)
 
 
@@ -439,8 +439,21 @@ def _add_usage_radios(doc: pymupdf.Document, page: pymupdf.Page, tmap: TemplateM
         doc.xref_set_key(parent, "Ff", str(49152))  # radio + no-toggle-to-off
 
 
+NOT_SYNCED = ("Changes made inside this file are not copied back into the app. To change the contract, "
+              "edit it in the app and download it again.")
+
+
+def stamp_text(stamp: dict | None) -> str:
+    if not stamp:
+        return ""
+    s = f"Draft version {stamp.get('revision')}"
+    if stamp.get("signed_at"):
+        s += f", signed off in the app {stamp['signed_at']}"
+    return s
+
+
 def render(data: dict, mode: str = "print", draft_watermark: bool = False,
-           tmap: TemplateMap = CURRENT) -> RenderResult:
+           tmap: TemplateMap = CURRENT, stamp: dict | None = None) -> RenderResult:
     if mode not in ("print", "editable"):
         raise ValueError(mode)
     fonts = Fonts.print_fonts() if mode == "print" else Fonts.widget_fonts()
@@ -526,7 +539,8 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
         cat = doc.pdf_catalog()
         doc.xref_set_key(cat, "AcroForm/NeedAppearances", "false")
     doc.set_metadata({"title": "Tenancy contract draft", "producer": "Golden Era contract generator",
-                      "creator": "Golden Era contract generator", "author": "", "subject": "", "keywords": ""})
+                      "creator": "Golden Era contract generator", "author": "", "subject": NOT_SYNCED,
+                      "keywords": stamp_text(stamp)})
     if mode == "print":
         doc.subset_fonts()
     buf = io.BytesIO()
