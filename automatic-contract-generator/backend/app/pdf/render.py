@@ -290,20 +290,40 @@ class AddendumLayout:
             self.items.append(Placed(self.page, "rule", L, self.y, [], width=R - L, height=0))
 
         header_row()
+        page_room = CONTENT_BOTTOM - (CONTENT_TOP + 22 + 16)  # a fresh page after its header lines
         for ri, row in enumerate(rows, start=1):
             wrapped = [wrap(str(c or ""), self.fonts.regular, size, w - 6) for c, w in zip(row, widths)]
             h = max(len(wl) for wl in wrapped) * lead + 5
-            if self.y + h > CONTENT_BOTTOM:
+            if self.y + h > CONTENT_BOTTOM and h <= page_room:
                 self._new_page()
                 header_row()
-            x = L
-            for ci, (wl, w) in enumerate(zip(wrapped, widths)):
-                self.items.append(Placed(self.page, "cell", x + 3, self.y + 3 + size, wl, size, width=w - 6,
-                                         name=f"{name_prefix}_{ri}_{headers[ci].lower().replace(' ', '_').replace('.', '')}",
-                                         height=h - 4))
-                x += w
-            self.y += h
-            self.items.append(Placed(self.page, "rule", L, self.y, [], width=R - L, height=0, color=(0.8, 0.8, 0.8)))
+            # A row taller than a whole page is split line by line across pages, so nothing ever
+            # runs into the signature area.
+            part = 0
+            while any(wrapped):
+                room = int((CONTENT_BOTTOM - self.y - 5) // lead)
+                if room < 1:
+                    self._new_page()
+                    header_row()
+                    continue
+                chunk = [wl[:room] for wl in wrapped]
+                wrapped = [wl[room:] for wl in wrapped]
+                ch = max(max(len(c) for c in chunk), 1) * lead + 5
+                more = any(wrapped)
+                x = L
+                for ci, (wl, w) in enumerate(zip(chunk, widths)):
+                    col = headers[ci].lower().replace(" ", "_").replace(".", "")
+                    suffix = f"_part{part + 1}" if part or more else ""
+                    self.items.append(Placed(self.page, "cell", x + 3, self.y + 3 + size, wl, size, width=w - 6,
+                                             name=f"{name_prefix}_{ri}_{col}{suffix}", height=ch - 4))
+                    x += w
+                self.y += ch
+                self.items.append(Placed(self.page, "rule", L, self.y, [], width=R - L, height=0,
+                                         color=(0.8, 0.8, 0.8)))
+                part += 1
+                if more:
+                    self._new_page()
+                    header_row()
         self.y += 8
 
     def build(self) -> int:
@@ -475,11 +495,12 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
     for p in doc:
         _setup_fonts(p, fonts)
     for key, text in vals.items():
-        if not text:
+        if not text and mode == "print":
             continue
         box = tmap.fields[key]
         page = doc[box.page]
-        size = fit_size(text, box.width - 4, fonts.regular, tmap.max_font, tmap.min_font)
+        # Blank fields still get an (empty) editable box, so they can be filled in the PDF.
+        size = fit_size(text, box.width - 4, fonts.regular, tmap.max_font, tmap.min_font) if text else tmap.max_font
         if mode == "print":
             page.insert_text((box.x0 + 2, box.line_y - 2.4), text, fontsize=size, fontname=fonts.reg_name, color=INK)
         else:

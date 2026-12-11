@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Choice } from "../components/ui";
-import { formatAED, formatMoneyInput, parseMoney, todayISO } from "../format";
+import { useEffect, useState } from "react";
+import { Choice, useToast } from "../components/ui";
+import { formatAED, formatDate, formatMoneyInput, parseMoney, todayISO } from "../format";
 import { useWizard } from "./ctx";
 import FieldInput from "./FieldInput";
+import { defaultInterval, splitCheques, suggestEndDate } from "./termHelpers";
 
 function paymentText(p: any): string | null {
   if (p.method === "cheques") return p.cheque_count ? `${p.cheque_count} cheque${Number(p.cheque_count) === 1 ? "" : "s"}` : null;
@@ -12,12 +13,17 @@ function paymentText(p: any): string | null {
   return null;
 }
 
-function MoneyCell({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
+function MoneyCell({ value, onChange, label = "Amount" }: { value: number | null; onChange: (v: number | null) => void; label?: string }) {
   const [t, setT] = useState(formatMoneyInput(value));
+  // Follow changes made elsewhere (a split, an undo) without disturbing what is being typed.
+  useEffect(() => {
+    if (parseMoney(t) !== value) setT(formatMoneyInput(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
   const p = parseMoney(t);
   return (
     <input
-      aria-label="Amount"
+      aria-label={label}
       inputMode="decimal"
       placeholder="AED"
       className={p === "invalid" ? "invalid" : ""}
@@ -31,12 +37,83 @@ function MoneyCell({ value, onChange }: { value: number | null; onChange: (v: nu
   );
 }
 
+function SplitCheques() {
+  const { draft, update } = useWizard();
+  const toast = useToast();
+  const f = draft.data.fields;
+  const pay = draft.data.payment;
+  const base = typeof f.contract_value?.v === "number" ? f.contract_value.v : typeof f.annual_rent?.v === "number" ? f.annual_rent.v : null;
+  const [total, setTotal] = useState<number | null>(base);
+  const [count, setCount] = useState<number>(Number(pay.cheque_count) || 4);
+  const [first, setFirst] = useState<string>(f.start_date?.v || "");
+  const [gap, setGap] = useState<number>(defaultInterval(Number(pay.cheque_count) || 4));
+  const rows = total ? splitCheques(total, count, first, gap) : [];
+  return (
+    <div className="split-box">
+      <strong>Split an amount into cheques</strong>
+      <div className="grid4">
+        <label className="field">
+          <span className="lbl">Total to split</span>
+          <MoneyCell value={total} onChange={setTotal} label="Total to split" />
+        </label>
+        <label className="field">
+          <span className="lbl">Number of cheques</span>
+          <input
+            inputMode="numeric"
+            value={count || ""}
+            onChange={(e) => {
+              const n = Number(e.target.value.replace(/\D/g, "").slice(0, 2)) || 0;
+              setCount(n);
+              setGap(defaultInterval(n));
+            }}
+          />
+        </label>
+        <label className="field">
+          <span className="lbl">First cheque date</span>
+          <input type="date" value={first} onChange={(e) => setFirst(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="lbl">Every</span>
+          <select value={gap} onChange={(e) => setGap(Number(e.target.value))}>
+            {[1, 2, 3, 4, 6, 12].map((m) => (
+              <option key={m} value={m}>
+                {m} month{m === 1 ? "" : "s"}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {rows.length > 0 && (
+        <p className="small muted">
+          {rows.length} × about {formatAED(rows[rows.length - 1].amount)}
+          {rows[0].amount !== rows[rows.length - 1].amount ? ` (first cheque ${formatAED(rows[0].amount)} to make it add up)` : ""}, from {formatDate(rows[0].date) || "no date"}.
+        </p>
+      )}
+      <button
+        className="small"
+        disabled={!rows.length}
+        onClick={() => {
+          const before = pay.schedule;
+          update((d) => void (d.payment.schedule = rows));
+          toast({
+            text: `${rows.length} rows created. Check and edit them below.`,
+            action: before.length ? { label: "Undo", fn: () => update((d) => void (d.payment.schedule = before)) } : undefined,
+          });
+        }}
+      >
+        {pay.schedule.length ? "Replace the rows below" : "Create the rows"}
+      </button>
+    </div>
+  );
+}
+
 export default function StepTerms() {
   const { draft, update, setField } = useWizard();
   const f = draft.data.fields;
   const pay = draft.data.payment;
   const rent = f.annual_rent?.v;
   const value = f.contract_value?.v;
+  const endSuggestion = suggestEndDate(f.start_date?.v || "");
 
   const setPay = (patch: any) =>
     update((d) => {
@@ -61,7 +138,14 @@ export default function StepTerms() {
             )}
           </div>
           <FieldInput fkey="start_date" />
-          <FieldInput fkey="end_date" />
+          <div>
+            <FieldInput fkey="end_date" />
+            {endSuggestion && endSuggestion !== f.end_date?.v && (
+              <button className="small ghost suggest-chip" onClick={() => setField("end_date", endSuggestion)}>
+                Suggestion: {formatDate(endSuggestion)} (one year less a day). Use it
+              </button>
+            )}
+          </div>
         </div>
         <p className="small muted">The signature dates on the form and addendum are left blank for the parties to fill in.</p>
       </div>
@@ -87,6 +171,7 @@ export default function StepTerms() {
         <h2>Mode of payment</h2>
         <Choice
           name="paym"
+          label="Mode of payment"
           value={pay.method}
           onChange={(v) => setPay({ method: v })}
           options={[
@@ -119,10 +204,11 @@ export default function StepTerms() {
         <FieldInput fkey="payment_mode" help="This exact text is printed in “Mode of Payment”. It's set from the options above, and you can edit it." />
         <p className="small muted" style={{ margin: 0 }}>These are just options. They don't say which payment methods are allowed.</p>
         <details>
-          <summary>Optional: cheque or payment schedule (supplementary)</summary>
+          <summary>Optional: cheque or payment schedule{pay.schedule.length ? ` (${pay.schedule.length} rows)` : ""}</summary>
           <p className="small muted">
-            Kept with the draft for your reference. It's only added to the addendum if you tick the box below. Nothing is worked out for you.
+            Kept with the draft for your reference. It's only printed in the addendum if you tick the box below.
           </p>
+          <SplitCheques />
           {pay.schedule.map((r, i) => (
             <div key={i} className="erow" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 2fr auto", gap: 8, marginBottom: 8 }}>
               <input type="date" aria-label="Date" value={r.date || ""} onChange={(e) => update((d) => void (d.payment.schedule[i].date = e.target.value))} />
@@ -139,7 +225,11 @@ export default function StepTerms() {
           {pay.schedule.length > 0 && (
             <p className="small">
               Schedule total: <strong>{formatAED(scheduleTotal)}</strong>
-              {typeof value === "number" && scheduleTotal !== value && <span className="muted"> (differs from the contract value {formatAED(value)}; for your information only)</span>}
+              {typeof value === "number" && scheduleTotal !== value && (
+                <span className="badge warn" style={{ marginLeft: 6 }}>
+                  {scheduleTotal > value ? `${formatAED(scheduleTotal - value)} more` : `${formatAED(value - scheduleTotal)} less`} than the contract value ({formatAED(value)})
+                </span>
+              )}
             </p>
           )}
           <label className="check">

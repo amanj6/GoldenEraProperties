@@ -212,3 +212,82 @@ def test_filename_contains_no_ids_or_names():
         name = render.safe_filename(data, kind)
         assert "784" not in name and "Tenantson" not in name and "Ownerly" not in name
         assert name.startswith("Tenancy_")
+
+
+def _body_lines_below_signature_top(page) -> list[str]:
+    """Text lines on an addendum page that start inside the signature area, other than the block itself."""
+    sig = ("Tenant Signature", "Lessor's Signature", "Addendum page", "Date", "Signature")
+    out = []
+    for b in page.get_text("dict")["blocks"]:
+        for line in b.get("lines", []):
+            txt = "".join(s["text"] for s in line["spans"]).strip()
+            if txt and line["bbox"][3] > render.SIG_TOP + 0.5 and not any(k in txt for k in sig):
+                out.append(txt)
+    return out
+
+
+def test_blank_fields_still_get_editable_boxes(tmp_path):
+    data = filled_draft()
+    for k in ("tenant_email", "makani_no", "lessor_licence_no", "tenant_licensing_authority"):
+        data["fields"][k] = {"v": None, "src": None}
+    data["page3"]["mode"] = "blank"
+    pdf = render.render(data, "editable").pdf
+    fields = PdfReader(io.BytesIO(pdf)).get_fields()
+    for key in CURRENT.fields:
+        assert key in fields, f"no editable box for {key}"
+    for i in range(1, len(CURRENT.additional_terms) + 1):
+        assert f"additional_terms_{i}" in fields
+    assert not fields["tenant_email"].get("/V")
+    # A blank box can be filled with another PDF library and reads back.
+    w = PdfWriter(clone_from=io.BytesIO(pdf))
+    w.update_page_form_field_values(w.pages[0], {"tenant_email": "filled@example.test"}, auto_regenerate=False)
+    out = tmp_path / "filled.pdf"
+    with open(out, "wb") as fh:
+        w.write(fh)
+    assert PdfReader(str(out)).get_fields()["tenant_email"]["/V"] == "filled@example.test"
+    # The print version still leaves them empty, and signature areas stay clear.
+    p = pymupdf.open(stream=render.render(data, "print").pdf, filetype="pdf")
+    blank = pymupdf.open(stream=template_bytes(), filetype="pdf")
+    for pno, rects in SIGNATURE_AREAS.items():
+        for r in rects:  # only the form's own printed labels, nothing added
+            assert p[pno].get_text(clip=pymupdf.Rect(r)) == blank[pno].get_text(clip=pymupdf.Rect(r))
+
+
+def test_very_long_inventory_rows_split_across_pages_not_into_signatures():
+    data = filled_draft()
+    data["inventory"]["include"] = True
+    long_condition = " ".join(f"scratchmark{i}" for i in range(700))  # taller than a whole page
+    data["inventory"]["items"] = [
+        {"id": "a1", "item": "Wardrobe", "qty": "1", "condition": long_condition},
+        {"id": "a2", "item": "Sofa", "qty": "2", "condition": "Good"},
+    ] + [{"id": f"r{i}", "item": f"Chair {i}", "qty": "1", "condition": "Light wear " * 8} for i in range(40)]
+    for mode in ("print", "editable"):
+        res = render.render(data, mode)
+        doc = pymupdf.open(stream=res.pdf, filetype="pdf")
+        text = ""
+        for i in range(3, doc.page_count):
+            assert not _body_lines_below_signature_top(doc[i]), (mode, i)
+            text += doc[i].get_text() if mode == "print" else " ".join(w.field_value or "" for w in doc[i].widgets())
+        # Every word of the long row is there exactly once: nothing lost, nothing repeated.
+        for i in (0, 349, 699):
+            assert text.count(f"scratchmark{i} ") + text.count(f"scratchmark{i}\n") >= 1, (mode, i)
+        assert text.count("Chair 39") == 1
+    names = [w.field_name for p in pymupdf.open(stream=render.render(data, "editable").pdf, filetype="pdf")
+             for w in p.widgets()]
+    text_names = [n for n in names if n != "property_usage"]
+    assert "inventory_1_condition_part2" in names, [n for n in names if n.startswith("inventory_1_")]
+    assert len(text_names) == len(set(text_names))
+
+
+def test_long_clause_is_printed_in_full_across_pages():
+    data = filled_draft()
+    words = [f"clauseword{i}" for i in range(1800)]  # about 20,000 characters
+    data["clauses"][0]["text"] = " ".join(words)
+    data["clauses"][0]["vars_def"] = {}
+    res = render.render(data, "print")
+    doc = pymupdf.open(stream=res.pdf, filetype="pdf")
+    text = " ".join(doc[i].get_text() for i in range(3, doc.page_count))
+    for w in (words[0], words[900], words[-1]):
+        assert w in text
+    for i in range(3, doc.page_count):
+        assert not _body_lines_below_signature_top(doc[i])

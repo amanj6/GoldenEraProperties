@@ -351,3 +351,25 @@ def test_long_clause_is_refused_not_cut(make_client):
     data["clauses"][0]["text"] = "Long but allowed. " * 600  # 10,800 characters
     r = c.put(f"/api/drafts/{d['id']}", json={"revision": d["revision"], "data": data})
     assert r.status_code == 200 and r.json()["data"]["clauses"][0]["text"] == data["clauses"][0]["text"]
+
+
+def test_all_formats_carry_the_same_clause_wording(make_client):
+    c = make_client()
+    d = sign_off(c, new_draft(c, filled_draft()))
+    data = d["data"]
+    clauses = [render_clause(x, data)[0] for x in data["clauses"] if x["included"]]
+    norm = lambda t: " ".join(t.split())  # noqa: E731  (line wrapping differs by format)
+    outs = {}
+    for kind in ("print", "editable", "docx"):
+        r = c.post(f"/api/drafts/{d['id']}/export/{kind}", json={"revision": d["revision"]})
+        assert r.status_code == 200
+        if kind == "print":
+            outs[kind] = norm(" ".join(pdf_text(r.content)))
+        elif kind == "editable":
+            doc = pymupdf.open(stream=r.content, filetype="pdf")
+            outs[kind] = norm(" ".join(w.field_value or "" for p in doc for w in p.widgets()))
+        else:
+            outs[kind] = norm(" ".join(p.text for p in Document(io.BytesIO(r.content)).paragraphs))
+    for t in clauses:
+        for kind, body in outs.items():
+            assert norm(t) in body, (kind, t[:60])
