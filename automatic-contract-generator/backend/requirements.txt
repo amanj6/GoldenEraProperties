@@ -1,0 +1,16 @@
+# Runtime dependencies (pinned to the versions tested).
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+python-multipart==0.0.34
+SQLAlchemy==2.1.10
+alembic==1.20.1
+psycopg[binary]==3.3.10
+argon2-cffi==25.1.0
+PyOTP==2.12.5
+qrcode==8.2
+pymupdf==2.2
+pymupdf-fonts==1.0.5
+python-docx==1.2.0
+pillow==13.0.0
+pytesseract==0.3.13

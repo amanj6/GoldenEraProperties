@@ -1,0 +1,65 @@
+"""Administrator commands, run on the server.
+
+    python -m app.cli check-config        # production configuration checks
+    python -m app.cli reset-password EMAIL  # set a new password (prompts, not echoed)
+    python -m app.cli disable-mfa EMAIL     # if the authenticator phone is lost
+    python -m app.cli verify-template       # SHA-256/page checks of the blank form
+"""
+from __future__ import annotations
+
+import getpass
+import sys
+
+from sqlalchemy import delete, select
+
+from . import auth, config
+from .db import AuthSession, User, get_db, migrate
+
+
+def _user(db, email):
+    u = db.scalar(select(User).where(User.email == email.strip().lower()))
+    if u is None:
+        sys.exit("No account with that email.")
+    return u
+
+
+def main(argv: list[str]) -> None:
+    if not argv:
+        sys.exit(__doc__)
+    cmd = argv[0]
+    if cmd == "check-config":
+        probs = config.settings.production_problems()
+        print("OK" if not probs else "\n".join(f"- {p}" for p in probs))
+        sys.exit(1 if probs else 0)
+    if cmd == "verify-template":
+        from .pdf.template_map import CURRENT, template_bytes
+
+        template_bytes()
+        print(f"OK: {CURRENT.version} sha256={CURRENT.sha256}")
+        return
+    migrate()
+    db = next(get_db())
+    if cmd == "reset-password" and len(argv) == 2:
+        u = _user(db, argv[1])
+        pw = getpass.getpass("New password: ")
+        if pw != getpass.getpass("Repeat: "):
+            sys.exit("Passwords differ.")
+        prob = auth.password_problem(pw)
+        if prob:
+            sys.exit(prob)
+        u.password_hash = auth.hash_password(pw)
+        u.failed_logins, u.locked_until = 0, None
+        db.execute(delete(AuthSession).where(AuthSession.user_id == u.id))
+        db.commit()
+        print("Password changed; all devices signed out.")
+    elif cmd == "disable-mfa" and len(argv) == 2:
+        u = _user(db, argv[1])
+        u.mfa_enabled, u.mfa_secret = False, None
+        db.commit()
+        print("Two-step sign-in turned off.")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
