@@ -9,7 +9,7 @@ function bound(source: string, d: DraftData): string | null {
   if (source === "furnishing") return FURN[d.property.furnishing] ?? null;
   if (source === "property_usage") {
     const v = d.fields.property_usage?.v;
-    return v ? String(v).toUpperCase() : null;
+    return v ? String(v).toLowerCase() : null;
   }
   if (source === "security_deposit") {
     const v = d.fields.security_deposit?.v;

@@ -54,13 +54,29 @@ def verify_password(pw: str, hashed: str) -> bool:
 
 
 def password_problem(pw: str) -> str | None:
-    if len(pw) < 10:
-        return "Use at least 10 characters."
+    """Any password the owner chooses is accepted, simple or complex. Guessing is slowed by the
+    sign-in rate limits and the 15-minute lock after repeated wrong attempts."""
+    if not pw:
+        return "Enter a password."
     if len(pw) > 200:
         return "That password is too long."
-    if pw.lower() == pw or pw.upper() == pw or not any(c.isdigit() for c in pw):
-        return "Use a mix of upper- and lower-case letters and at least one number."
     return None
+
+
+# --- recovery code (password reset without email) ------------------------------------
+
+_RC_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to misread
+
+
+def normalise_recovery(code: str) -> str:
+    return "".join(c for c in code.upper() if c.isalnum())
+
+
+def new_recovery_code() -> tuple[str, str]:
+    """A 16-character code shown once (about 80 bits), and the hash that is stored."""
+    raw = "".join(secrets.choice(_RC_ALPHABET) for _ in range(16))
+    shown = "-".join(raw[i:i + 4] for i in range(0, 16, 4))
+    return shown, _ph.hash(raw)
 
 
 # --- simple in-memory rate limiting (per process) -------------------------------

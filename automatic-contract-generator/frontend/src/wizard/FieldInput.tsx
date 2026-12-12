@@ -23,15 +23,16 @@ export function SourceTag({ fkey }: { fkey: string }) {
   const v = draft.data.fields[fkey]?.v;
   if (!src || v === null || v === undefined || v === "") return null;
   if (src.type === "manual") return null;
-  const conf = typeof src.confidence === "number" ? Math.round(src.confidence * 100) : null;
+  const unsure = typeof src.confidence === "number" && src.confidence < 0.75;
   return (
     <div className="src">
       From {src.label}
       {src.page ? `, page ${src.page}` : ""}
-      {conf !== null && (
+      {src.read ? ` (${src.read})` : ""}
+      {unsure && (
         <>
           {" · "}
-          <span className={conf < 75 ? "badge warn" : "badge"}>{conf < 75 ? `low confidence ${conf}%` : `${conf}% confidence`}</span>
+          <span className="badge warn">check this</span>
         </>
       )}
       {src.edited ? " · edited by you" : ""}
@@ -48,7 +49,7 @@ export function useAcceptSuggestion() {
       action((revision, id) => api.post(`/api/drafts/${id}/suggestions/${s.id}/accept`, { revision, value: edited ?? null, overwrite }));
     try {
       await run(false);
-      toast({ text: `${FIELD[s.field].label} filled in. Check it in Review.` });
+      toast({ text: `${FIELD[s.field].label} filled in from the document.` });
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.detail?.overwrites) {
         const ok = await confirm({
@@ -72,7 +73,6 @@ export function SuggestionCard({ s, conflict }: { s: Suggestion; conflict?: bool
   const accept = useAcceptSuggestion();
   const f = FIELD[s.field];
   const [val, setVal] = useState<string>(f.kind === "money" ? formatMoneyInput(s.value) : s.value ?? "");
-  const conf = Math.round(s.confidence * 100);
   const dismiss = () =>
     update((d) => {
       d.suggestions = d.suggestions.map((x) => (x.id === s.id ? { ...x, status: "rejected" } : x));
@@ -83,13 +83,14 @@ export function SuggestionCard({ s, conflict }: { s: Suggestion; conflict?: bool
       <div className="row between small">
         <strong>{f.label}</strong>
         <span className="row" style={{ gap: 4 }}>
-          {s.unreadable ? <span className="badge bad">unreadable</span> : s.low_confidence ? <span className="badge warn">low confidence {conf}%</span> : <span className="badge">{conf}%</span>}
+          {s.unreadable ? <span className="badge bad">couldn't read</span> : s.low_confidence ? <span className="badge warn">check carefully</span> : null}
           {conflict && <span className="badge bad">conflict</span>}
           {s.status === "accepted" && <span className="badge ok">in use</span>}
         </span>
       </div>
       <div className="src">
-        {s.source}, page {s.page} · {s.method === "pdf-text" ? "digital text" : "photo/scan OCR"}
+        {s.where ? `${s.where}. ` : ""}
+        {s.source}, page {s.page} · {s.read || (s.method === "pdf-text" ? "digital text" : "photo/scan OCR")}
       </div>
       {s.snippet && <div className="src mono">“{s.snippet}”</div>}
       {s.note && <div className="src">{s.note}</div>}
@@ -127,7 +128,7 @@ export default function FieldInput({
   disabled?: boolean;
   help?: string;
 }) {
-  const { draft, server, setField, isConfirmed } = useWizard();
+  const { draft, server, setField } = useWizard();
   const f = FIELD[fkey];
   const v = draft.data.fields[fkey]?.v ?? null;
   const [moneyText, setMoneyText] = useState(f.kind === "money" ? formatMoneyInput(v) : "");
@@ -146,7 +147,6 @@ export default function FieldInput({
   if (v !== null && v !== "") values.add(JSON.stringify(v));
   const conflict = values.size > 1;
   const id = `f-${fkey}`;
-  const filled = v !== null && v !== "";
 
   let input;
   if (f.kind === "money") {
@@ -189,8 +189,7 @@ export default function FieldInput({
     <div className="field">
       <label className="lbl" htmlFor={id}>
         {label || f.label}
-        {filled && (isConfirmed(fkey) ? <span className="badge ok">✓ confirmed</span> : <span className="badge">not confirmed</span>)}
-        {conflict && <span className="badge bad">conflicting values</span>}
+        {conflict && <span className="badge bad">documents disagree</span>}
       </label>
       {input}
       {f.kind === "date" && v && <div className="help">{formatDate(v)}</div>}

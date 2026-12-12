@@ -44,6 +44,7 @@ export function PersonForm({
     <div className="stack">
       <Choice
         name="pkind"
+        label="Person or company"
         value={kind}
         onChange={setKind}
         options={[

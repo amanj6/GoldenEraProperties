@@ -8,7 +8,7 @@ import { useWizard } from "./ctx";
 import FieldInput from "./FieldInput";
 
 export default function StepProperty() {
-  const { draft, update, action, setField, isConfirmed } = useWizard();
+  const { draft, update, action, setField } = useWizard();
   const toast = useToast();
   const confirm = useConfirm();
   const [props, setProps] = useState<PropertyProfile[]>([]);
@@ -95,10 +95,11 @@ export default function StepProperty() {
         <div className="field" style={{ marginBottom: 14 }}>
           <span className="lbl">
             Property usage (tick one)
-            {usage && (isConfirmed("property_usage") ? <span className="badge ok">✓ confirmed</span> : <span className="badge">not confirmed</span>)}
+
           </span>
           <Choice
             name="usage"
+            label="Property usage"
             value={usage}
             onChange={(v) => setField("property_usage", v)}
             options={[
@@ -124,7 +125,7 @@ export default function StepProperty() {
         <p className="small muted" style={{ margin: 0 }}>These aren't on the form. They're used in the addendum only if you choose.</p>
         <div>
           <span className="lbl">Furnishing</span>
-          <Choice name="furn" value={pr.furnishing} onChange={(v) => update((d) => void (d.property.furnishing = v as any))} options={FURNISHING_OPTIONS as any} />
+          <Choice name="furn" label="Furnishing" value={pr.furnishing} onChange={(v) => update((d) => void (d.property.furnishing = v as any))} options={FURNISHING_OPTIONS as any} />
           {pr.furnishing === "unknown" && <div className="help">Not confirmed yet. The addendum won't describe the unit as furnished or unfurnished until you choose.</div>}
         </div>
         <details open={pr.utilities.length > 0}>

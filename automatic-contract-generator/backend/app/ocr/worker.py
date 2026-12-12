@@ -3,7 +3,10 @@
 Runs in its own process (with CPU/memory limits set by the parent where the OS
 supports it) so a malformed file can't take the web server down. Prints JSON:
 {"pages": [{"page": 1, "method": "pdf-text"|"ocr", "rotation": 0,
-            "lines": [{"text": str, "conf": float}]}]} or {"error": str}.
+            "lines": [{"text": str, "conf": float}],
+            "size": [w, h], "words": [[x0, y0, x1, y1, text, conf], ...]}]} or {"error": str}.
+Word boxes are in page points for digital PDFs and in pixels for OCR (the template
+reader fits its own scale, so the unit doesn't matter).
 Never prints document text anywhere except that JSON on stdout.
 """
 from __future__ import annotations
@@ -19,7 +22,7 @@ TESSERACT = os.environ.get("TESSERACT_CMD", "tesseract")
 OCR_TIMEOUT = int(os.environ.get("OCR_TIMEOUT_S", "60"))
 
 
-def _ocr_image(img) -> tuple[list[dict], int]:
+def _ocr_image(img) -> tuple[list[dict], int, list, list]:
     import pytesseract
     from PIL import Image, ImageOps
 
@@ -50,6 +53,7 @@ def _ocr_image(img) -> tuple[list[dict], int]:
     data = pytesseract.image_to_data(img, lang="eng", config="--psm 3", timeout=OCR_TIMEOUT,
                                      output_type=pytesseract.Output.DICT)
     lines: dict[tuple, list] = {}
+    words = []
     for i, word in enumerate(data["text"]):
         if not word or not word.strip():
             continue
@@ -58,13 +62,15 @@ def _ocr_image(img) -> tuple[list[dict], int]:
             continue
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         lines.setdefault(key, []).append((data["left"][i], word, conf))
+        x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
+        words.append([x, y, x + w, y + h, word, round(conf / 100.0, 3)])
     out = []
     for key in sorted(lines):
-        words = sorted(lines[key])
-        text = " ".join(w for _, w, _ in words)
-        conf = sum(c for *_, c in words) / len(words) / 100.0
+        line_words = sorted(lines[key])
+        text = " ".join(w for _, w, _ in line_words)
+        conf = sum(c for *_, c in line_words) / len(line_words) / 100.0
         out.append({"text": text, "conf": round(conf, 3)})
-    return out, rotation
+    return out, rotation, words, list(img.size)
 
 
 def extract(path: str, kind: str) -> dict:
@@ -81,13 +87,19 @@ def extract(path: str, kind: str) -> dict:
         for p in doc:
             text = p.get_text("text") or ""
             if len(text.strip()) >= 40:
-                lines = [{"text": t.strip(), "conf": 0.99} for t in text.splitlines() if t.strip()]
-                pages.append({"page": p.number + 1, "method": "pdf-text", "rotation": 0, "lines": lines})
+                # Digital text is read exactly; "conf" here is the read quality, not how sure
+                # we are that a value belongs to a field (that is decided by the parser).
+                lines = [{"text": t.strip(), "conf": 1.0} for t in text.splitlines() if t.strip()]
+                words = [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2), w[4], 1.0]
+                         for w in p.get_text("words")]
+                pages.append({"page": p.number + 1, "method": "pdf-text", "rotation": 0, "lines": lines,
+                              "size": [round(p.rect.width, 2), round(p.rect.height, 2)], "words": words})
             else:
                 pix = p.get_pixmap(dpi=300)
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
-                lines, rot = _ocr_image(img)
-                pages.append({"page": p.number + 1, "method": "ocr", "rotation": rot, "lines": lines})
+                lines, rot, words, size = _ocr_image(img)
+                pages.append({"page": p.number + 1, "method": "ocr", "rotation": rot, "lines": lines,
+                              "size": size, "words": words})
         doc.close()
     else:
         from PIL import Image
@@ -101,8 +113,8 @@ def extract(path: str, kind: str) -> dict:
             frames = getattr(img, "n_frames", 1)
             if frames > 1:
                 return {"error": "Animated or multi-frame images aren't supported."}
-            lines, rot = _ocr_image(img.copy())
-        pages.append({"page": 1, "method": "ocr", "rotation": rot, "lines": lines})
+            lines, rot, words, size = _ocr_image(img.copy())
+        pages.append({"page": 1, "method": "ocr", "rotation": rot, "lines": lines, "size": size, "words": words})
     return {"pages": pages}
 
 

@@ -16,8 +16,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import auth, domain
-from ..clauses import library_public
-from ..db import AuthSession, Draft, Person, Property, SavedClause, User, UserSettings, get_db
+from ..clauses import GROUPS, PACKS, library_public, sanitize_clauses, standard_from_clauses
+from ..db import AuthSession, Draft, Person, Property, SavedClause, User, UserSettings, get_db, utcnow
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -223,13 +223,65 @@ def delete_property(pid: str, user: User = Depends(auth.current_user), db: Sessi
 
 class SavedClauseIn(BaseModel):
     title: str = Field(max_length=200)
-    text: str = Field(max_length=8000)
+    text: str = Field(max_length=20000)
     sensitive: bool = False
 
 
 @router.get("/clause-library")
 def clause_library(_user: User = Depends(auth.current_user)):
-    return library_public()
+    return {"clauses": library_public(), "groups": GROUPS,
+            "packs": {k: {"label": v["label"], "inventory": v["inventory"], "clauses": v["clauses"]}
+                      for k, v in PACKS.items()}}
+
+
+# --- "my standard" additional terms ------------------------------------------------
+
+def _settings_row(db: Session, user: User) -> UserSettings:
+    row = db.get(UserSettings, user.id)
+    if row is None:
+        row = UserSettings(user_id=user.id, data=dict(DEFAULT_SETTINGS))
+        db.add(row)
+    return row
+
+
+def get_addendum_standard(db: Session, user: User) -> dict | None:
+    row = db.get(UserSettings, user.id)
+    return (row.data or {}).get("addendum_standard") if row else None
+
+
+class StandardIn(BaseModel):
+    clauses: list[dict]
+    inventory: bool = False
+
+
+@router.get("/addendum-standard")
+def read_standard(user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    return {"standard": get_addendum_standard(db, user)}
+
+
+@router.put("/addendum-standard")
+def save_standard(body: StandardIn, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    try:
+        clauses = sanitize_clauses(body.clauses[:200])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not any(c["included"] for c in clauses):
+        raise HTTPException(422, "Tick at least one clause before saving it as your standard.")
+    row = _settings_row(db, user)
+    row.data = {**(row.data or {}), "addendum_standard": {
+        "clauses": standard_from_clauses(clauses), "inventory": body.inventory,
+        "saved_at": utcnow().isoformat(timespec="seconds")}}
+    db.commit()
+    return {"standard": row.data["addendum_standard"]}
+
+
+@router.delete("/addendum-standard")
+def delete_standard(user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    row = db.get(UserSettings, user.id)
+    if row and "addendum_standard" in (row.data or {}):
+        row.data = {k: v for k, v in row.data.items() if k != "addendum_standard"}
+        db.commit()
+    return {"standard": None}
 
 
 def _clause_out(c: SavedClause) -> dict:
@@ -295,7 +347,7 @@ def write_settings(body: dict, user: User = Depends(auth.current_user), db: Sess
     if row is None:
         db.add(UserSettings(user_id=user.id, data=cur))
     else:
-        row.data = cur
+        row.data = {**(row.data or {}), **cur}  # keeps the saved standard additional terms
     db.commit()
     return cur
 
@@ -357,7 +409,8 @@ def import_account(body: dict, user: User = Depends(auth.current_user), db: Sess
         try:
             base = domain.empty_draft()
             data = domain.sanitize_incoming(base, d.get("data") or {})
-            data["confirm"] = {}  # confirmations are never restored: re-review after restore
+            data["confirm"] = {}
+            data.pop("signoff", None)  # sign-offs are never restored: review and confirm again after restore
         except Exception:
             continue
         db.add(Draft(user_id=user.id, doc_type="tenancy", title=str(d.get("title") or "Restored draft")[:200],

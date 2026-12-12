@@ -1,0 +1,85 @@
+# Automatic tests for the tenancy contract generator, on every pull request and push to main
+# that changes it. Synthetic test data only.
+name: Contract generator tests
+
+on:
+  pull_request:
+    paths:
+      - "automatic-contract-generator/**"
+      - ".github/workflows/contract-generator.yml"
+  push:
+    branches: [main]
+    paths:
+      - "automatic-contract-generator/**"
+      - ".github/workflows/contract-generator.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-generator-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: automatic-contract-generator
+
+jobs:
+  backend:
+    name: Backend (SQLite and PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: contracts_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: automatic-contract-generator/backend/requirements*.txt
+      - name: Install Tesseract (for the OCR tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd
+      - name: Install Python packages
+        run: pip install -r backend/requirements-dev.txt
+      - name: Tests on SQLite
+        working-directory: automatic-contract-generator/backend
+        run: python -m pytest -q
+      - name: Tests on PostgreSQL 16
+        working-directory: automatic-contract-generator/backend
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://ci:ci-only-password@localhost:5432/contracts_test
+        run: python -m pytest -q
+      - name: Blank form template check
+        working-directory: automatic-contract-generator/backend
+        run: python -m app.cli verify-template
+
+  frontend:
+    name: Frontend (tests and build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: automatic-contract-generator/frontend/package-lock.json
+      - name: Install
+        working-directory: automatic-contract-generator/frontend
+        run: npm ci
+      - name: Tests
+        working-directory: automatic-contract-generator/frontend
+        run: npm test
+      - name: Type check and build
+        working-directory: automatic-contract-generator/frontend
+        run: npm run build
