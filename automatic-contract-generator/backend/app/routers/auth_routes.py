@@ -33,13 +33,24 @@ class ResetRequest(BaseModel):
     email: str = Field(max_length=254)
 
 
+class RecoveryReset(BaseModel):
+    email: str = Field(max_length=254)
+    recovery_code: str = Field(max_length=64)
+    new_password: str = Field(max_length=200)
+
+
+class PasswordOnly(BaseModel):
+    password: str = Field(max_length=200)
+
+
 class ResetConfirm(BaseModel):
     token: str = Field(max_length=200)
     new_password: str = Field(max_length=200)
 
 
 def _me(user: User, s: AuthSession) -> dict:
-    return {"email": user.email, "mfa_enabled": user.mfa_enabled, "csrf_token": s.csrf_token}
+    return {"email": user.email, "mfa_enabled": user.mfa_enabled, "csrf_token": s.csrf_token,
+            "has_recovery_code": bool(user.recovery_hash)}
 
 
 @router.get("/status")
@@ -56,6 +67,7 @@ def status(request: Request, db: Session = Depends(get_db)):
         "ocr_available": ocr_available(),
         "secure_origin": config.settings.secure_cookies,
         "production": config.settings.is_production,
+        "email_reset": bool(config.settings.smtp_host and config.settings.smtp_from),
     }
 
 
@@ -73,11 +85,13 @@ def register(body: Credentials, request: Request, response: Response, db: Sessio
         raise HTTPException(422, problem)
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "An account with this email already exists.")
-    user = User(email=email, password_hash=auth.hash_password(body.password))
+    code, code_hash = auth.new_recovery_code()
+    user = User(email=email, password_hash=auth.hash_password(body.password), recovery_hash=code_hash)
     db.add(user)
     db.commit()
     s = auth.create_session(db, user, request, response)
-    return _me(user, s)
+    # Shown once, so the owner can reset the password later without email.
+    return {**_me(user, s), "recovery_code": code}
 
 
 @router.post("/login")
@@ -210,9 +224,51 @@ def reset_request(body: ResetRequest, request: Request, db: Session = Depends(ge
     if delivered == "dev-file":
         msg += " (Development mode: the link was saved in data/dev-mail on the server.)"
     if delivered == "not-configured":
-        msg = ("Email isn't set up on this server, so no link could be sent. Ask the administrator to run the "
-               "reset command described in the README.")
+        msg = ("Email isn't set up on this server, so no link could be sent. Use your recovery code instead, "
+               "or ask whoever runs the server to run the reset command in the README.")
     return {"message": msg}
+
+
+@router.post("/reset/recovery")
+def reset_with_recovery(body: RecoveryReset, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Forgot password, without email: the email plus the recovery code sets a new password.
+    The code is single-use: a new one is issued and shown straight away."""
+    email = body.email.strip().lower()
+    auth.rate_limit(f"recovery-ip:{auth.client_ip(request)}", 10, 3600)
+    auth.rate_limit(f"recovery-email:{email}", 10, 86400)
+    user = db.scalar(select(User).where(User.email == email))
+    code = auth.normalise_recovery(body.recovery_code)
+    ok = bool(user and user.recovery_hash and auth.verify_password(code, user.recovery_hash))
+    if not user or not user.recovery_hash:
+        auth.verify_password(code, auth._DUMMY_HASH)  # keep timing similar
+    if not ok:
+        raise HTTPException(400, "That email and recovery code don't match. Check the code (letters and numbers, "
+                                 "dashes optional) or use the emailed link instead.")
+    problem = auth.password_problem(body.new_password)
+    if problem:
+        raise HTTPException(422, problem)
+    new_code, new_hash = auth.new_recovery_code()
+    user.password_hash = auth.hash_password(body.new_password)
+    user.recovery_hash = new_hash
+    user.failed_logins = 0
+    user.locked_until = None
+    db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+    db.commit()
+    if user.mfa_enabled:  # the code replaces the password, not the two-step check
+        return {"signed_in": False, "recovery_code": new_code}
+    s = auth.create_session(db, user, request, response)
+    return {"signed_in": True, "recovery_code": new_code, **_me(user, s)}
+
+
+@router.post("/recovery-code")
+def regenerate_recovery(body: PasswordOnly, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """Make a new recovery code (the old one stops working). Needs the current password."""
+    auth.rate_limit(f"recovery-new:{user.id}", 10, 3600)
+    if not auth.verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "Your password is wrong.")
+    code, user.recovery_hash = auth.new_recovery_code()
+    db.commit()
+    return {"recovery_code": code}
 
 
 @router.post("/reset/confirm")

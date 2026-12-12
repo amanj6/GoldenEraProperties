@@ -3,6 +3,7 @@
     python -m app.cli check-config        # production configuration checks
     python -m app.cli reset-password EMAIL  # set a new password (prompts, not echoed)
     python -m app.cli disable-mfa EMAIL     # if the authenticator phone is lost
+    python -m app.cli new-recovery-code EMAIL  # print a fresh recovery code (old one stops working)
     python -m app.cli verify-template       # SHA-256/page checks of the blank form
 """
 from __future__ import annotations
@@ -57,6 +58,11 @@ def main(argv: list[str]) -> None:
         u.mfa_enabled, u.mfa_secret = False, None
         db.commit()
         print("Two-step sign-in turned off.")
+    elif cmd == "new-recovery-code" and len(argv) == 2:
+        u = _user(db, argv[1])
+        code, u.recovery_hash = auth.new_recovery_code()
+        db.commit()
+        print(f"New recovery code: {code}\nKeep it somewhere safe. The old code no longer works.")
     else:
         sys.exit(__doc__)
 

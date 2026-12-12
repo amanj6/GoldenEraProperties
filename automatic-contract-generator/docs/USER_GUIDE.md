@@ -4,12 +4,16 @@ This is the everyday guide. For setup and hosting, see the [README](../README.md
 
 ## First time
 
-1. Open the app's address on the laptop or the iPhone. The first visit asks you to create the account:
-   use a long password you don't use anywhere else.
-2. In **Settings**, turn on **two-step sign-in** and scan the QR code with an authenticator app.
-3. Optionally, in Settings, choose the default contract date (today, or blank) and how page 3's
+1. Open the app's address on the laptop or the iPhone. The first visit asks you to create the account.
+   Any password is accepted, short or long. Let Safari save it in your Keychain so Face ID or Touch ID
+   fills it in.
+2. Right after, the app shows your **recovery code** (like `ABCD-EFGH-JKLM-NPQR`). Write it down or
+   keep it in Notes. It is shown only once, and it is how you get back in if you forget the password.
+3. Optionally, in **Settings**, turn on **two-step sign-in** and scan the QR code with an authenticator
+   app. Each device stays signed in for 180 days.
+4. Optionally, in Settings, choose the default contract date (today, or blank) and how page 3's
    "Additional Terms" box is used (a pointer to the addendum, or left blank).
-4. Add your own details under **People** (yourself as owner/lessor, or your company) and your units
+5. Add your own details under **People** (yourself as owner/lessor, or your company) and your units
    under **Properties**. The app starts empty on purpose.
 
 On the iPhone, use Safari's **Share → Add to Home Screen** to open it like an app.
@@ -110,5 +114,9 @@ shorten it. It never squashes or cuts text.
 * Arabic can't be typed into the fields. Enter names in English as they appear on the document.
 * **Renew** a contract to copy it: the copy needs its own confirmation before it can be created.
 * **Settings → Download backup** saves everything to one file. Keep it private: it contains ID numbers.
-* Forgot your password? Use **Forgot password?** if email is set up; otherwise ask whoever runs the
-  server to reset it (README section 8).
+* Forgot your password? On the sign-in page press **Forgot password?**, then enter your email, the
+  recovery code and a new password. You are signed straight in and shown a new recovery code (each code
+  works once), so save the new one in place of the old.
+* Lost the recovery code? While signed in, **Settings → Recovery code → Make a new recovery code**. If
+  you've lost both the password and the code, use **Reset by email** (if email is set up), or ask
+  whoever runs the server (README section 8).

@@ -194,8 +194,10 @@ docker compose run --rm app python -m app.cli verify-template
 ## 6. Security and privacy
 
 * **Accounts:** single private account. The first visit creates it, then sign-up closes
-  (`ALLOW_REGISTRATION=false`). Passwords are hashed with Argon2id. Optional TOTP two-step sign-in. Accounts
-  lock for 15 minutes after 8 failed sign-ins, with rate limits on sign-in, reset and uploads.
+  (`ALLOW_REGISTRATION=false`). Any non-empty password is accepted, by the owner's choice; guessing is
+  slowed by the lockout and rate limits below. Passwords are hashed with Argon2id. Optional TOTP two-step
+  sign-in. Accounts lock for 15 minutes after 8 failed sign-ins, with rate limits on sign-in, reset and
+  uploads. Sessions last 180 days (`SESSION_DAYS`).
 * **Sessions:** a random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` on HTTPS); the database
   stores only its SHA-256. Changing the password signs out other devices; Settings lists signed-in devices.
 * **CSRF:** every change needs the session's CSRF token in a header. Form-encoded posts and requests from
@@ -238,6 +240,17 @@ docker compose run --rm app python -m app.cli verify-template
 * Backup files contain personal data and ID numbers. Store them like the documents themselves.
 
 ## 8. Password reset
+
+* **Recovery code (works without email):** creating the account shows a one-time recovery code
+  (16 characters, about 80 bits, stored only as an Argon2id hash). "Forgot password?" asks for the email,
+  the code and a new password. The code is used up and a new one is shown; all other devices are signed
+  out; if two-step sign-in is on, the authenticator code is still asked for. Settings → *Make a new
+  recovery code* (needs the password) replaces a lost one. Accounts made before this change have no code
+  until one is made in Settings or with:
+
+  ```bash
+  docker compose run --rm app python -m app.cli new-recovery-code you@example.com
+  ```
 
 * **With email:** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` in `.env`. Then
   "Forgot password?" on the sign-in page emails a 30-minute link.

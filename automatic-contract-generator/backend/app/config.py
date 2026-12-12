@@ -39,7 +39,7 @@ class Settings:
     # Registration: the very first account can always be created (one-time setup).
     # After that, new sign-ups are refused unless this is switched on.
     allow_registration: bool = field(default_factory=lambda: _bool("ALLOW_REGISTRATION", False))
-    session_days: int = field(default_factory=lambda: _int("SESSION_DAYS", 30))
+    session_days: int = field(default_factory=lambda: _int("SESSION_DAYS", 180))
     # Uploads
     max_upload_mb: int = field(default_factory=lambda: _int("MAX_UPLOAD_MB", 15))
     max_files_per_upload: int = field(default_factory=lambda: _int("MAX_FILES_PER_UPLOAD", 6))

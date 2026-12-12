@@ -16,6 +16,7 @@ export interface Status {
   ocr_available: boolean;
   secure_origin: boolean;
   production: boolean;
+  email_reset?: boolean;
 }
 
 function useHash() {
