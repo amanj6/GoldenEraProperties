@@ -84,6 +84,27 @@ mobile camera access and secure cookies need HTTPS (see section 5).
 To work on the interface with live reload, run the API (`cd backend && ../.venv/bin/uvicorn app.main:app --port 8000`)
 and, in another terminal, `cd frontend && npm run dev` (port 5173, which forwards `/api` to 8000).
 
+### The test copy (for trying every change)
+
+```bash
+scripts/test-copy.sh
+```
+
+This starts a separate **test copy** at <http://localhost:8010> with its own data folder
+(`data/test-copy`, never committed), a red "TEST COPY" banner, a test admin account and made-up sample
+data: four people, two properties, and three contracts (just started, ready to review, already created).
+
+* **Test admin:** `admin@example.test`, password `test`. Made up, and only on this computer.
+* **Start fresh:** `scripts/test-copy.sh reset` wipes the test copy and reseeds it.
+* **Admin tools:** in the test copy you're the owner of everything. Server-side admin jobs use the same
+  commands as on the real server (section 8): `reset-password`, `new-recovery-code`, `disable-mfa`.
+* **Safety:** the seed command (`python -m app.cli seed-test-copy`) only runs with `TEST_COPY=true` and
+  refuses any database holding a real account. `APP_ENV=production` with `TEST_COPY` on fails the
+  production checks.
+
+The usual workflow for a change: make the change → `scripts/test-copy.sh` and try it → open a pull request
+(the tests below run automatically) → merge → back up the real app → deploy.
+
 ### With Docker (PostgreSQL, like production)
 
 ```bash
@@ -112,6 +133,11 @@ cd frontend && npm test
 
 To run the same suite against a throwaway PostgreSQL database (wiped before every test), set
 `TEST_DATABASE_URL=postgresql+psycopg://user@host:port/dbname`. Both SQLite and PostgreSQL 16 pass.
+
+**Automatic tests on GitHub:** `.github/workflows/contract-generator.yml` (at the repository root) runs on
+every pull request and push to `main` that touches this folder. It runs the backend suite on SQLite and
+on PostgreSQL 16 (with Tesseract installed, so the OCR tests run), checks the blank form template, and
+runs the frontend tests, type check and build.
 
 The backend suite (49 tests) covers the acceptance list in the brief, all with synthetic data:
 

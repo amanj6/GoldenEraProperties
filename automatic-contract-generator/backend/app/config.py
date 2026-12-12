@@ -39,6 +39,8 @@ class Settings:
     # Registration: the very first account can always be created (one-time setup).
     # After that, new sign-ups are refused unless this is switched on.
     allow_registration: bool = field(default_factory=lambda: _bool("ALLOW_REGISTRATION", False))
+    # The local test copy (scripts/test-copy.sh): shows a banner, never for real data.
+    test_copy: bool = field(default_factory=lambda: _bool("TEST_COPY", False))
     session_days: int = field(default_factory=lambda: _int("SESSION_DAYS", 180))
     # Uploads
     max_upload_mb: int = field(default_factory=lambda: _int("MAX_UPLOAD_MB", 15))
@@ -98,6 +100,8 @@ class Settings:
             problems.append("PUBLIC_URL is a localhost address; the iPhone cannot reach it.")
         if self.allow_registration:
             problems.append("ALLOW_REGISTRATION should be off in production (single private account).")
+        if self.test_copy:
+            problems.append("TEST_COPY must be off in production: it is for the local test copy only.")
         return problems
 
 

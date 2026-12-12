@@ -318,3 +318,7 @@ details > summary { cursor: pointer; min-height: 38px; display: flex; align-item
 .recovery-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.35rem; letter-spacing: 0.06em;
   text-align: center; padding: 14px 10px; border: 2px dashed var(--gold, #b8872b); border-radius: 12px; background: #fffaf0;
   user-select: all; word-break: break-all; }
+
+/* Local test copy */
+.testbar { background: #b3261e; color: #fff; font-size: 0.82rem; font-weight: 600; letter-spacing: 0.03em;
+  text-align: center; padding: 6px 12px; }

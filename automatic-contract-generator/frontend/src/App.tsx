@@ -17,6 +17,7 @@ export interface Status {
   secure_origin: boolean;
   production: boolean;
   email_reset?: boolean;
+  test_copy?: boolean;
 }
 
 function useHash() {
@@ -110,7 +111,8 @@ export default function App() {
           ))}
         </nav>
       </header>
-      {!status.secure_origin && !status.production && (
+      {status.test_copy && <div className="testbar">TEST COPY · synthetic data only · never enter real tenant details here</div>}
+      {!status.secure_origin && !status.production && !status.test_copy && (
         <div className="devbar">Development mode (no HTTPS): fine on this computer; the iPhone camera needs the HTTPS address in the README.</div>
       )}
       <main className={"main" + (draftMatch || path === "" || path.startsWith("/new") ? " in-wizard" : "")}>{page}</main>

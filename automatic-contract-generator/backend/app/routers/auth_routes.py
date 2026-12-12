@@ -67,6 +67,7 @@ def status(request: Request, db: Session = Depends(get_db)):
         "ocr_available": ocr_available(),
         "secure_origin": config.settings.secure_cookies,
         "production": config.settings.is_production,
+        "test_copy": config.settings.test_copy and not config.settings.is_production,
         "email_reset": bool(config.settings.smtp_host and config.settings.smtp_from),
     }
 

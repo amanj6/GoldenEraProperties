@@ -138,6 +138,11 @@ export default function AuthScreen({
           <span className="dot" style={{ background: "#b8872b", color: "#1f2a4d", width: 30, height: 30, borderRadius: 8, display: "grid", placeItems: "center" }}>G</span>
           <span>Golden Era · Tenancy contracts</span>
         </div>
+        {status.test_copy && (
+          <div className="testbar" style={{ borderRadius: 8 }}>
+            TEST COPY · test admin: admin@example.test, password: test
+          </div>
+        )}
         <h1>{title}</h1>
         {mode === "register" && (
           <p className="muted small">
