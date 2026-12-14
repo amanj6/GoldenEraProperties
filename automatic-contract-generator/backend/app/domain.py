@@ -1,13 +1,11 @@
-"""Tenancy draft: field definitions, formatting, confirmation and completeness.
+"""Tenancy draft: field definitions, formatting, validation and completeness.
 
 A draft is stored as JSON (`Draft.data`, schema version 1). Every form value
 lives in `fields[key] = {"v": value, "src": {...}}`.
 
-Confirmation is tracked *server-side* as a hash of the value the user
-confirmed (`confirm["f:<key>"]`). If the value later changes for any reason
-(typing, a profile, an OCR suggestion, a changed clause variable) the hash no
-longer matches, so the item is automatically back to "unconfirmed". The client
-cannot write confirmations directly: only the confirm endpoint can.
+The user checks everything once, on the final review, and signs it off
+(`review.py`). The sign-off is stored server-side as hashes of what was shown;
+the client cannot write it.
 """
 from __future__ import annotations
 
@@ -249,6 +247,7 @@ def empty_draft(doc_type: str = "tenancy") -> dict:
                     "schedule": [], "schedule_in_addendum": False},
         "clauses": default_clauses(),
         "page3": {"mode": "note", "lines": ["", "", "", "", ""]},
+        "addendum": {"pack": None},  # which starting set the user chose (furnished, unfurnished, empty, standard)
         "suggestions": [],
         "uploads": [],  # metadata only: {id, name, doc_type, role, pages, method, status}
         "confirm": {},
@@ -281,115 +280,15 @@ def is_required(data: dict, key: str) -> bool:
     return True
 
 
-def section_payload(data: dict, section: str):
-    """Everything a section review covers; any change here invalidates its review."""
-    if section in ("parties", "property", "terms"):
-        payload = {k: field_value(data, k) for k, f in FIELD_BY_KEY.items() if f.section == section}
-        if section == "parties":
-            payload["_parties"] = {k: v for k, v in data["parties"].items() if k != "applied"}
-        if section == "property":
-            payload["_property"] = {k: v for k, v in data["property"].items()
-                                    if k not in ("profile_id", "profile_label")}
-        if section == "terms":
-            payload["_payment"] = data["payment"]
-        return payload
-    if section == "addendum":
-        from .clauses import render_clause
-
-        return {
-            "clauses": [(c["id"], c["included"], c["title"], render_clause(c, data)[0])
-                        for c in data["clauses"]],
-            "inventory": data["inventory"],
-            "page3": data["page3"],
-        }
-    raise ValueError(section)
-
-
-def inventory_hash(data: dict) -> str:
-    return h(data["inventory"])
-
-
-def status(data: dict) -> dict:
-    """Derived confirmation state for fields, clauses, inventory and sections."""
-    from .clauses import render_clause
-
-    conf = data.get("confirm", {})
-    fields = {}
-    for f in FIELDS:
-        v = field_value(data, f.key)
-        fields[f.key] = bool(v not in (None, "") and conf.get(f"f:{f.key}") == h(v))
-    clauses = {}
-    for c in data["clauses"]:
-        text, missing = render_clause(c, data)
-        clauses[c["id"]] = bool(not missing and conf.get(f"c:{c['id']}") == h([c["title"], text]))
-    sections = {s: conf.get(f"s:{s}") == h(section_payload(data, s)) for s in SECTIONS}
-    return {
-        "fields": fields,
-        "clauses": clauses,
-        "inventory": conf.get("inv") == inventory_hash(data),
-        "sections": sections,
-    }
-
-
-def confirm(data: dict, *, fields: list[str] | None = None, clauses: list[str] | None = None,
-            inventory: bool = False, section: str | None = None, unconfirm: bool = False) -> dict:
-    """Record confirmations (or remove them). Returns the updated data."""
-    from .clauses import render_clause
-
-    data = copy.deepcopy(data)
-    conf = data.setdefault("confirm", {})
-    keys = list(fields or [])
-    clause_ids = list(clauses or [])
-    if section:
-        if section in ("parties", "property", "terms"):
-            keys += [f.key for f in FIELDS if f.section == section and field_value(data, f.key) not in (None, "")
-                     and is_field_relevant(data, f.key)]
-        if section == "addendum":
-            clause_ids += [c["id"] for c in data["clauses"] if c["included"]]
-            if data["inventory"]["include"]:
-                inventory = True
-    for k in keys:
-        if k not in FIELD_BY_KEY:
-            raise ValueError(f"Unknown field {k}")
-        v = field_value(data, k)
-        if unconfirm or v in (None, ""):
-            conf.pop(f"f:{k}", None)
-        else:
-            err = validate_field(k, v)
-            if err:
-                raise ValueError(f"{FIELD_BY_KEY[k].label}: {err}")
-            conf[f"f:{k}"] = h(v)
-    by_id = {c["id"]: c for c in data["clauses"]}
-    for cid in clause_ids:
-        c = by_id.get(cid)
-        if c is None:
-            raise ValueError("Unknown clause")
-        text, missing = render_clause(c, data)
-        if unconfirm:
-            conf.pop(f"c:{cid}", None)
-        elif missing:
-            raise ValueError(f"Clause '{c['title']}' still needs: {', '.join(missing)}")
-        else:
-            conf[f"c:{cid}"] = h([c["title"], text])
-    if inventory:
-        if unconfirm:
-            conf.pop("inv", None)
-        else:
-            conf["inv"] = inventory_hash(data)
-    if section:
-        if unconfirm:
-            conf.pop(f"s:{section}", None)
-        else:
-            conf[f"s:{section}"] = h(section_payload(data, section))
-    return data
-
-
 def conflicts(data: dict) -> list[dict]:
-    """Fields with more than one differing candidate value (OCR suggestions vs value)."""
+    """Fields where an unused document suggestion disagrees with the value (or with another suggestion).
+
+    Each must be settled before a final contract: use one value, or dismiss the suggestion.
+    """
     out = []
     by_field: dict[str, set] = {}
     for s in data.get("suggestions", []):
-        if s.get("status") == "rejected" or not s.get("field"):
+        if s.get("status") != "pending" or not s.get("field") or s.get("value") in (None, ""):
             continue
         by_field.setdefault(s["field"], set()).add(json.dumps(s["value"]))
     for key, values in by_field.items():
@@ -404,11 +303,10 @@ def conflicts(data: dict) -> list[dict]:
 
 
 def issues(data: dict) -> dict:
-    """What stands between this draft and a complete, confirmed export."""
+    """What stands between this draft and a final contract (before the one sign-off)."""
     from .clauses import render_clause
 
-    st = status(data)
-    missing, unconfirmed, invalid, warnings = [], [], [], []
+    missing, invalid, warnings = [], [], []
     for f in FIELDS:
         if not is_field_relevant(data, f.key):
             continue
@@ -422,8 +320,6 @@ def issues(data: dict) -> dict:
         err = validate_field(f.key, v)
         if err:
             invalid.append({"field": f.key, "label": f.label, "message": err, "section": f.section})
-        if not st["fields"][f.key]:
-            unconfirmed.append({"field": f.key, "label": f.label, "section": f.section})
     p = data["parties"]
     if p.get("lessor_same_as_owner") is None:
         missing.append({"field": "lessor_same_as_owner", "label": "Is the lessor the same as the owner?",
@@ -440,35 +336,36 @@ def issues(data: dict) -> dict:
     for c in data["clauses"]:
         if not c["included"]:
             continue
-        _text, miss = render_clause(c, data)
+        text, miss = render_clause(c, data)
         if miss:
             clause_problems.append({"clause": c["id"], "title": c["title"], "message": "Needs: " + ", ".join(miss)})
-        elif not st["clauses"][c["id"]]:
-            clause_problems.append({"clause": c["id"], "title": c["title"], "message": "Not confirmed yet."})
+        elif not text.strip():
+            clause_problems.append({"clause": c["id"], "title": c["title"], "message": "The wording is empty."})
     inv = data["inventory"]
     if inv["include"]:
         if not inv["items"]:
             clause_problems.append({"clause": "inventory", "title": "Inventory", "message": "Inventory is included but empty."})
-        elif not st["inventory"]:
-            clause_problems.append({"clause": "inventory", "title": "Inventory", "message": "Inventory not confirmed yet."})
+    if "addendum" in data and not (data.get("addendum") or {}).get("pack") \
+            and not any(c["included"] for c in data["clauses"]):
+        clause_problems.append({"clause": "pack", "title": "Additional terms",
+                                "message": "Choose a starting set (furnished, unfurnished, your standard or empty)."})
     if data["property"].get("furnishing") == "unknown":
         warnings.append({"field": "furnishing", "message": "Furnishing status is not confirmed (unknown)."})
     if data["property"].get("furnishing") in ("furnished", "partly_furnished") and not inv["include"]:
         warnings.append({"field": "inventory", "message": "The unit is furnished but no inventory is included."})
-    pending = [s for s in data.get("suggestions", []) if s.get("status") == "pending"]
+    conf = conflicts(data)
+    conflicted = {c["field"] for c in conf}
+    pending = [s for s in data.get("suggestions", []) if s.get("status") == "pending" and s.get("field") not in conflicted]
     if pending:
         warnings.append({"field": "suggestions",
                          "message": f"{len(pending)} document suggestion(s) were not used or dismissed."})
-    sections_unreviewed = [s for s, ok in st["sections"].items() if not ok]
-    complete = not (missing or unconfirmed or invalid or clause_problems or sections_unreviewed)
+    ready = not (missing or invalid or clause_problems or conf)
     return {
-        "complete": complete,
+        "ready": ready,
         "missing": missing,
-        "unconfirmed": unconfirmed,
         "invalid": invalid,
         "clauses": clause_problems,
-        "sections_unreviewed": sections_unreviewed,
-        "conflicts": conflicts(data),
+        "conflicts": conf,
         "warnings": warnings,
     }
 
@@ -494,7 +391,11 @@ def sanitize_incoming(old: dict, new: dict) -> dict:
     out = copy.deepcopy(new)
     out["schema_version"] = SCHEMA_VERSION
     out["doc_type"] = old.get("doc_type", "tenancy")
-    out["confirm"] = copy.deepcopy(old.get("confirm", {}))
+    out["confirm"] = copy.deepcopy(old.get("confirm", {}))  # legacy per-item confirmations; no longer used
+    # The sign-off is recorded only by the server (POST /signoff), never by a client save.
+    out.pop("signoff", None)
+    if old.get("signoff"):
+        out["signoff"] = copy.deepcopy(old["signoff"])
     # Suggestions/uploads come only from the extraction pipeline; the client may change statuses.
     old_sugg = {s["id"]: s for s in old.get("suggestions", [])}
     merged = []
@@ -542,6 +443,9 @@ def sanitize_incoming(old: dict, new: dict) -> dict:
     out["page3"]["lines"] = [str(x or "") for x in lines]
     if out["page3"].get("mode") not in ("note", "lines", "blank"):
         out["page3"]["mode"] = "note"
+    if "addendum" in new or "addendum" in old:
+        pack = (new.get("addendum") or {}).get("pack")
+        out["addendum"] = {"pack": pack if pack in ("furnished", "unfurnished", "empty", "standard") else None}
     if out.get("intake_mode") not in (None, "manual", "upload", "both"):
         out["intake_mode"] = None
     return out
@@ -550,6 +454,7 @@ def sanitize_incoming(old: dict, new: dict) -> dict:
 def reset_for_duplicate(data: dict) -> dict:
     d = copy.deepcopy(data)
     d["confirm"] = {}
+    d.pop("signoff", None)
     d["suggestions"] = []
     d["uploads"] = []
     for c in d["clauses"]:

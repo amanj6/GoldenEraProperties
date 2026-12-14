@@ -16,6 +16,8 @@ export interface Status {
   ocr_available: boolean;
   secure_origin: boolean;
   production: boolean;
+  email_reset?: boolean;
+  test_copy?: boolean;
 }
 
 function useHash() {
@@ -95,10 +97,12 @@ export default function App() {
   return (
     <>
       <header className="topbar">
-        <div className="brand">
-          <span className="dot">G</span>
+        <a className="brand" href="#/new" aria-label="Golden Era Tenancy: start page">
+          <span className="dot" aria-hidden>
+            G
+          </span>
           <span>Golden Era · Tenancy</span>
-        </div>
+        </a>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (
             <a key={n.href} href={n.href} className={active === n.href ? "active" : ""}>
@@ -107,13 +111,12 @@ export default function App() {
           ))}
         </nav>
       </header>
-      {!status.secure_origin && (
-        <div className="notice warn" style={{ margin: 0, borderRadius: 0, textAlign: "center" }}>
-          Not on HTTPS: fine on this computer, but the iPhone camera and secure sign-in need the HTTPS address (see README).
-        </div>
+      {status.test_copy && <div className="testbar">TEST COPY · synthetic data only · never enter real tenant details here</div>}
+      {!status.secure_origin && !status.production && !status.test_copy && (
+        <div className="devbar">Development mode (no HTTPS): fine on this computer; the iPhone camera needs the HTTPS address in the README.</div>
       )}
-      <main className="main">{page}</main>
-      <nav className="bottomnav" aria-label="Main">
+      <main className={"main" + (draftMatch || path === "" || path.startsWith("/new") ? " in-wizard" : "")}>{page}</main>
+      <nav className={"bottomnav" + (draftMatch ? " hide-in-wizard" : "")} aria-label="Main">
         {NAV.map((n) => (
           <a key={n.href} href={n.href} className={active === n.href ? "active" : ""}>
             <span className="ico" aria-hidden>

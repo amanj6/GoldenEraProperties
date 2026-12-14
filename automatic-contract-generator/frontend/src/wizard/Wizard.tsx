@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { go, type Status } from "../App";
-import { errorText, useToast } from "../components/ui";
-import { STEPS, type StepKey } from "../types";
-import { WizardCtx, type WizardApi } from "./ctx";
+import { errorText, Modal, useToast } from "../components/ui";
+import { formatDate, timeAgo } from "../format";
+import { FIELD, STEPS, type Draft, type Progress, type StepKey } from "../types";
+import { focusTarget, WizardCtx, type WizardApi } from "./ctx";
+import type { ConflictItem } from "./draftStore";
 import StepAddendum from "./StepAddendum";
-import StepExport from "./StepExport";
 import StepIntake, { IntakeChoice } from "./StepIntake";
 import StepParties from "./StepParties";
 import StepProperty from "./StepProperty";
@@ -13,22 +14,16 @@ import StepReview from "./StepReview";
 import StepTerms from "./StepTerms";
 import { useDraft } from "./useDraft";
 
-function SaveIndicator({ state, onRetry, onReload }: { state: string; onRetry: () => void; onReload: () => void }) {
-  if (state === "saved") return <span className="savestate">✓ Saved</span>;
+// ---------- save status ----------
+
+function SaveStatus({ state, error, onRetry }: { state: string; error: string | null; onRetry: () => void }) {
+  if (state === "saved") return <span className="savestate ok">✓ All changes saved</span>;
   if (state === "saving") return <span className="savestate">Saving…</span>;
-  if (state === "dirty") return <span className="savestate">Unsaved changes…</span>;
-  if (state === "conflict")
-    return (
-      <span className="savestate bad">
-        Changed on another device.{" "}
-        <button className="small" onClick={onReload}>
-          Load latest
-        </button>
-      </span>
-    );
+  if (state === "dirty") return <span className="savestate">Saving shortly…</span>;
+  if (state === "conflict") return <span className="savestate bad">Also changed on another device: choose what to keep</span>;
   return (
-    <span className="savestate bad">
-      Couldn't save. Your changes are kept here.{" "}
+    <span className="savestate bad" role="alert">
+      Not saved{error ? `: ${error.replace(/[.\s]+$/, "")}` : ""}. Your changes are still here.{" "}
       <button className="small" onClick={onRetry}>
         Retry
       </button>
@@ -36,50 +31,259 @@ function SaveIndicator({ state, onRetry, onReload }: { state: string; onRetry: (
   );
 }
 
+// ---------- conflicts with another device ----------
+
+function conflictLabel(c: ConflictItem): string {
+  const p = c.path;
+  if (p[0] === "fields" && p[1] && FIELD[p[1]]) return FIELD[p[1]].label;
+  const names: Record<string, string> = {
+    clauses: "Additional terms (the clause list)",
+    "inventory.items": "Inventory items",
+    "inventory.include": "Include an inventory",
+    "property.utilities": "Utilities",
+    "property.keys": "Keys and access devices",
+    "property.furnishing": "Furnishing",
+    "property.handover_notes": "Condition notes",
+    "payment.schedule": "Payment schedule",
+    "page3.lines": "Page 3 lines",
+  };
+  return names[p.join(".")] || names[p.slice(0, 2).join(".")] || p.join(" › ");
+}
+
+function showValue(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "(blank)";
+  if (Array.isArray(v)) return `${v.length} item(s)`;
+  if (typeof v === "object") return "changed details";
+  return String(v);
+}
+
+function ConflictChooser({ items, onDone }: { items: ConflictItem[]; onDone: (c: Record<string, "mine" | "theirs">) => void }) {
+  const [choice, setChoice] = useState<Record<string, "mine" | "theirs">>(() => Object.fromEntries(items.map((c) => [c.key, "mine"])));
+  return (
+    <Modal title="This draft was also changed on another device" onClose={() => {}}>
+      <p className="small">
+        Everything that didn't clash has been combined. For these, choose which version to keep. Nothing has been overwritten yet.
+      </p>
+      <div className="stack">
+        {items.map((c) => (
+          <fieldset key={c.key} className="conflict-row">
+            <legend>{conflictLabel(c)}</legend>
+            {(["mine", "theirs"] as const).map((side) => (
+              <label key={side} className={"check" + (choice[c.key] === side ? " on" : "")}>
+                <input
+                  type="radio"
+                  name={`cf-${c.key}`}
+                  checked={choice[c.key] === side}
+                  onChange={() => setChoice({ ...choice, [c.key]: side })}
+                  aria-label={`${side === "mine" ? "Keep this device's" : "Use the other device's"} ${conflictLabel(c)}`}
+                />
+                <span>
+                  <strong>{side === "mine" ? "This device" : "Other device"}:</strong> {showValue(side === "mine" ? c.mine : c.theirs)}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        ))}
+      </div>
+      <div className="row end" style={{ marginTop: 16 }}>
+        <button className="primary" onClick={() => onDone(choice)}>
+          Keep my choices and save
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- step progress ----------
+
+type StepMark = { done: boolean; note: string };
+
+function stepMarks(d: Draft): Record<string, StepMark> {
+  const iss = d.issues;
+  const n: Record<string, number> = { parties: 0, property: 0, terms: 0, addendum: iss.clauses.length };
+  for (const x of [...iss.missing, ...iss.invalid]) n[x.section] = (n[x.section] || 0) + 1;
+  for (const c of iss.conflicts) n[FIELD[c.field]?.section || "parties"] = (n[FIELD[c.field]?.section || "parties"] || 0) + 1;
+  const mark = (k: string): StepMark => ({ done: (n[k] || 0) === 0, note: n[k] ? `${n[k]} to add` : "" });
+  const p: Progress = d.progress;
+  const pending = d.data.suggestions.filter((s) => s.status === "pending").length;
+  return {
+    intake: { done: d.data.uploads.length > 0 && pending === 0, note: pending ? `${pending} to check` : "" },
+    parties: mark("parties"),
+    property: mark("property"),
+    terms: mark("terms"),
+    addendum: mark("addendum"),
+    review: {
+      done: p.state === "created",
+      note: p.state === "changed" ? `${p.changed} changed` : p.state === "created" ? "" : p.state === "ready" ? "Ready" : "",
+    },
+  };
+}
+
+function StepRail({ steps, current, marks, onGo }: { steps: typeof STEPS[number][]; current: StepKey; marks: Record<string, StepMark>; onGo: (s: StepKey) => void }) {
+  const idx = steps.findIndex((s) => s.key === current);
+  return (
+    <>
+      <ol className="rail" aria-label="Steps">
+        {steps.map((s, i) => {
+          const m = marks[s.key];
+          const cls = ["rail-step", s.key === current ? "current" : "", m?.done && s.key !== current ? "done" : ""].join(" ");
+          return (
+            <li key={s.key} className={cls}>
+              <button onClick={() => onGo(s.key)} aria-current={s.key === current ? "step" : undefined} aria-label={`Step ${i + 1}: ${s.label}${m?.done ? ", done" : m?.note ? `, ${m.note}` : ""}`}>
+                <span className="rail-dot" aria-hidden>
+                  {m?.done && s.key !== current ? "✓" : i + 1}
+                </span>
+                <span className="rail-label">{s.label}</span>
+                {m?.note && !m.done && <span className="rail-note">{m.note}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="rail-compact" aria-hidden>
+        Step {idx + 1} of {steps.length} · <strong>{steps[idx]?.label}</strong>
+        {marks[current]?.note && !marks[current]?.done ? <span className="rail-note"> · {marks[current].note}</span> : null}
+      </div>
+    </>
+  );
+}
+
+// ---------- start screen: new, continue, renew ----------
+
+interface Row {
+  id: string;
+  title: string;
+  updated_at: string;
+  progress: Progress;
+}
+
+function progressText(p: Progress) {
+  if (p.state === "created") return `Created ${p.signed_at ? formatDate(p.signed_at.slice(0, 10)) : ""}`;
+  if (p.state === "changed") return `Changed since it was created (${p.changed})`;
+  if (p.state === "ready") return "Ready to review";
+  return p.open_items ? `Needs ${p.open_items} detail${p.open_items === 1 ? "" : "s"}` : "In progress";
+}
+
+function StartScreen({ status }: { status: Status }) {
+  const toast = useToast();
+  const [creating, setCreating] = useState(false);
+  const [rows, setRows] = useState<Row[] | null>(null);
+  useEffect(() => {
+    api.get("/api/drafts").then(setRows).catch(() => setRows([]));
+  }, []);
+  const start = async (mode: "manual" | "upload" | "both") => {
+    setCreating(true);
+    try {
+      const nd = await api.post("/api/drafts", { doc_type: "tenancy", intake_mode: mode });
+      go(`/draft/${nd.id}/${mode === "manual" ? "parties" : "intake"}`);
+    } catch (e) {
+      toast({ text: errorText(e), bad: true });
+    } finally {
+      setCreating(false);
+    }
+  };
+  const renew = async (id: string) => {
+    try {
+      const d = await api.post(`/api/drafts/${id}/duplicate`);
+      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it." });
+      go(`/draft/${d.id}/terms`);
+    } catch (e) {
+      toast({ text: errorText(e), bad: true });
+    }
+  };
+  const open = (rows || []).filter((r) => r.progress.state !== "created").slice(0, 4);
+  const done = (rows || []).filter((r) => r.progress.state === "created").slice(0, 4);
+  return (
+    <div>
+      <h1>Tenancy contracts</h1>
+      <p className="lead muted">Fills the standard Dubai tenancy form and an English addendum, ready to print and sign.</p>
+      <div className="start-grid">
+        <section className="card">
+          <h2>New contract</h2>
+          <IntakeChoice onStart={start} busy={creating} ocr={status.ocr_available} />
+        </section>
+        <div className="stack">
+          <section className="card">
+            <h2>Continue a draft</h2>
+            {rows === null && <p className="muted">Loading…</p>}
+            {rows && open.length === 0 && <p className="muted small">No drafts in progress.</p>}
+            {open.map((r) => (
+              <button key={r.id} className="list-button" onClick={() => go(`/draft/${r.id}/parties`)}>
+                <span className="title">{r.title}</span>
+                <span className="small muted">
+                  {progressText(r.progress)} · edited {timeAgo(r.updated_at)}
+                </span>
+              </button>
+            ))}
+            {rows && rows.length > 0 && (
+              <a className="small" href="#/drafts">
+                All drafts →
+              </a>
+            )}
+          </section>
+          <section className="card">
+            <h2>Renew a contract</h2>
+            {rows && done.length === 0 && <p className="muted small">Contracts you create appear here, ready to copy for a renewal.</p>}
+            {done.map((r) => (
+              <div key={r.id} className="list-item">
+                <div className="grow">
+                  <div className="title">{r.title}</div>
+                  <div className="small muted">{progressText(r.progress)}</div>
+                </div>
+                <button className="small" onClick={() => renew(r.id)}>
+                  Renew
+                </button>
+              </div>
+            ))}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- the wizard ----------
+
 export default function Wizard({ draftId, step, status }: { draftId: string | null; step?: StepKey; status: Status }) {
   const d = useDraft(draftId);
   const toast = useToast();
-  const [creating, setCreating] = useState(false);
-  const current: StepKey = step && STEPS.some((s) => s.key === step) ? step : "parties";
+  const [stepErr, setStepErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pendingTarget = useRef<string | null>(null);
+  const remote = useRef(0);
+
+  const visible = STEPS.filter((s) => s.key !== "intake" || (d.draft && d.draft.data.intake_mode && d.draft.data.intake_mode !== "manual"));
+  const requested: StepKey = step === ("export" as any) ? "review" : step || "parties";
+  const current: StepKey = visible.some((s) => s.key === requested) ? requested : "parties";
 
   const goStep = useCallback(
-    async (s: StepKey) => {
-      await d.flush();
+    (s: StepKey, target?: string) => {
+      pendingTarget.current = target || null;
+      setStepErr(null);
       if (d.draft) go(`/draft/${d.draft.id}/${s}`);
-      window.scrollTo({ top: 0 });
+      if (!target) window.scrollTo({ top: 0 });
     },
-    [d]
+    [d.draft]
   );
 
+  // After a step renders, land on the requested field (Fix links).
   useEffect(() => {
-    window.scrollTo({ top: 0 });
-  }, [current]);
+    const t = pendingTarget.current;
+    if (!t) return;
+    const id = window.setTimeout(() => {
+      if (focusTarget(t)) pendingTarget.current = null;
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [current, d.draft?.revision]);
 
-  // New tenancy: nothing is saved until the user explicitly starts the draft.
-  if (!draftId) {
-    const start = async (mode: "manual" | "upload" | "both") => {
-      setCreating(true);
-      try {
-        const nd = await api.post("/api/drafts", { doc_type: "tenancy", intake_mode: mode });
-        go(`/draft/${nd.id}/${mode === "manual" ? "parties" : "intake"}`);
-      } catch (e) {
-        toast({ text: errorText(e), bad: true });
-      } finally {
-        setCreating(false);
-      }
-    };
-    return (
-      <div>
-        <h1>New tenancy contract</h1>
-        <p className="muted">
-          Fills the standard Dubai tenancy form (3 pages) and an optional English addendum. The result is an unsigned draft for the parties to check and
-          sign. It is not an Ejari registration.
-        </p>
-        <IntakeChoice onStart={start} busy={creating} ocr={status.ocr_available} />
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (d.remoteUpdates > remote.current) {
+      if (remote.current > 0 || d.remoteUpdates > 0) toast({ text: "Updated with changes made on another device." });
+      remote.current = d.remoteUpdates;
+    }
+  }, [d.remoteUpdates, toast]);
 
+  if (!draftId) return <StartScreen status={status} />;
   if (d.loadError) return <div className="notice bad">{d.loadError}</div>;
   if (!d.draft || !d.server) return <p className="muted">Loading draft…</p>;
 
@@ -87,67 +291,68 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     draft: d.draft,
     server: d.server,
     status,
+    saveState: d.saveState,
     update: d.update,
     action: d.action,
+    flush: d.flush,
     goStep,
+    goTarget: (section, target) => goStep((section === "intake" ? "intake" : section) as StepKey, target),
     setField: (key, v) =>
       d.update((data) => {
         data.fields[key] = { v, src: { type: "manual" } };
         if (key === "owner_name" && data.parties.lessor_same_as_owner) data.fields.lessor_name = { v, src: { type: "manual", label: "Same as owner" } };
       }),
-    isConfirmed: (key) => {
-      const local = d.draft!.data.fields[key]?.v;
-      const srv = d.server!.data.fields[key]?.v;
-      return !!d.server!.status.fields[key] && JSON.stringify(local) === JSON.stringify(srv);
-    },
   };
 
-  const idx = STEPS.findIndex((s) => s.key === current);
-  const iss = d.server.issues;
-  const counts: Record<string, number> = { parties: 0, property: 0, terms: 0, addendum: iss.clauses.length };
-  for (const x of [...iss.missing, ...iss.unconfirmed, ...iss.invalid]) counts[x.section] = (counts[x.section] || 0) + 1;
+  const idx = visible.findIndex((s) => s.key === current);
+  const next = visible[idx + 1];
+  const marks = stepMarks(d.server);
+
+  async function saveAndContinue() {
+    setBusy(true);
+    setStepErr(null);
+    try {
+      await d.flush();
+      if (next) goStep(next.key);
+      else toast({ text: "Saved." });
+    } catch (e) {
+      setStepErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <WizardCtx.Provider value={api_}>
-      <div className="row between" style={{ marginBottom: 6 }}>
+      <div className="wizard-head">
         <div style={{ minWidth: 0 }}>
-          <div className="small muted">Tenancy draft</div>
-          <h1 style={{ fontSize: "1.25rem", overflow: "hidden", textOverflow: "ellipsis" }}>{d.draft.title}</h1>
+          <div className="small muted">Tenancy contract</div>
+          <h1 className="draft-title">{d.draft.title}</h1>
         </div>
-        <SaveIndicator state={d.saveState} onRetry={d.retry} onReload={d.reload} />
+        <SaveStatus state={d.saveState} error={d.error} onRetry={() => void d.retry()} />
       </div>
-      <div className="steps" role="tablist" aria-label="Steps">
-        {STEPS.map((s, i) => (
-          <button key={s.key} role="tab" aria-selected={s.key === current} className={s.key === current ? "active" : ""} onClick={() => goStep(s.key)}>
-            <span className="n">{i + 1}</span> {s.label}
-            {counts[s.key] ? <span className="pill-count">{counts[s.key]}</span> : null}
-          </button>
-        ))}
-      </div>
+      <StepRail steps={visible} current={current} marks={marks} onGo={(s) => goStep(s)} />
       {current === "intake" && <StepIntake />}
       {current === "parties" && <StepParties />}
       {current === "property" && <StepProperty />}
       {current === "terms" && <StepTerms />}
       {current === "addendum" && <StepAddendum />}
       {current === "review" && <StepReview />}
-      {current === "export" && <StepExport />}
       <div className="wizard-foot">
-        <button onClick={() => (idx > 0 ? goStep(STEPS[idx - 1].key) : go("/drafts"))}>← {idx > 0 ? "Back" : "Drafts"}</button>
+        <button onClick={() => (idx > 0 ? goStep(visible[idx - 1].key) : go("/new"))}>← {idx > 0 ? "Back" : "Start"}</button>
         <span className="spacer" />
-        <button
-          onClick={async () => {
-            await d.flush();
-            toast({ text: "Draft saved to your account." });
-          }}
-        >
-          Save draft
-        </button>
-        {idx < STEPS.length - 1 && (
-          <button className="primary" onClick={() => goStep(STEPS[idx + 1].key)}>
-            Next: {STEPS[idx + 1].label} →
+        {stepErr && (
+          <span className="err" role="alert">
+            Couldn't save: {stepErr} Your changes are still here.
+          </span>
+        )}
+        {next && (
+          <button className="primary big" disabled={busy} onClick={saveAndContinue}>
+            {busy ? "Saving…" : `Save and continue →`}
           </button>
         )}
       </div>
+      {d.saveState === "conflict" && d.conflicts.length > 0 && <ConflictChooser items={d.conflicts} onDone={(c) => void d.resolve(c)} />}
     </WizardCtx.Provider>
   );
 }

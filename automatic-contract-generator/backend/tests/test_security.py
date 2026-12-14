@@ -86,6 +86,72 @@ def test_password_reset_flow(make_client, anon, app_env):
     assert r2.status_code == 200
 
 
+def test_any_password_is_accepted(anon):
+    r = anon.post("/api/auth/register", json={"email": "simple@example.test", "password": "abc"})
+    assert r.status_code == 200, r.text
+    assert anon.post("/api/auth/login", json={"email": "simple@example.test", "password": "abc"}).status_code == 200
+    r = anon.post("/api/auth/register", json={"email": "empty@example.test", "password": ""})
+    assert r.status_code in (403, 422)  # registration is closed after the first account, and empty is refused anyway
+
+
+def test_forgot_password_with_recovery_code(anon, make_client, app_env):
+    r = anon.post("/api/auth/register", json={"email": "owner@example.test", "password": "first"})
+    code = r.json()["recovery_code"]
+    assert len(code) == 19 and code.count("-") == 3
+    assert r.json()["has_recovery_code"] is True
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as other:
+        # A wrong code is refused and changes nothing.
+        bad = other.post("/api/auth/reset/recovery", json={"email": "owner@example.test",
+                                                            "recovery_code": "AAAA-BBBB-CCCC-DDDD", "new_password": "x"})
+        assert bad.status_code == 400
+        assert other.post("/api/auth/login", json={"email": "owner@example.test", "password": "first"}).status_code == 200
+        # The right code, typed in lower case without dashes, works and signs in.
+        ok = other.post("/api/auth/reset/recovery", json={"email": "Owner@example.test",
+                                                           "recovery_code": code.replace("-", "").lower(),
+                                                           "new_password": "second"})
+        assert ok.status_code == 200, ok.text
+        body = ok.json()
+        assert body["signed_in"] is True and body["recovery_code"] != code
+        assert other.get("/api/drafts").status_code == 200
+    # Every other device was signed out, the old password and the old code no longer work.
+    assert anon.get("/api/drafts").status_code == 401
+    assert anon.post("/api/auth/login", json={"email": "owner@example.test", "password": "first"}).status_code == 401
+    again = anon.post("/api/auth/reset/recovery", json={"email": "owner@example.test", "recovery_code": code,
+                                                        "new_password": "third"})
+    assert again.status_code == 400
+    # The new code works.
+    r = anon.post("/api/auth/reset/recovery", json={"email": "owner@example.test",
+                                                    "recovery_code": body["recovery_code"], "new_password": "third"})
+    assert r.status_code == 200
+
+
+def test_recovery_code_can_be_remade_with_password(make_client, anon):
+    c = make_client()
+    assert c.post("/api/auth/recovery-code", json={"password": "wrong"}).status_code == 401
+    r = c.post("/api/auth/recovery-code", json={"password": "Synthetic-pass-123"})
+    code = r.json()["recovery_code"]
+    r = anon.post("/api/auth/reset/recovery", json={"email": "user@example.test", "recovery_code": code,
+                                                    "new_password": "new"})
+    assert r.status_code == 200
+
+
+def test_recovery_reset_keeps_two_step_check(make_client, anon):
+    c = make_client()
+    setup = c.post("/api/auth/mfa/setup").json()
+    totp = pyotp.TOTP(setup["secret"])
+    c.post("/api/auth/mfa/enable", json={"code": totp.now()})
+    code = c.post("/api/auth/recovery-code", json={"password": "Synthetic-pass-123"}).json()["recovery_code"]
+    r = anon.post("/api/auth/reset/recovery", json={"email": "user@example.test", "recovery_code": code,
+                                                    "new_password": "new"})
+    assert r.status_code == 200 and r.json()["signed_in"] is False
+    assert anon.get("/api/drafts").status_code == 401
+    assert anon.post("/api/auth/login", json={"email": "user@example.test", "password": "new"}).json()["mfa_required"]
+
+
 def test_production_configuration_checks(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("PUBLIC_URL", "http://localhost:8000")

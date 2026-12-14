@@ -14,12 +14,17 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
   const [mfaCode, setMfaCode] = useState("");
   const [pw, setPw] = useState({ current: "", next: "" });
   const [delPw, setDelPw] = useState("");
+  const [hasRecovery, setHasRecovery] = useState(true);
+  const [rcPw, setRcPw] = useState("");
+  const [newCode, setNewCode] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
     setPrefs(await api.get("/api/settings"));
     setSessions(await api.get("/api/auth/sessions"));
-    setMfaOn((await api.get("/api/auth/me")).mfa_enabled);
+    const me = await api.get("/api/auth/me");
+    setMfaOn(me.mfa_enabled);
+    setHasRecovery(!!me.has_recovery_code);
   };
   useEffect(() => {
     load().catch((e) => toast({ text: errorText(e), bad: true }));
@@ -127,6 +132,44 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
           </button>
         </div>
         <hr />
+        <h3>Recovery code</h3>
+        <p className="small muted" style={{ margin: 0 }}>
+          If you forget the password, “Forgot password?” on the sign-in page asks for this code and lets you choose a new
+          password. {hasRecovery ? "You have one. Make a new one if it is lost; the old code then stops working." : "You don't have one yet: make one now and keep it safe."}
+        </p>
+        {newCode ? (
+          <div className="stack">
+            <div className="recovery-code" aria-label="New recovery code">{newCode}</div>
+            <p className="small" style={{ margin: 0 }}>Save it now (Notes, a password manager or on paper). It won't be shown again.</p>
+            <div className="row">
+              <button className="small" onClick={() => navigator.clipboard?.writeText(newCode).then(() => toast({ text: "Copied." }))}>Copy code</button>
+              <button className="small" onClick={() => setNewCode(null)}>I've saved it</button>
+            </div>
+          </div>
+        ) : (
+          <div className="row" style={{ alignItems: "flex-end" }}>
+            <label className="field" style={{ flex: 1, minWidth: 180 }}>
+              <span className="lbl">Your password</span>
+              <input type="password" autoComplete="current-password" value={rcPw} onChange={(e) => setRcPw(e.target.value)} />
+            </label>
+            <button
+              disabled={!rcPw}
+              onClick={async () => {
+                try {
+                  const r = await api.post("/api/auth/recovery-code", { password: rcPw });
+                  setRcPw("");
+                  setNewCode(r.recovery_code);
+                  setHasRecovery(true);
+                } catch (e) {
+                  toast({ text: errorText(e), bad: true });
+                }
+              }}
+            >
+              Make a new recovery code
+            </button>
+          </div>
+        )}
+        <hr />
         <h3>Two-step sign-in (optional)</h3>
         {mfaOn ? (
           <div className="row">
@@ -188,6 +231,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
             <span className="lbl">Date of contract</span>
             <Choice
               name="cdd"
+              label="Default contract date"
               value={prefs.contract_date_default}
               onChange={(v) => savePrefs({ ...prefs, contract_date_default: v })}
               options={[
@@ -200,6 +244,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
             <span className="lbl">Page 3 “Additional Terms” box</span>
             <Choice
               name="p3"
+              label="Default for the page 3 box"
               value={prefs.page3_mode_default}
               onChange={(v) => savePrefs({ ...prefs, page3_mode_default: v })}
               options={[

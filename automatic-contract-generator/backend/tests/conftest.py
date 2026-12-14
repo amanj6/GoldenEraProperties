@@ -103,9 +103,19 @@ def new_draft(c: Client, data: dict | None = None) -> dict:
     return d
 
 
-def confirm_all(c: Client, d: dict) -> dict:
-    for sec in ("parties", "property", "terms", "addendum"):
-        r = c.post(f"/api/drafts/{d['id']}/confirm", json={"revision": d["revision"], "section": sec})
-        assert r.status_code == 200, r.text
-        d = r.json()
-    return d
+def review(c: Client, d: dict) -> dict:
+    r = c.get(f"/api/drafts/{d['id']}/review")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def sign_off(c: Client, d: dict) -> dict:
+    """The one final sign-off, as the Review & create page does it."""
+    rv = review(c, d)
+    assert rv["ready"], rv["blockers"]
+    r = c.post(f"/api/drafts/{d['id']}/signoff", json={"revision": rv["revision"], "review_hash": rv["review_hash"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+confirm_all = sign_off  # older name used in some tests

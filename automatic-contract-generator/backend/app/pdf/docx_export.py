@@ -12,10 +12,10 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt, RGBColor
 
 from .. import domain
-from .render import addendum_blocks, form_values
+from .render import NOT_SYNCED, addendum_blocks, form_values, stamp_text
 
 
-def build_docx(data: dict, draft_watermark: bool = False) -> bytes:
+def build_docx(data: dict, draft_watermark: bool = False, stamp: dict | None = None) -> bytes:
     vals = form_values(data)
     blocks = addendum_blocks(data)
     doc = Document()
@@ -27,7 +27,7 @@ def build_docx(data: dict, draft_watermark: bool = False) -> bytes:
 
     if draft_watermark:
         p = doc.add_paragraph()
-        r = p.add_run("INCOMPLETE DRAFT: information is missing or unconfirmed. Not for signing.")
+        r = p.add_run("INCOMPLETE DRAFT: not complete or not signed off in the app. Not for signing.")
         r.bold = True
         r.font.color.rgb = RGBColor(0xB0, 0x10, 0x10)
 
@@ -98,6 +98,11 @@ def build_docx(data: dict, draft_watermark: bool = False) -> bytes:
     for run in note.runs:
         run.font.size = Pt(7.5)
         run.font.color.rgb = RGBColor(0x60, 0x60, 0x66)
+    cp = doc.core_properties
+    cp.title = "Addendum to tenancy contract"
+    cp.author = ""
+    cp.comments = NOT_SYNCED
+    cp.keywords = stamp_text(stamp)
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()

@@ -96,17 +96,22 @@ export function Choice<T extends string>({
   options,
   onChange,
   name,
+  label,
+  id,
 }: {
   value: T | null | undefined;
   options: { value: T; label: string }[];
   onChange: (v: T) => void;
   name: string;
+  /** What the group asks, for screen readers (e.g. "Property usage"). */
+  label?: string;
+  id?: string;
 }) {
   return (
-    <div className="choice" role="radiogroup">
+    <div className="choice" role="radiogroup" aria-label={label} id={id}>
       {options.map((o) => (
         <label key={o.value} className={value === o.value ? "on" : ""}>
-          <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
+          <input type="radio" name={name} value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} aria-label={o.label} />
           {o.label}
         </label>
       ))}

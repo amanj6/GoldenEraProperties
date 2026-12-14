@@ -111,6 +111,7 @@ export default function StepParties() {
       <span className="lbl">The {role} is</span>
       <Choice
         name={`${role}-kind`}
+        label={`${role} is a person or company`}
         value={p[`${role}_kind`]}
         onChange={(v) =>
           update((d) => {
@@ -160,6 +161,7 @@ export default function StepParties() {
         <span className="lbl">Is the lessor the same person or company as the owner?</span>
         <Choice
           name="same"
+          label="Is the lessor the same as the owner?"
           value={same === null ? null : same ? "yes" : "no"}
           onChange={(v) =>
             update((d) => {

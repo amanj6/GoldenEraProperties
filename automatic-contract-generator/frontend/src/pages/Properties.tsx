@@ -92,6 +92,7 @@ export function PropertyForm({
         <span className="lbl">Usage</span>
         <Choice
           name="pusage"
+          label="Property usage"
           value={d.fields.property_usage as any}
           onChange={(v) => setField("property_usage", v)}
           options={[
@@ -118,7 +119,7 @@ export function PropertyForm({
       </div>
       <div>
         <span className="lbl">Furnishing</span>
-        <Choice name="pfurn" value={d.furnishing as any} onChange={(v) => setD({ ...d, furnishing: v })} options={FURNISHING_OPTIONS as any} />
+        <Choice name="pfurn" label="Furnishing" value={d.furnishing as any} onChange={(v) => setD({ ...d, furnishing: v })} options={FURNISHING_OPTIONS as any} />
       </div>
       <details>
         <summary>Utilities and providers (optional)</summary>

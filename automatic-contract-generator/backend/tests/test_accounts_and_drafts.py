@@ -1,5 +1,7 @@
 """Acceptance 1 and 2: accounts, profiles, roles, snapshots, cross-device access, isolation."""
-from conftest import confirm_all, new_draft
+import copy
+
+from conftest import new_draft, review, sign_off
 from synthetic import filled_draft
 
 from app import domain
@@ -65,7 +67,7 @@ def test_company_fields_are_conditional(make_client):
     data = filled_draft()
     d = new_draft(c, data)
     # As a person, licence fields are irrelevant: not required, not printed.
-    iss = c.get(f"/api/drafts/{d['id']}/check").json()
+    iss = c.get(f"/api/drafts/{d['id']}").json()["issues"]
     assert not any(m["field"].endswith("licence_no") for m in iss["missing"])
     data["parties"]["tenant_kind"] = "company"
     d = c.put(f"/api/drafts/{d['id']}", json={"revision": d["revision"], "data": data}).json()
@@ -117,14 +119,13 @@ def test_cross_device_sessions_and_isolation(make_client, anon):
 
 def test_draft_save_reopen_duplicate_delete_export_import(make_client):
     c = make_client()
-    d = confirm_all(c, new_draft(c, filled_draft()))
-    assert d["issues"]["complete"]
+    d = sign_off(c, new_draft(c, filled_draft()))
+    assert d["progress"]["state"] == "created"
     dup = c.post(f"/api/drafts/{d['id']}/duplicate").json()
     assert dup["id"] != d["id"]
-    # Duplicates start unconfirmed (and unsigned: nothing is ever signed).
-    assert dup["data"]["confirm"] == {}
-    assert not dup["issues"]["complete"]
-    assert not any(dup["status"]["fields"].values())
+    # A renewal copy starts without a sign-off: it has to be reviewed and confirmed again.
+    assert "signoff" not in dup["data"]
+    assert dup["progress"]["state"] == "ready"
     listed = c.get("/api/drafts").json()
     assert {x["id"] for x in listed} == {d["id"], dup["id"]}
     backup = c.get("/api/account/export")
@@ -136,7 +137,7 @@ def test_draft_save_reopen_duplicate_delete_export_import(make_client):
     r = c.post("/api/account/import", json=payload).json()
     assert r["restored"]["drafts"] == 2
     restored = [x for x in c.get("/api/drafts").json() if x["id"] not in (d["id"],)]
-    assert restored and all(not x["complete"] for x in restored)
+    assert restored and all(x["progress"]["state"] != "created" for x in restored)
 
 
 def test_delete_all_and_account(make_client, anon):
@@ -172,29 +173,77 @@ def test_property_duplicate_identifiers_ask_instead_of_overwrite(make_client):
     assert c.get(f"/api/drafts/{d['id']}").json()["data"]["fields"]["dewa_premises_no"]["v"] == "0099887766"
 
 
-def test_any_change_after_confirmation_unconfirms(make_client):
+def test_one_signoff_then_changes_are_listed(make_client):
     c = make_client()
-    d = confirm_all(c, new_draft(c, filled_draft()))
-    assert d["status"]["fields"]["tenant_name"] and d["status"]["sections"]["parties"]
-    data = d["data"]
-    data["fields"]["tenant_name"]["v"] = "Sample Q. Tenantson Jr"
+    d = new_draft(c, filled_draft())
+    rv = review(c, d)
+    assert rv["ready"] and not rv["signoff"]["signed"]
+    # The review shows what will print, including inventory rows and page-3 lines.
+    keys = {i["key"]: i for i in rv["items"]}
+    assert keys["f:tenant_name"]["value"] == "Sample Q. Tenantson"
+    assert "Sofa" in keys["inventory"]["value"] and "Good" in keys["inventory"]["value"]
+    assert keys["page3"]["value"].startswith("See the attached addendum")
+    # One action signs off everything.
+    d = sign_off(c, d)
+    assert d["review"]["complete"] and d["progress"]["state"] == "created"
+    signed_phone = d["data"]["fields"]["tenant_phone"]["v"]
+    signed_deposit = d["data"]["fields"]["security_deposit"]["v"]
+
+    # A later edit lists exactly what changed, with the old and new value.
+    data = copy.deepcopy(d["data"])
+    data["fields"]["tenant_phone"]["v"] = "+971 50 000 0099"
     d2 = c.put(f"/api/drafts/{d['id']}", json={"revision": d["revision"], "data": data}).json()
-    assert not d2["status"]["fields"]["tenant_name"]
-    assert not d2["status"]["sections"]["parties"]
-    assert d2["status"]["sections"]["property"]  # other sections stay reviewed
-    # The client can't forge confirmations.
+    rv2 = review(c, d2)
+    assert not rv2["signoff"]["signed"] and not rv2["complete"]
+    assert [x["key"] for x in rv2["signoff"]["changed"]] == ["f:tenant_phone"]
+    ch = rv2["signoff"]["changed"][0]
+    assert ch["before"] != ch["after"] and ch["after"] == "+971 50 000 0099"
+    assert d2["progress"]["state"] == "changed" and d2["progress"]["changed"] == 1
+
+    # A bound clause variable (the deposit) shows both the field and the clause as changed.
     data = d2["data"]
-    data["confirm"] = {"f:tenant_name": "forged"}
-    d3 = c.put(f"/api/drafts/{d['id']}", json={"revision": d2["revision"], "data": data}).json()
-    assert not d3["status"]["fields"]["tenant_name"]
-    # A change to a bound clause variable (deposit) un-confirms that clause.
-    dep = next(x for x in d3["data"]["clauses"] if x["key"] == "deposit")
-    assert d3["status"]["clauses"][dep["id"]]
-    data = d3["data"]
     data["fields"]["security_deposit"]["v"] = 500000
+    d3 = c.put(f"/api/drafts/{d['id']}", json={"revision": d2["revision"], "data": data}).json()
+    changed = {x["key"] for x in review(c, d3)["signoff"]["changed"]}
+    dep = next(x for x in d3["data"]["clauses"] if x["key"] == "deposit")
+    assert {"f:tenant_phone", "f:security_deposit", f"clause:{dep['id']}"} <= changed
+
+    # Changing it back to what was signed clears that item.
+    data = d3["data"]
+    data["fields"]["security_deposit"]["v"] = signed_deposit
+    data["fields"]["tenant_phone"]["v"] = signed_phone
     d4 = c.put(f"/api/drafts/{d['id']}", json={"revision": d3["revision"], "data": data}).json()
-    assert not d4["status"]["clauses"][dep["id"]]
-    assert not d4["status"]["sections"]["addendum"]
+    assert review(c, d4)["signoff"]["signed"]
+
+
+def test_signoff_is_bound_to_the_version_shown(make_client):
+    c = make_client()
+    d = new_draft(c, filled_draft())
+    rv = review(c, d)
+    # Edited on another device after the review page was loaded: refused.
+    data = d["data"]
+    data["fields"]["tenant_phone"]["v"] = "+971 50 000 0077"
+    c.put(f"/api/drafts/{d['id']}", json={"revision": d["revision"], "data": data})
+    r = c.post(f"/api/drafts/{d['id']}/signoff", json={"revision": rv["revision"], "review_hash": rv["review_hash"]})
+    assert r.status_code == 409
+    # Right revision but a hash for different content: refused.
+    cur = c.get(f"/api/drafts/{d['id']}").json()
+    r = c.post(f"/api/drafts/{d['id']}/signoff", json={"revision": cur["revision"], "review_hash": rv["review_hash"]})
+    assert r.status_code == 409
+    # The client can't forge a sign-off through a save.
+    data = cur["data"]
+    data["signoff"] = {"hash": "forged", "items": {}, "values": {}, "at": "2026-01-01"}
+    cur = c.put(f"/api/drafts/{d['id']}", json={"revision": cur["revision"], "data": data}).json()
+    assert "signoff" not in cur["data"]
+    assert not review(c, cur)["signoff"]["signed"]
+    # Incomplete drafts can't be signed off.
+    data = cur["data"]
+    data["fields"]["tenant_name"]["v"] = None
+    cur = c.put(f"/api/drafts/{d['id']}", json={"revision": cur["revision"], "data": data}).json()
+    rv = review(c, cur)
+    assert not rv["ready"] and any(b["target"] == "tenant_name" for b in rv["blockers"])
+    r = c.post(f"/api/drafts/{d['id']}/signoff", json={"revision": rv["revision"], "review_hash": rv["review_hash"]})
+    assert r.status_code == 409
 
 
 def test_money_and_identifier_storage():

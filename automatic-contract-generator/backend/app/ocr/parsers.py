@@ -15,6 +15,7 @@ import uuid
 from datetime import date
 
 from .. import domain
+from .template_read import read_page
 
 DOC_TYPES = {
     "emirates_id": "Emirates ID",
@@ -169,7 +170,7 @@ def _clean_value(field: str, raw: str):
         return m.group(0).replace(",", ".") if m else None
     if f.kind == "email":
         m = re.search(r"[^@\s]+@[^@\s]+\.[^@\s]+", raw)
-        return m.group(0) if m else None
+        return m.group(0).lower() if m else None
     if f.kind == "phone":
         m = re.search(r"\+?\d[\d\s\-()]{6,}\d", raw)
         return m.group(0).strip() if m else None
@@ -180,9 +181,21 @@ def _clean_value(field: str, raw: str):
     return raw[:200]
 
 
+def _split_columns(lines: list[dict], labels: list[tuple[str, str]]) -> list[dict]:
+    """Two-column layouts often come out as one text line ("Tenant Name: A | Owner Name: B").
+    Split a line where another known label followed by a colon starts."""
+    mid = re.compile(r"(?:\s{2,}|\s*[|│]\s*|\s+)(?=(?:" + "|".join(p for p, _ in labels) + r")\s*:)", re.I)
+    out = []
+    for ln in lines:
+        parts = [x.strip(" |│\t") for x in mid.split(ln["text"]) if x and x.strip(" |│\t")]
+        out += [{**ln, "text": t} for t in parts] if len(parts) > 1 else [ln]
+    return out
+
+
 def _match_labels(lines: list[dict], labels: list[tuple[str, str]], page: int, doc_label: str,
                   method: str) -> list[dict]:
     out = []
+    lines = _split_columns(lines, labels)
     compiled = [(re.compile(rf"^\s*(?:{pat})\s*[:\-]?\s*(.*)$", re.I), key) for pat, key in labels]
     used = set()
     for idx, line in enumerate(lines):
@@ -228,12 +241,30 @@ def _strip_next_label(raw: str) -> str:
     return _ALL_LABEL_WORDS.sub("", raw) if len(raw) > 3 else raw
 
 
-def _sugg(field, value, conf, page, doc_label, snippet, method, note=""):
+# How a value was matched to a field. The read quality (digital text or OCR confidence) is
+# multiplied by this, so a loose match is never reported as high confidence even when the
+# text itself was read perfectly.
+MATCH_WEIGHT = {"box": 0.95, "mrz": 0.9, "label": 0.8, "pattern": 0.7}
+MATCH_TEXT = {
+    "box": "Found in the {field} box of the tenancy form",
+    "mrz": "Read from the passport's machine-readable lines",
+    "label": "Found next to a “{field}” label",
+    "pattern": "Looks like a {field}, found on the page (not next to a label)",
+}
+
+
+def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="label"):
+    read = float(conf)
+    conf = read * MATCH_WEIGHT.get(match, 0.7)
+    label = domain.FIELD_BY_KEY[field].label if field in domain.FIELD_BY_KEY else field
     return {
         "id": _sid(),
         "field": field,
         "value": value,
-        "confidence": round(float(conf), 2),
+        "confidence": round(conf, 2),
+        "read": "digital text" if method == "pdf-text" else f"photo/scan, OCR {round(read * 100)}%",
+        "match": match,
+        "where": MATCH_TEXT.get(match, "").format(field=label),
         "low_confidence": value is None or conf < LOW_CONFIDENCE,
         "unreadable": value is None,
         "page": page,
@@ -258,6 +289,31 @@ def _mrz_name(lines: list[dict]) -> tuple[str, float, str] | None:
     return None
 
 
+def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list[dict]:
+    """Suggestions from the value boxes of the Dubai tenancy form. An empty box gives nothing;
+    a box whose text can't be parsed for its field is reported as unreadable, never guessed."""
+    out = []
+    for key, v in boxed["fields"].items():
+        if key not in domain.FIELD_BY_KEY:
+            continue
+        value = _clean_value(key, v["text"])
+        note = ""
+        if domain.FIELD_BY_KEY[key].kind == "date":
+            note = "Read as day/month/year."
+        if isinstance(value, str) and domain.has_arabic(value):
+            note = "Arabic text: kept as read. The form needs the English version; not translated."
+        if method != "pdf-text":
+            note = (note + " " if note else "") + "Read from a photo or scan: check it against the document."
+        if value in (None, ""):
+            if method != "pdf-text" and v["conf"] < 0.6:
+                continue  # OCR noise in an empty box, not a value
+            out.append(_sugg(key, None, 0.0, pno, doc_label, v["text"], method, match="box",
+                             note="Something is written in this box but it couldn't be read as this field."))
+        else:
+            out.append(_sugg(key, value, v["conf"], pno, doc_label, v["text"], method, note=note, match="box"))
+    return out
+
+
 def suggestions_for(doc_type: str, role: str | None, extraction: dict, doc_label: str) -> list[dict]:
     """Build suggestions for one uploaded document."""
     out: list[dict] = []
@@ -273,7 +329,8 @@ def suggestions_for(doc_type: str, role: str | None, extraction: dict, doc_label
                 for ln in lines:
                     eid = normalise_eid(ln["text"])
                     if eid:
-                        out.append(_sugg(f"{role}_eid", eid, ln["conf"], pno, doc_label, ln["text"], method))
+                        out.append(_sugg(f"{role}_eid", eid, ln["conf"], pno, doc_label, ln["text"], method,
+                                         match="pattern"))
                         break
             if doc_type == "passport":
                 mrz = _mrz_name(lines)
@@ -281,7 +338,10 @@ def suggestions_for(doc_type: str, role: str | None, extraction: dict, doc_label
                     name, conf, snip = mrz
                     out.append(_sugg(f"{role}_name", name, conf, pno, doc_label, snip, method,
                                      note="From the passport's machine-readable line (capitals, no accents). "
-                                          "Check spelling against the document."))
+                                          "Check spelling against the document.", match="mrz"))
+        elif doc_type == "tenancy_contract" and (boxed := read_page(page)) is not None \
+                and any(not k.startswith("_") for k in boxed["fields"]):
+            out += _box_suggestions(boxed, pno, doc_label, method)
         elif doc_type in LABELS:
             out += _match_labels(lines, LABELS[doc_type], pno, doc_label, method)
             if doc_type in ("tenancy_contract",):

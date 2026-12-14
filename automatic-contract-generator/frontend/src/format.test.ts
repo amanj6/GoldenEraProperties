@@ -34,3 +34,13 @@ describe("clause rendering", () => {
     expect(renderClause(c, d).text).toBe("Pay AED 750 by tenant.");
   });
 });
+
+import { parseServerTime } from "./format";
+
+describe("server times", () => {
+  it("treats times without an offset as UTC", () => {
+    expect(parseServerTime("2027-01-15T08:00:00").toISOString()).toBe("2027-01-15T08:00:00.000Z");
+    expect(parseServerTime("2027-01-15T08:00:00+00:00").toISOString()).toBe("2027-01-15T08:00:00.000Z");
+    expect(parseServerTime("2027-01-15T12:00:00+04:00").toISOString()).toBe("2027-01-15T08:00:00.000Z");
+  });
+});

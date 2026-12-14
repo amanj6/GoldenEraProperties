@@ -12,8 +12,9 @@ one private account that both devices share.
 * **Addendum clause library** built from the sanitized sample wording in
   `Golden_Era_Tenancy_V2/CLAUSE_REFERENCE.md`. Every amount, date, notice period and provider is a
   blank to fill in per deal; nothing is defaulted.
-* **Review before export.** Every value and every included clause is confirmed explicitly. Any later
-  change automatically un-confirms it (tracked on the server, not the browser).
+* **One sign-off before export.** The whole contract is reviewed on one page and confirmed once. The
+  server binds that sign-off to the exact saved version; any later change is listed and needs one more
+  confirmation (tracked on the server, not the browser).
 * **Outputs:** a print PDF (the original form untouched, values drawn on top, addendum pages after it),
   an *editable* PDF (fillable fields for every form value and every clause and inventory cell), and an
   editable Word addendum. Also browser printing, and Share/Email through the iPhone share sheet.
@@ -83,6 +84,27 @@ mobile camera access and secure cookies need HTTPS (see section 5).
 To work on the interface with live reload, run the API (`cd backend && ../.venv/bin/uvicorn app.main:app --port 8000`)
 and, in another terminal, `cd frontend && npm run dev` (port 5173, which forwards `/api` to 8000).
 
+### The test copy (for trying every change)
+
+```bash
+scripts/test-copy.sh
+```
+
+This starts a separate **test copy** at <http://localhost:8010> with its own data folder
+(`data/test-copy`, never committed), a red "TEST COPY" banner, a test admin account and made-up sample
+data: four people, two properties, and three contracts (just started, ready to review, already created).
+
+* **Test admin:** `admin@example.test`, password `test`. Made up, and only on this computer.
+* **Start fresh:** `scripts/test-copy.sh reset` wipes the test copy and reseeds it.
+* **Admin tools:** in the test copy you're the owner of everything. Server-side admin jobs use the same
+  commands as on the real server (section 8): `reset-password`, `new-recovery-code`, `disable-mfa`.
+* **Safety:** the seed command (`python -m app.cli seed-test-copy`) only runs with `TEST_COPY=true` and
+  refuses any database holding a real account. `APP_ENV=production` with `TEST_COPY` on fails the
+  production checks.
+
+The usual workflow for a change: make the change → `scripts/test-copy.sh` and try it → open a pull request
+(the tests below run automatically) → merge → back up the real app → deploy.
+
 ### With Docker (PostgreSQL, like production)
 
 ```bash
@@ -112,13 +134,18 @@ cd frontend && npm test
 To run the same suite against a throwaway PostgreSQL database (wiped before every test), set
 `TEST_DATABASE_URL=postgresql+psycopg://user@host:port/dbname`. Both SQLite and PostgreSQL 16 pass.
 
+**Automatic tests on GitHub:** `.github/workflows/contract-generator.yml` (at the repository root) runs on
+every pull request and push to `main` that touches this folder. It runs the backend suite on SQLite and
+on PostgreSQL 16 (with Tesseract installed, so the OCR tests run), checks the blank form template, and
+runs the frontend tests, type check and build.
+
 The backend suite (49 tests) covers the acceptance list in the brief, all with synthetic data:
 
 | Area | Tests |
 |---|---|
 | Accounts and profiles | no pre-filled data; any person into owner, lessor or tenant; overwrite prompt and undo; snapshot isolation; company-only fields |
 | Two devices and isolation | second session sees the same data; stale revisions rejected; anonymous → 401; other account → 404 |
-| Drafts | save, reopen, duplicate (starts unconfirmed), delete, backup export and restore |
+| Drafts | save (confirmed by the server), reopen, renew (copy needs its own sign-off), delete, backup export and restore |
 | OCR | digital PDF and rotated photo through real Tesseract; role isolation; conflicts never overwrite; low-confidence flags; unsupported, oversized, broken and over-long files rejected; temp files deleted |
 | PDF | every field lands inside its measured box; all original English and Arabic text unchanged; signature areas blank; each usage option; long values give an actionable error; fonts embedded |
 | Editable PDF | values in `/AcroForm/Fields`, an `/AP` appearance on every widget, `NeedAppearances` false, no duplicate names; edited with a second library (pypdf) and with PyMuPDF, saved, reopened |
@@ -193,8 +220,10 @@ docker compose run --rm app python -m app.cli verify-template
 ## 6. Security and privacy
 
 * **Accounts:** single private account. The first visit creates it, then sign-up closes
-  (`ALLOW_REGISTRATION=false`). Passwords are hashed with Argon2id. Optional TOTP two-step sign-in. Accounts
-  lock for 15 minutes after 8 failed sign-ins, with rate limits on sign-in, reset and uploads.
+  (`ALLOW_REGISTRATION=false`). Any non-empty password is accepted, by the owner's choice; guessing is
+  slowed by the lockout and rate limits below. Passwords are hashed with Argon2id. Optional TOTP two-step
+  sign-in. Accounts lock for 15 minutes after 8 failed sign-ins, with rate limits on sign-in, reset and
+  uploads. Sessions last 180 days (`SESSION_DAYS`).
 * **Sessions:** a random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` on HTTPS); the database
   stores only its SHA-256. Changing the password signs out other devices; Settings lists signed-in devices.
 * **CSRF:** every change needs the session's CSRF token in a header. Form-encoded posts and requests from
@@ -218,7 +247,7 @@ docker compose run --rm app python -m app.cli verify-template
 ## 7. Backups, restore and deletion
 
 * **From the app:** Settings → *Download backup* saves one JSON file with all people, properties, drafts,
-  saved clauses and settings. *Restore from backup* adds them back; restored drafts need re-confirming.
+  saved clauses and settings. *Restore from backup* adds them back; restored drafts need a new sign-off.
   Settings → *Delete all saved data* or *Delete account* (password required) removes everything permanently.
 * **Whole server (Docker):**
 
@@ -238,6 +267,17 @@ docker compose run --rm app python -m app.cli verify-template
 
 ## 8. Password reset
 
+* **Recovery code (works without email):** creating the account shows a one-time recovery code
+  (16 characters, about 80 bits, stored only as an Argon2id hash). "Forgot password?" asks for the email,
+  the code and a new password. The code is used up and a new one is shown; all other devices are signed
+  out; if two-step sign-in is on, the authenticator code is still asked for. Settings → *Make a new
+  recovery code* (needs the password) replaces a lost one. Accounts made before this change have no code
+  until one is made in Settings or with:
+
+  ```bash
+  docker compose run --rm app python -m app.cli new-recovery-code you@example.com
+  ```
+
 * **With email:** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` in `.env`. Then
   "Forgot password?" on the sign-in page emails a 30-minute link.
 * **Without email (production):** on the server, run:
@@ -256,11 +296,16 @@ docker compose run --rm app python -m app.cli verify-template
 
 ## 9. How the rules from the brief are enforced
 
-* **Confirmation:** the server stores a hash of each value at the moment it was confirmed. A field,
-  clause, inventory or section counts as confirmed only while its current content matches. The browser
-  cannot write confirmations directly.
-* **Final vs DRAFT export:** a final export needs every required value present, valid and confirmed,
-  every included clause filled and confirmed, and all four sections reviewed. Otherwise the user can
+* **Saving:** "Saved" is shown only after the server accepts a change. A failed save keeps the edits and
+  offers Retry; server actions never run over unsaved edits. Edits from another device are merged per
+  field, and a clash on the same field is shown to the user to choose.
+* **Sign-off:** `GET /api/drafts/{id}/review` returns everything that will be printed plus a hash.
+  `POST /signoff` accepts it only for the current revision and the same hash, and stores a hash per
+  item, so later changes are listed precisely. `signoff` can't be written by the browser. Pending
+  document conflicts block it.
+* **Final vs DRAFT export:** a final export needs nothing missing or too long, no open conflicts, a
+  sign-off of the current content, and the current revision (otherwise 409). All outputs carry the same
+  version stamp and a "changes in this file are not copied back" note. Otherwise the user can
   explicitly ask for an incomplete draft. Every page is then watermarked "INCOMPLETE DRAFT – NOT FOR
   SIGNING" and missing values stay blank.
 * **Fit:** each value must fit its line at 9 pt, shrinking to a minimum of 6.5 pt. Otherwise the user
@@ -271,9 +316,16 @@ docker compose run --rm app python -m app.cli verify-template
 * **Money** is stored as whole fils, dates as ISO and shown as DD/MM/YYYY, and IDs, phones, plot, Makani and
   DEWA numbers as text, keeping leading zeros. Rent and contract value are independent; "use the annual
   rent" is only a suggestion button.
-* **Risky sample terms:** the sale/eviction sentences and the Ejari cancellation receipt are not in the
-  library (paste-reviewed-wording placeholders only). Deposit deductions, penalties, notice periods,
-  repainting/pest control, liability and fees are flagged "needs professional review".
+* **Additional terms:** furnished, unfurnished, empty and "my standard" starting sets. Library clauses
+  use a plain-English rewrite with the sample wording kept as `original_text` for comparison; the
+  rewrite is **not** legally reviewed and may not have identical legal effect. The sale/eviction
+  sentences and the Ejari cancellation receipt are not in the library or any set (paste-reviewed-wording
+  placeholders only). Clause text is limited to 20,000 characters with a clear error, never cut.
+* **Reading the tenancy form:** the worker returns word positions; `ocr/template_read.py` fits the
+  blank template's printed English labels to the upload (affine, so scans and slightly tilted photos
+  work), reads only the words on each value line and drops printed text. Pages that don't line up fall
+  back to the label parser. Suggestions say where a value was found and how it was read instead of a
+  percentage.
 * **Future sale module:** drafts carry a `doc_type`. Only `tenancy` exists, and the API refuses anything
   else.
 
@@ -281,8 +333,16 @@ docker compose run --rm app python -m app.cli verify-template
 
 **Verified here:** the backend test suite on SQLite and on PostgreSQL 16 (migrations included), the
 frontend unit tests (see section 4), and a browser walkthrough
-of the full flow on localhost at desktop and phone sizes (sign-up, people, conditional company fields,
-validation, addendum variables and confirmation, review, preview of all pages).
+of the full flow on localhost at 1280 px and 375 px: sign-up, people, a change made from "another
+device" merging in, a same-field clash and its resolution, a save failure with Retry, end-date and
+cheque-split suggestions, a furnished starting set, deal questions, clause removal with Undo, saving
+"my standard", one sign-off, all three downloads for that version, an edit after sign-off listing just
+that change, and a second sign-off.
+
+**Extraction on real documents (measured locally, nothing kept):** on one real digitally-filled copy of
+the current form, 24 of 24 boxes were read with the right format and no label text; the same page
+rendered as a tilted, noisy photo gave 22–23 of 24 exact. An older scanned layout was correctly not
+treated as the current form. Two documents are indicative, not proof across typing centres.
 
 **Not verified here:**
 
@@ -295,8 +355,10 @@ validation, addendum variables and confirmation, review, preview of all pages).
   tested with two independent PDF libraries (pypdf and PyMuPDF), not with those desktop apps. Do one
   manual edit-save-reopen in the reader you'll actually use. Multi-line clause fields scroll rather than
   re-paginate if a lot of text is added; for real changes use *Edit in app* and download again.
-* **OCR quality on real documents.** Tuned on synthetic documents. Real ID cards, title deeds and Ejari
-  certificates have varied layouts, so expect some values to come back unreadable or low-confidence;
+* **OCR quality on real documents other than the tenancy form.** Real ID cards, title deeds and Ejari
+  certificates have varied layouts and were tested only with synthetic versions, so expect some values
+  to come back unreadable or marked "check carefully"; real phone photos of the form were simulated,
+  not taken;
   manual entry always works. Arabic OCR isn't installed (English only).
 * **Arabic printing in fields** isn't supported (see section 9). HEIC photos aren't accepted: the in-app
   camera sends JPEG, and the error message explains the iPhone setting for library photos.

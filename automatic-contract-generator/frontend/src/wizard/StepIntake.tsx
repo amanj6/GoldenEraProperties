@@ -23,8 +23,8 @@ export function IntakeChoice({ onStart, busy, ocr }: { onStart: (m: "manual" | "
     { v: "both" as const, t: "Both", d: "Upload what you have and type the rest." },
   ];
   return (
-    <div className="card stack">
-      <h2>1. How do you want to start?</h2>
+    <div className="stack">
+      <p className="small muted" style={{ margin: 0 }}>How do you want to fill it in?</p>
       <div className="option-cards">
         {opts.map((o) => (
           <button key={o.v} className={"option-card" + (mode === o.v ? " on" : "")} onClick={() => setMode(o.v)} aria-pressed={mode === o.v}>
@@ -38,7 +38,7 @@ export function IntakeChoice({ onStart, busy, ocr }: { onStart: (m: "manual" | "
       )}
       <div className="row end">
         <button className="primary" disabled={busy} onClick={() => onStart(mode)}>
-          {busy ? "Creating…" : "Start this draft"}
+          {busy ? "Creating…" : "Start the contract"}
         </button>
       </div>
       <p className="small muted" style={{ margin: 0 }}>

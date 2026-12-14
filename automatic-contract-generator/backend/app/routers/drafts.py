@@ -10,15 +10,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import auth, config, domain
-from ..clauses import clause_from_library, custom_clause
+from .. import auth, config, domain, review
+from ..clauses import PACKS, clause_from_library, custom_clause, pack_clauses
 from ..db import Draft, Person, Property, SavedClause, User, get_db, utcnow
 from ..ocr import parsers
 from ..ocr.extract import UploadRejected, check_upload, ocr_available, run_extraction, safe_display_name
 from ..pdf import render as pdf_render
 from ..pdf.docx_export import build_docx
 from ..pdf.template_map import TemplateMismatch
-from .library import _own, get_user_settings
+from .library import _own, get_addendum_standard, get_user_settings
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 
@@ -29,17 +29,29 @@ def _title(data: dict) -> str:
     return " · ".join(parts) or "Untitled tenancy"
 
 
+def _progress(data: dict) -> dict:
+    """Short status for the drafts list and step tabs."""
+    r = review.build(data)
+    so = r["signoff"]
+    if r["complete"]:
+        state = "created"
+    elif so["at"] and so["changed"]:
+        state = "changed"
+    elif r["ready"]:
+        state = "ready"
+    else:
+        state = "in_progress"
+    return {"state": state, "open_items": len(r["blockers"]), "signed_at": so["at"],
+            "changed": len(so["changed"]) if so["at"] else 0}
+
+
 def _out(d: Draft, include_data: bool = True) -> dict:
     out = {"id": d.id, "title": d.title, "doc_type": d.doc_type, "revision": d.revision,
            "created_at": d.created_at, "updated_at": d.updated_at}
     if include_data:
         out["data"] = d.data
-        out["status"] = domain.status(d.data)
         out["issues"] = domain.issues(d.data)
-    else:
-        iss = domain.issues(d.data)
-        out["complete"] = iss["complete"]
-        out["open_items"] = len(iss["missing"]) + len(iss["unconfirmed"]) + len(iss["invalid"]) + len(iss["clauses"])
+    out["progress"] = _progress(d.data)
     return out
 
 
@@ -74,6 +86,8 @@ def create_draft(body: NewDraft, user: User = Depends(auth.current_user), db: Se
     if settings.get("contract_date_default") == "today":
         data["fields"]["contract_date"] = {"v": date.today().isoformat(), "src": {"type": "default", "label": "Today (your setting)"}}
     data["page3"]["mode"] = settings.get("page3_mode_default", "note")
+    # Additional terms start unchosen: the user picks a starting set on that step.
+    data["clauses"] = pack_clauses("empty")
     d = Draft(user_id=user.id, doc_type="tenancy", data=data, title=_title(data))
     db.add(d)
     db.commit()
@@ -120,30 +134,56 @@ def delete_draft(did: str, user: User = Depends(auth.current_user), db: Session 
     return {"ok": True}
 
 
-# --- confirmations ---------------------------------------------------------------
+# --- the one final review and sign-off ------------------------------------------------
 
-class ConfirmIn(BaseModel):
+@router.get("/{did}/review")
+def get_review(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    d = _own(db, Draft, did, user)
+    return {"revision": d.revision, **review.build(d.data)}
+
+
+class SignoffIn(BaseModel):
     revision: int
-    fields: list[str] = []
-    clauses: list[str] = []
-    inventory: bool = False
-    section: str | None = None
-    unconfirm: bool = False
+    review_hash: str
 
 
-@router.post("/{did}/confirm")
-def confirm(did: str, body: ConfirmIn, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+@router.post("/{did}/signoff")
+def signoff(did: str, body: SignoffIn, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
     d = _own(db, Draft, did, user)
     if body.revision != d.revision:
-        raise HTTPException(409, {"message": "This draft changed elsewhere. Reload before confirming.",
+        raise HTTPException(409, {"message": "This draft changed after you opened the review (perhaps on another "
+                                             "device). Check the updated review and confirm again.",
                                   "revision": d.revision})
-    if body.section and body.section not in domain.SECTIONS:
-        raise HTTPException(422, "Unknown section.")
     try:
-        data = domain.confirm(d.data, fields=body.fields, clauses=body.clauses, inventory=body.inventory,
-                              section=body.section, unconfirm=body.unconfirm)
+        data = review.sign(d.data, body.review_hash, d.revision + 1)
+    except ValueError as exc:
+        raise HTTPException(409, {"message": str(exc), "revision": d.revision}) from exc
+    out = _out(_save(db, d, data))
+    return {**out, "review": {"revision": d.revision, **review.build(d.data)}}
+
+
+# --- additional terms: starting sets -------------------------------------------------
+
+class PackIn(BaseModel):
+    revision: int
+    pack: str = Field(pattern="^(furnished|unfurnished|empty|standard)$")
+
+
+@router.post("/{did}/addendum/pack")
+def apply_pack(did: str, body: PackIn, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    d = _own(db, Draft, did, user)
+    if body.revision != d.revision:
+        raise HTTPException(409, {"message": "This draft changed elsewhere. Reload first.", "revision": d.revision})
+    data = copy.deepcopy(d.data)
+    standard = get_addendum_standard(db, user) if body.pack == "standard" else None
+    try:
+        data["clauses"] = pack_clauses(body.pack, data["clauses"], standard)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    data["addendum"] = {"pack": body.pack}
+    if body.pack == "furnished" or (standard and standard.get("inventory")):
+        data["inventory"]["include"] = True  # suggested; the user can switch it off
+    data = domain.sanitize_incoming(d.data, data)
     return _out(_save(db, d, data))
 
 
@@ -383,10 +423,11 @@ def accept_suggestion(did: str, sid: str, body: AcceptSuggestion, user: User = D
                                                   "current": cur, "new": value}]})
     data["fields"][key] = {"v": value, "src": {
         "type": "document", "label": s["source"], "page": s["page"], "confidence": s["confidence"],
-        "method": s["method"], "edited": value != s["value"]}}
+        "method": s["method"], "where": s.get("where", ""), "read": s.get("read", ""),
+        "edited": value != s["value"]}}
     for x in data["suggestions"]:
         if x["field"] == key and x["id"] != sid and x["status"] == "accepted":
-            x["status"] = "pending"
+            x["status"] = "rejected"  # replaced by this one; not a new conflict
     s["status"] = "accepted"
     if key == "owner_name" and data["parties"].get("lessor_same_as_owner") is True:
         data["fields"]["lessor_name"] = copy.deepcopy(data["fields"]["owner_name"])
@@ -394,48 +435,43 @@ def accept_suggestion(did: str, sid: str, body: AcceptSuggestion, user: User = D
     return _out(_save(db, d, data))
 
 
-# --- checks, preview, export -----------------------------------------------------------
-
-def _fit(data: dict) -> list[dict]:
-    try:
-        add_pages = 0
-        if pdf_render.has_addendum(data):
-            add_pages = pdf_render.AddendumLayout(data, pdf_render.Fonts.print_fonts()).build()
-        blocks = pdf_render.addendum_blocks(data)
-        lines3 = pdf_render.page3_lines(data, add_pages, len(blocks["clauses"]))
-        return [i.__dict__ for i in pdf_render.check_form_fit(data, lines3=lines3)]
-    except TemplateMismatch as exc:
-        return [{"field": "template", "label": "Template", "message": str(exc)}]
-
-
-@router.get("/{did}/check")
-def check(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
-    d = _own(db, Draft, did, user)
-    iss = domain.issues(d.data)
-    fit = _fit(d.data)
-    return {**iss, "fit": fit, "can_export_final": iss["complete"] and not fit}
-
+# --- preview and export ---------------------------------------------------------------
 
 class ExportIn(BaseModel):
+    revision: int | None = None  # the version the user is looking at
     allow_incomplete: bool = False
 
 
-def _prepare(d: Draft, body: ExportIn) -> bool:
-    """Returns whether the DRAFT watermark is needed; refuses if not allowed."""
-    iss = domain.issues(d.data)
-    fit = _fit(d.data)
+def _prepare(d: Draft, body: ExportIn, *, preview: bool = False) -> tuple[bool, dict]:
+    """Decide whether this output is the final contract or a marked draft.
+
+    A final output needs every blocker fixed and the current content signed off. Anything else is
+    refused unless the user explicitly asked for an incomplete draft, which is watermarked.
+    """
+    if body.revision is not None and body.revision != d.revision:
+        raise HTTPException(409, {"message": "This draft changed since this page was loaded (perhaps on another "
+                                             "device). Reload to see the latest version.", "revision": d.revision})
+    r = review.build(d.data)
+    fit = [b for b in r["blockers"] if b["kind"] == "fit"]
     if fit:
         raise HTTPException(422, {"message": "Some text doesn't fit on the form. Fix these first.", "fit": fit})
-    if not iss["complete"]:
-        if not body.allow_incomplete:
-            raise HTTPException(409, {"message": "Some information is missing or unconfirmed.", "issues": iss})
-        return True
-    return False
+    if r["complete"]:
+        return False, r
+    if preview and r["ready"]:
+        return False, r  # a look before signing off: same pages, nothing to download
+    if not body.allow_incomplete:
+        msg = ("Confirm the final review first." if r["ready"] else "Some information is still missing.")
+        raise HTTPException(409, {"message": msg, "blockers": r["blockers"], "signoff": r["signoff"]})
+    return True, r
 
 
-def _render(d: Draft, mode: str, watermark: bool) -> pdf_render.RenderResult:
+def _stamp(d: Draft, r: dict, final: bool) -> dict:
+    return {"revision": d.revision, "signed_at": r["signoff"]["at"] if final else None}
+
+
+def _render(d: Draft, mode: str, watermark: bool, stamp: dict | None = None) -> pdf_render.RenderResult:
     try:
-        return pdf_render.render(d.data, mode, draft_watermark=watermark)
+        return pdf_render.render(d.data, mode, draft_watermark=watermark, stamp=stamp)
     except pdf_render.LayoutError as exc:
         raise HTTPException(422, {"message": "Some text doesn't fit.", "fit": [i.__dict__ for i in exc.issues]}) from exc
     except TemplateMismatch as exc:
@@ -445,11 +481,11 @@ def _render(d: Draft, mode: str, watermark: bool) -> pdf_render.RenderResult:
 @router.post("/{did}/preview")
 def preview(did: str, body: ExportIn, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
     d = _own(db, Draft, did, user)
-    watermark = _prepare(d, body)
+    watermark, r = _prepare(d, body, preview=True)
     res = _render(d, "print", watermark)
     pngs = pdf_render.preview_pngs(res.pdf, dpi=80)
     return {"pages": [base64.b64encode(p).decode() for p in pngs], "addendum_pages": res.addendum_pages,
-            "incomplete": watermark}
+            "incomplete": watermark, "signed": r["complete"], "revision": d.revision}
 
 
 @router.post("/{did}/export/{kind}")
@@ -458,16 +494,17 @@ def export(did: str, kind: str, body: ExportIn, user: User = Depends(auth.curren
     if kind not in ("print", "editable", "docx"):
         raise HTTPException(404, "Unknown export.")
     d = _own(db, Draft, did, user)
-    watermark = _prepare(d, body)
+    watermark, r = _prepare(d, body)
+    stamp = _stamp(d, r, not watermark)
     name = pdf_render.safe_filename(d.data, kind)
     if watermark:
         name = "INCOMPLETE-DRAFT_" + name
     if kind == "docx":
-        content = build_docx(d.data, draft_watermark=watermark)
+        content = build_docx(d.data, draft_watermark=watermark, stamp=stamp)
         media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     else:
-        content = _render(d, kind, watermark).pdf
+        content = _render(d, kind, watermark, stamp).pdf
         media = "application/pdf"
     return Response(content, media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store",
-        "X-Filename": name})
+        "X-Filename": name, "X-Draft-Revision": str(d.revision)})

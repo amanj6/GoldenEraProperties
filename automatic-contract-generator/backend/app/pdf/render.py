@@ -290,20 +290,40 @@ class AddendumLayout:
             self.items.append(Placed(self.page, "rule", L, self.y, [], width=R - L, height=0))
 
         header_row()
+        page_room = CONTENT_BOTTOM - (CONTENT_TOP + 22 + 16)  # a fresh page after its header lines
         for ri, row in enumerate(rows, start=1):
             wrapped = [wrap(str(c or ""), self.fonts.regular, size, w - 6) for c, w in zip(row, widths)]
             h = max(len(wl) for wl in wrapped) * lead + 5
-            if self.y + h > CONTENT_BOTTOM:
+            if self.y + h > CONTENT_BOTTOM and h <= page_room:
                 self._new_page()
                 header_row()
-            x = L
-            for ci, (wl, w) in enumerate(zip(wrapped, widths)):
-                self.items.append(Placed(self.page, "cell", x + 3, self.y + 3 + size, wl, size, width=w - 6,
-                                         name=f"{name_prefix}_{ri}_{headers[ci].lower().replace(' ', '_').replace('.', '')}",
-                                         height=h - 4))
-                x += w
-            self.y += h
-            self.items.append(Placed(self.page, "rule", L, self.y, [], width=R - L, height=0, color=(0.8, 0.8, 0.8)))
+            # A row taller than a whole page is split line by line across pages, so nothing ever
+            # runs into the signature area.
+            part = 0
+            while any(wrapped):
+                room = int((CONTENT_BOTTOM - self.y - 5) // lead)
+                if room < 1:
+                    self._new_page()
+                    header_row()
+                    continue
+                chunk = [wl[:room] for wl in wrapped]
+                wrapped = [wl[room:] for wl in wrapped]
+                ch = max(max(len(c) for c in chunk), 1) * lead + 5
+                more = any(wrapped)
+                x = L
+                for ci, (wl, w) in enumerate(zip(chunk, widths)):
+                    col = headers[ci].lower().replace(" ", "_").replace(".", "")
+                    suffix = f"_part{part + 1}" if part or more else ""
+                    self.items.append(Placed(self.page, "cell", x + 3, self.y + 3 + size, wl, size, width=w - 6,
+                                             name=f"{name_prefix}_{ri}_{col}{suffix}", height=ch - 4))
+                    x += w
+                self.y += ch
+                self.items.append(Placed(self.page, "rule", L, self.y, [], width=R - L, height=0,
+                                         color=(0.8, 0.8, 0.8)))
+                part += 1
+                if more:
+                    self._new_page()
+                    header_row()
         self.y += 8
 
     def build(self) -> int:
@@ -376,7 +396,7 @@ def _watermark(page: pymupdf.Page, fonts: Fonts) -> None:
     m = pymupdf.Matrix(1, 0, 0, 1, 0, 0).prerotate(-35)
     page.insert_text(pymupdf.Point(c.x - tl / 2, c.y + size / 3), text, fontsize=size,
                      fontname=fonts.bold_name, color=RED, fill_opacity=0.18, morph=(c, m))
-    page.insert_text((28, 22), "INCOMPLETE DRAFT: information is missing or unconfirmed (see the app). "
+    page.insert_text((28, 22), "INCOMPLETE DRAFT: not complete or not signed off in the app. "
                      "Not for signing.", fontsize=8, fontname=fonts.bold_name, color=RED)
 
 
@@ -439,8 +459,21 @@ def _add_usage_radios(doc: pymupdf.Document, page: pymupdf.Page, tmap: TemplateM
         doc.xref_set_key(parent, "Ff", str(49152))  # radio + no-toggle-to-off
 
 
+NOT_SYNCED = ("Changes made inside this file are not copied back into the app. To change the contract, "
+              "edit it in the app and download it again.")
+
+
+def stamp_text(stamp: dict | None) -> str:
+    if not stamp:
+        return ""
+    s = f"Draft version {stamp.get('revision')}"
+    if stamp.get("signed_at"):
+        s += f", signed off in the app {stamp['signed_at']}"
+    return s
+
+
 def render(data: dict, mode: str = "print", draft_watermark: bool = False,
-           tmap: TemplateMap = CURRENT) -> RenderResult:
+           tmap: TemplateMap = CURRENT, stamp: dict | None = None) -> RenderResult:
     if mode not in ("print", "editable"):
         raise ValueError(mode)
     fonts = Fonts.print_fonts() if mode == "print" else Fonts.widget_fonts()
@@ -462,11 +495,12 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
     for p in doc:
         _setup_fonts(p, fonts)
     for key, text in vals.items():
-        if not text:
+        if not text and mode == "print":
             continue
         box = tmap.fields[key]
         page = doc[box.page]
-        size = fit_size(text, box.width - 4, fonts.regular, tmap.max_font, tmap.min_font)
+        # Blank fields still get an (empty) editable box, so they can be filled in the PDF.
+        size = fit_size(text, box.width - 4, fonts.regular, tmap.max_font, tmap.min_font) if text else tmap.max_font
         if mode == "print":
             page.insert_text((box.x0 + 2, box.line_y - 2.4), text, fontsize=size, fontname=fonts.reg_name, color=INK)
         else:
@@ -526,7 +560,8 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
         cat = doc.pdf_catalog()
         doc.xref_set_key(cat, "AcroForm/NeedAppearances", "false")
     doc.set_metadata({"title": "Tenancy contract draft", "producer": "Golden Era contract generator",
-                      "creator": "Golden Era contract generator", "author": "", "subject": "", "keywords": ""})
+                      "creator": "Golden Era contract generator", "author": "", "subject": NOT_SYNCED,
+                      "keywords": stamp_text(stamp)})
     if mode == "print":
         doc.subset_fonts()
     buf = io.BytesIO()
