@@ -197,6 +197,23 @@ def _tesseract_ok() -> bool:
     return shutil.which(TESSERACT) is not None
 
 
+def _with_ink(img, words: list) -> list:
+    """Add how dark each word's ink is (0 black .. 255 white: the 10th-percentile grey inside its box)
+    as a 7th item. The form reader uses it to tell a pale watermark behind a value from the value,
+    and to flag values printed faintly, without dropping either just for being grey."""
+    import numpy as np
+
+    arr = np.asarray(img.convert("L"))
+    h, w = arr.shape
+    out = []
+    for wd in words:
+        x0, y0, x1, y1 = (int(round(v)) for v in wd[:4])
+        crop = arr[max(0, y0):min(h, y1 + 1), max(0, x0):min(w, x1 + 1)]
+        ink = int(np.percentile(crop, 10)) if crop.size else 0
+        out.append(list(wd[:6]) + [ink])
+    return out
+
+
 def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
     if ENGINE == "paddle":
         return _paddle_image(img, hint)
@@ -230,7 +247,7 @@ def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
     ARABIC.extend(arabic)
     if hint == "id":
         lines = lines + _read_mrz(v["binary"])
-    return lines, rotation, words, list(img.size)
+    return lines, rotation, _with_ink(img, words), list(img.size)
 
 
 def _paddle_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
@@ -293,7 +310,7 @@ def _paddle_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
         # added only when PaddleOCR's version isn't there.
         if mrz and not any(ln["text"].replace(" ", "") == m["text"].replace(" ", "") for m in mrz for ln in lines):
             lines += mrz
-    return lines, rotation, words, list(img.size)
+    return lines, rotation, _with_ink(img, words), list(img.size)
 
 
 def _has_image_content(page) -> bool:
@@ -320,9 +337,6 @@ def _ocr_beyond_text(page, hint: str) -> tuple[list[dict], list]:
     dpi = 300
     pix = page.get_pixmap(dpi=dpi)
     img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
-    # Faint marks (watermarks, background artwork) aren't values: only dark ink is read here.
-    # Some engines read a pale "LEASE MANAGEMENT SOLUTIONS" watermark through a value box.
-    img = img.point(lambda v: 255 if v > 170 else v)
     k = dpi / 72.0
     digital = [w[:4] for w in page.get_text("words")]
     draw = ImageDraw.Draw(img)
@@ -333,13 +347,13 @@ def _ocr_beyond_text(page, hint: str) -> tuple[list[dict], list]:
         return [], []
     f = page.rect.width / size[0]
     out = []
-    for x0, y0, x1, y1, t, c in words:
+    for x0, y0, x1, y1, t, c, *ink in words:
         bx = (x0 * f, y0 * f, x1 * f, y1 * f)
         cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
         if any(d[0] - 1 <= cx <= d[2] + 1 and d[1] - 1 <= cy <= d[3] + 1 for d in digital):
             continue
         # OCR confidence is kept below 1.0 so later steps can tell these words from digital ones.
-        out.append([round(bx[0], 2), round(bx[1], 2), round(bx[2], 2), round(bx[3], 2), t, min(float(c), 0.99)])
+        out.append([round(bx[0], 2), round(bx[1], 2), round(bx[2], 2), round(bx[3], 2), t, min(float(c), 0.99), *ink])
     del pymupdf
     return [{**ln, "conf": min(ln["conf"], 0.99)} for ln in lines], out
 

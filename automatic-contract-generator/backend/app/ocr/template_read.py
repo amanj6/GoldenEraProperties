@@ -26,6 +26,9 @@ from ..pdf.template_map import CURRENT, TemplateMap, template_bytes
 
 _NORM = re.compile(r"[^0-9a-z]+")
 MIN_ANCHORS = 10
+# Ink darkness (0 black .. 255 white) of OCR words, see worker._with_ink.
+DARK_INK, PALE_INK, INK_GAP = 120, 150, 70
+FAINT_INK = 150  # every word in the box at least this pale: show the value for careful review
 # A fit is accepted when the matched labels land within this many points of the template.
 MAX_RESIDUAL = {"pdf-text": 2.0, "pdf-text+ocr": 4.0, "ocr": 6.0}
 
@@ -211,6 +214,20 @@ def _print_coverage(x0: float, y0: float, x1: float, y1: float, glyphs: list[tup
     return covered / (x1 - x0)
 
 
+def _ink(w) -> int:
+    return w[6] if len(w) > 6 else 0  # digital text carries no measurement and counts as dark
+
+
+def drop_pale_background(words: list) -> list:
+    """Words of one value box, minus pale words sitting next to clearly darker ones (a watermark
+    behind the value). If nothing in the box is dark, everything is kept: a faint value is
+    flagged for review by the caller, never removed."""
+    if not words or min(_ink(w) for w in words) > DARK_INK:
+        return list(words)
+    darkest = min(_ink(w) for w in words)
+    return [w for w in words if not (_ink(w) >= PALE_INK and _ink(w) - darkest >= INK_GAP)]
+
+
 def _value_words(words, printed, glyphs, fit: Affine, box, method) -> list:
     """Upload words on one value line, minus the template's own printed words."""
     out = []
@@ -248,6 +265,11 @@ def _value_words(words, printed, glyphs, fit: Affine, box, method) -> list:
         if ocr and float(w[5]) < 0.3:  # specks and smudges
             continue
         out.append((y, x, w))
+    # A pale word next to clearly darker ones in the same box is background print (a watermark
+    # such as "LEASE MANAGEMENT SOLUTIONS"), not part of the value. Measured per box, so uneven
+    # light in a photo doesn't matter; a value that is faint all over is kept (and flagged).
+    keep = drop_pale_background([r[2] for r in out])
+    out = [r for r in out if any(r[2] is k for k in keep)]
     # Reading order: group into lines (centres within 4 points), then left to right.
     out.sort(key=lambda r: r[0])
     lines: list[list] = []
@@ -284,7 +306,10 @@ def read_page(page: dict, tmap: TemplateMap = CURRENT) -> dict | None:
             continue
         vw = _value_words(words, printed, glyphs, fit, box, method)
         if vw:
-            fields[key] = {"text": " ".join(w[4] for w in vw), "conf": min(float(w[5]) for w in vw)}
+            faint = all(len(w) > 6 and w[6] >= FAINT_INK for w in vw)
+            conf = min(float(w[5]) for w in vw)
+            fields[key] = {"text": " ".join(w[4] for w in vw), "conf": min(conf, 0.45) if faint else conf,
+                           **({"faint": True} if faint else {})}
     if ti == 2:
         lines = []
         for i, box in enumerate(tmap.additional_terms):

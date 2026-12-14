@@ -258,14 +258,29 @@ def _match_labels(lines: list[dict], labels: list[tuple[str, str]], page: int, d
     return out
 
 
-_ALL_LABEL_WORDS = re.compile(
-    r"\s+(?:lessor|tenant|owner|plot|makani|building|property|premises|contract|annual|security|mode|"
-    r"licen[cs]e|licensing|location|e-?mail|phone)\b.*$", re.I)
+# Where a second label starts on the same line (two-column layouts), the value ends. Only a real
+# label counts: a known label PHRASE ("Owner Name", "Building Name", "Annual Rent"), or a known label
+# word followed by a colon ("Location:", "Nationality:"). A single word such as "Tenant", "Owner" or
+# "Property" inside a value ("Owner Properties LLC", "Dummy O'Neil Tenant") never cuts it.
+_LABEL_PHRASES = (
+    r"(?:owner|lessor|landlord|tenant)'?s?\s+(?:name|emirates\s+id|e-?mail|phone|number)",
+    r"(?:plot|makani|property|unit|premises|licen[cs]e)\s+no\b\.?", r"(?:plot|makani|property|unit)\s+number",
+    r"building\s+name", r"property\s+(?:type|area|size|usage)", r"premises\s+no", r"contract\s+(?:value|period|amount)",
+    r"annual\s+(?:rent|amount)", r"security\s+deposit", r"mode\s+of\s+payment", r"licensing\s+authority",
+    r"(?:contract\s+)?(?:start|end)\s+date", r"area\s+in\s+sq", r"owners\s+and\s+their\s+shares",
+)
+_LABEL_WORDS = (r"owners?|lessor|landlord|tenant|plot|makani|building|property|premises|contract|annual|security|"
+                r"location|community|e-?mail|phone|mobile|nationality|usage|unit|area|date|sex|gender")
+_NEXT_LABEL = re.compile(r"(?:\s*[|\u2502]\s*|\s+)(?:(?:" + "|".join(_LABEL_PHRASES) + r")\b|(?:" + _LABEL_WORDS
+                         + r")(?:'?s)?\s*:)", re.I)
 
 
 def _strip_next_label(raw: str) -> str:
-    """Two-column layouts put a second label on the same line; cut the value there."""
-    return _ALL_LABEL_WORDS.sub("", raw) if len(raw) > 3 else raw
+    """Two-column layouts put a second label on the same line; cut the value where it starts."""
+    if len(raw) <= 3:
+        return raw
+    m = _NEXT_LABEL.search(raw)
+    return raw[:m.start()].rstrip(" |\u2502:-") if m else raw
 
 
 # How a value was matched to a field. The read quality (digital text or OCR confidence) is
@@ -404,8 +419,10 @@ def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list
         ocr = method != "pdf-text" and (method != "pdf-text+ocr" or v["conf"] < 1.0)
         if ocr:
             note = (note + " " if note else "") + "Read from a photo or scan: check it against the document."
+        if v.get("faint"):
+            note = (note + " " if note else "") + "Printed faintly: check every character against the document."
         if value in (None, ""):
-            if ocr and v["conf"] < 0.6:
+            if ocr and v["conf"] < 0.6 and not v.get("faint"):
                 continue  # OCR noise in an empty box, not a value
             out.append(_sugg(key, None, 0.0, pno, doc_label, v["text"], method, match="box",
                              note="Something is written in this box but it couldn't be read as this field."))
