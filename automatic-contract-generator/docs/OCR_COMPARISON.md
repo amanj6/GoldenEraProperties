@@ -94,7 +94,8 @@ PaddleOCR gets more characters right but fewer whole lines.
 * **The photo editor** helps Tesseract on photos (68 → 73 right). It changes nothing on scans.
 * **Gentle enhancement** made no difference on these made-up scans and cost a field on the photos.
   It is **not shown to be safe or useful.** On the owner's own real documents (reported separately as
-  counts) it made Tesseract worse.
+  counts) it made Tesseract worse. **It is therefore off by default** in the photo editor and on the
+  server; it can still be ticked for a badly lit photo.
 * **Speed:** first use loads the models in about 4–5.5 s. After that, PaddleOCR took roughly 3× as long
   per page as Tesseract on this Mac.
 * **Disk:** about 560 MB for the PaddleOCR environment plus about 240 MB of models (a clean setup

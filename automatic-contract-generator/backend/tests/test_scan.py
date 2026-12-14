@@ -157,3 +157,16 @@ def test_heic_and_unsupported_files_get_clear_messages(make_client):
     assert r.status_code == 422 and "HEIC" in r.json()["detail"] and "JPEG" in r.json()["detail"]
     r = _add(c, d, b"GIF89a" + b"\x00" * 100, "x.gif", "image/gif")
     assert r.status_code == 422 and "PDF" in r.json()["detail"]
+
+
+@pytest.mark.skipif(not ocr_available(), reason="Tesseract is not installed")
+def test_enhancement_is_off_unless_asked_for(make_client, app_env):
+    """An edit that doesn't say otherwise is straightened only: gentle enhancement is opt-in."""
+    c = make_client()
+    d = new_draft(c)
+    up = _add(c, d, phone_photo()).json()
+    edit = {"corners": up["corners"], "rotate": 0, "tilt": 0}  # no "enhance" given
+    body = {"doc_type": "emirates_id", "role": "tenant", "language": "en", "edit": edit}
+    rd = c.post(f"/api/drafts/{d['id']}/scans/{up['hold_id']}/read", json=body)
+    assert rd.status_code == 200, rd.text
+    assert rd.json()["result"]["note"] == "edited photo"

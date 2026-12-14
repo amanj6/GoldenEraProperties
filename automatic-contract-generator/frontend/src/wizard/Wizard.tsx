@@ -202,18 +202,12 @@ function StartScreen(_props: { status: Status }) {
         <section className="card">
           <h2>New contract</h2>
           <div className="stack">
-            <p className="small muted" style={{ margin: 0 }}>
-              Add IDs or other documents first if you have them, or skip that and type everything in. You can mix both, and add documents
-              at any point.
+            <p className="muted" style={{ margin: 0 }}>
+              Add photos of IDs and documents if you have them, or type everything in. It saves as you go, so you can finish on another device.
             </p>
-            <div className="row end">
-              <button className="primary" disabled={creating} onClick={() => void start()}>
-                {creating ? "Creating…" : "Start a new contract"}
-              </button>
-            </div>
-            <p className="small muted" style={{ margin: 0 }}>
-              The draft is saved to your account once you start it, so you can carry on from the other device.
-            </p>
+            <button className="primary big start-btn" disabled={creating} onClick={() => void start()}>
+              {creating ? "Creating…" : "Start a new contract"}
+            </button>
           </div>
         </section>
         <div className="stack">
@@ -230,7 +224,7 @@ function StartScreen(_props: { status: Status }) {
               </button>
             ))}
             {rows && rows.length > 0 && (
-              <a className="small" href="#/drafts">
+              <a className="small more-link" href="#/drafts">
                 All drafts →
               </a>
             )}

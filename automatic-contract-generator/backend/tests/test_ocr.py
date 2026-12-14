@@ -297,7 +297,7 @@ def test_photo_of_the_tenancy_form_is_aligned_and_read(make_client):
     assert len(right) >= 0.6 * len(page1), (len(right), len(page1))
     # Blank boxes still give nothing, even through OCR noise.
     assert "tenant_email" not in by and "makani_no" not in by
-    assert all(s["read"] == "photo/scan (OCR)" for s in sugg)
+    assert all(s["read"] == "photo or scan" for s in sugg)
 
 
 def _text_pdf(lines: list[str], two_columns: bool = False) -> bytes:
@@ -489,7 +489,7 @@ def test_mixed_pdf_reads_values_that_are_pictures(make_client):
     for key in swapped:
         assert key in sugg, f"{key} was a picture and wasn't read"
         assert sugg[key]["value"] == expected[key], (key, sugg[key]["value"], expected[key])
-        assert sugg[key]["read"] == "image part of the PDF (OCR)"
+        assert sugg[key]["read"] == "picture inside the PDF"
     # Digital values are still read exactly, and are labelled as digital text.
     digital = [k for k in expected if k not in swapped]
     assert all(sugg[k]["value"] == expected[k] and sugg[k]["read"] == "digital text" for k in digital if k in sugg)

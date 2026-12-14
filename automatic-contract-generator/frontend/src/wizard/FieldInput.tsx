@@ -36,7 +36,9 @@ export function SourceTag({ fkey }: { fkey: string }) {
   const src = draft.data.fields[fkey]?.src;
   const v = draft.data.fields[fkey]?.v;
   if (!src || v === null || v === undefined || v === "") return null;
-  if (src.type === "manual") return null;
+  // Manual entries and copies from a saved person or property need no label on every field: the
+  // section already says where they came from. Document readings keep theirs, for checking.
+  if (src.type === "manual" || src.type === "profile" || src.type === "property") return null;
   const unsure = typeof src.confidence === "number" && src.confidence < 0.75;
   return (
     <div className="src">
@@ -104,7 +106,7 @@ export function SuggestionCard({ s, conflict }: { s: Suggestion; conflict?: bool
       </div>
       <div className="src">
         {s.where ? `${s.where}. ` : ""}
-        {s.source}, page {s.page} · {s.read || (s.method === "pdf-text" ? "digital text" : "photo/scan OCR")}
+        {s.source}, page {s.page} · {s.read || (s.method === "pdf-text" ? "digital text" : "photo or scan")}
       </div>
       {s.id_type === "other" && (
         <div className="src">

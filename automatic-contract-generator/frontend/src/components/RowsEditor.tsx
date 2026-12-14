@@ -1,4 +1,5 @@
 // Editable list of small records (inventory, utilities, keys, cheque schedule).
+import { useEffect, useRef } from "react";
 
 export interface Col {
   key: string;
@@ -23,6 +24,15 @@ export default function RowsEditor<T extends Record<string, any>>({
   empty: string;
   blank: () => T;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  const added = useRef(false);
+  // A newly added row takes the cursor, so typing goes straight into it.
+  useEffect(() => {
+    if (!added.current) return;
+    added.current = false;
+    const last = box.current?.querySelectorAll<HTMLDivElement>(".erow:not(.head)");
+    (last?.[last.length - 1]?.querySelector("input,select") as HTMLElement | null)?.focus();
+  }, [rows.length]);
   const set = (i: number, key: string, v: any) => onChange(rows.map((r, j) => (j === i ? { ...r, [key]: v } : r)));
   const move = (i: number, d: number) => {
     const j = i + d;
@@ -32,8 +42,21 @@ export default function RowsEditor<T extends Record<string, any>>({
     onChange(next);
   };
   return (
-    <div className="edit-rows">
+    <div className="edit-rows" ref={box}>
       {rows.length === 0 && <p className="small muted">{empty}</p>}
+      {rows.length > 0 && (
+        <div className="erow head" aria-hidden style={{ ["--cols" as any]: cols.map((c) => (c.type === "number" ? "0.6fr" : "2fr")).join(" ") + " auto" }}>
+          {cols.map((c) => (
+            <span key={c.key}>{c.label}</span>
+          ))}
+          <div className="row head-actions" style={{ gap: 4, flexWrap: "nowrap" }}>
+            {/* invisible copies, so the headings line up with the columns below */}
+            <button className="small ghost" tabIndex={-1}>↑</button>
+            <button className="small ghost" tabIndex={-1}>↓</button>
+            <button className="small danger" tabIndex={-1}>✕</button>
+          </div>
+        </div>
+      )}
       {rows.map((r, i) => (
         <div className="erow" key={i} style={{ ["--cols" as any]: cols.map((c) => (c.type === "number" ? "0.6fr" : "2fr")).join(" ") + " auto" }}>
           {cols.map((c) =>
@@ -71,7 +94,13 @@ export default function RowsEditor<T extends Record<string, any>>({
           </div>
         </div>
       ))}
-      <button className="small" onClick={() => onChange([...rows, blank()])}>
+      <button
+        className="small"
+        onClick={() => {
+          added.current = true;
+          onChange([...rows, blank()]);
+        }}
+      >
         ＋ {addLabel}
       </button>
     </div>

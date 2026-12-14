@@ -37,7 +37,7 @@ function ProfilePicker({ role, people, onPeopleChanged }: { role: Role; people: 
       }
       const undo = res.undo_data;
       toast({
-        text: res.applied_fields.length ? `Filled ${res.applied_fields.length} field(s) for the ${role}.` : "Nothing new to fill in.",
+        text: res.applied_fields.length ? `Filled in ${res.applied_fields.length} detail${res.applied_fields.length === 1 ? "" : "s"} for the ${role}.` : "Nothing new to fill in.",
         action: res.applied_fields.length
           ? { label: "Undo", fn: () => action((revision, id) => api.put(`/api/drafts/${id}`, { revision, data: undo })).catch((x) => toast({ text: errorText(x), bad: true })) }
           : undefined,

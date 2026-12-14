@@ -55,7 +55,7 @@ export default function ScanEditor({
   const [corners, setCorners] = useState<Corners>(img.corners);
   const [rotate, setRotate] = useState(0);
   const [tilt, setTilt] = useState(0);
-  const [enhance, setEnhance] = useState<"gentle" | "off">("gentle");
+  const [enhance, setEnhance] = useState<"gentle" | "off">("off");
   const [view, setView] = useState<"adjust" | "result">("adjust");
   const [result, setResult] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);

@@ -26,6 +26,8 @@ export function focusTarget(target: string) {
     (document.getElementById(`f-${target}`) as HTMLElement | null) ||
     (document.querySelector(`[data-target="${CSS.escape(target)}"]`) as HTMLElement | null);
   if (!el) return false;
+  // Open any collapsed section the target sits in, so it can be seen and edited.
+  for (let p: HTMLElement | null = el; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true;
   el.scrollIntoView({ block: "center", behavior: "smooth" });
   const focusable = el.matches("input,select,textarea,button") ? el : (el.querySelector("input,select,textarea,button") as HTMLElement | null);
   focusable?.focus({ preventScroll: true });

@@ -50,9 +50,10 @@ draft. Each step ends with **Save and continue**:
 * **Photos open in the photo editor:**
   * the suggested edges are shown with four corners you can drag;
   * **Turn** and **Tilt** straighten it;
-  * **Gentle** enhancement evens out the light without turning faint marks black;
-  * **Original / Enhanced** compares the two.
-  Then press **Use this**, or **Use original** if the enhanced view looks worse. **Retake** and **Choose
+  * **Gentle enhancement** is **off unless you tick it**. It evens out uneven light without turning faint
+    marks black, but in testing it sometimes made reading worse, so try it only on a badly lit photo;
+  * **Original / Enhanced** compares the two when enhancement is on.
+  Then press **Use this**, or **Use original** if the straightened view looks worse. **Retake** and **Choose
   another file** are there too.
 * **Read again:** after reading, you can read the same document again with the original photo, after
   adjusting it, or in the other language. The new results replace the old suggestions for that document.

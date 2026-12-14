@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { renderClause } from "../clauses";
+import { renderClause, resolveVar, varNames } from "../clauses";
 import RowsEditor from "../components/RowsEditor";
 import { Choice, errorText, Modal, useToast } from "../components/ui";
 import { formatAED, formatDate, formatMoneyInput, parseMoney } from "../format";
-import type { Clause, DraftData, VarDef } from "../types";
-import { EXIT_WORKS, exitWorksText, joinList, keysText, SERVICES, setUtilities, UTILITY_VARS } from "./addendumHelpers";
-import { useWizard } from "./ctx";
+import type { Clause, DraftData, StepKey, VarDef } from "../types";
+import { EXIT_WORKS, exitWorksText, joinList, keysText, orderUtilities, SERVICES, setUtilities, UTILITY_VARS } from "./addendumHelpers";
+import { focusTarget, useWizard } from "./ctx";
 
 interface LibClause {
   key: string;
@@ -154,10 +154,30 @@ function AddendumPreview({ d }: { d: DraftData }) {
   );
 }
 
+// ---------- a collapsible section with its status ----------
+
+function Section({ title, status, open, target, children }: { title: string; status: ReactNode; open: boolean; target?: string; children: ReactNode }) {
+  const [initial] = useState(open); // opened once from what's missing; after that, the person decides
+  return (
+    <details className="card section" open={initial} data-target={target}>
+      <summary>
+        <span className="section-title">{title}</span>
+        {status}
+      </summary>
+      <div className="section-body stack">{children}</div>
+    </details>
+  );
+}
+
+function Pill({ n, optional }: { n: number; optional?: boolean }) {
+  if (n) return <span className="pill warn">{n} to fill in</span>;
+  return <span className={"pill " + (optional ? "" : "ok")}>{optional ? "Optional" : "Complete"}</span>;
+}
+
 // ---------- the step ----------
 
 export default function StepAddendum() {
-  const { draft, update, action, flush } = useWizard();
+  const { draft, update, action, flush, goStep } = useWizard();
   const toast = useToast();
   const [lib, setLib] = useState<Library | null>(null);
   const [standard, setStandard] = useState<any>(null);
@@ -166,6 +186,8 @@ export default function StepAddendum() {
   const [compare, setCompare] = useState<Clause | null>(null);
   const [adding, setAdding] = useState("");
   const [pdfPages, setPdfPages] = useState<string[] | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [wide] = useState(() => window.matchMedia?.("(min-width: 1101px)").matches ?? true);
   const d = draft.data;
 
   useEffect(() => {
@@ -264,7 +286,7 @@ export default function StepAddendum() {
   const utilRows = useMemo(() => {
     const rows = [...d.property.utilities];
     for (const s of SERVICES) if (!rows.some((r) => r.service.toLowerCase() === s.toLowerCase())) rows.push({ service: s, provider: "", responsible: "" });
-    return rows;
+    return orderUtilities(rows);
   }, [d.property.utilities]);
   const setUtil = (service: string, patch: Partial<{ provider: string; responsible: string }>) =>
     update((x) => {
@@ -293,93 +315,220 @@ export default function StepAddendum() {
     { key: "empty", label: lib.packs.empty.label },
   ];
   const suggested = furnished ? "furnished" : d.property.furnishing === "unfurnished" ? "unfurnished" : null;
+  const packLabel = pack === "standard" ? "My standard" : pack ? lib.packs[pack]?.label : "Your own selection";
+
+  // ---- what is still missing: every blank of the included terms, once, with where to fill it ----
+  const BOUND_STEP: Record<string, StepKey> = { furnishing: "property", property_usage: "property", security_deposit: "terms" };
+  const sectionOf = (name: string) =>
+    UTILITY_VARS.includes(name) ? "bills" : name === "exit_works" ? "leaving" : name === "access_items" ? "inventory" : "deal";
+  const gaps: { key: string; label: string; where: string; section: string; go: () => void }[] = [];
+  const seen = new Set<string>();
+  for (const c of included) {
+    if (!c.text.trim()) {
+      gaps.push({ key: `text:${c.id}`, label: "Wording", where: c.title, section: "terms", go: () => focusTarget(`term:${c.id}`) });
+      continue;
+    }
+    for (const name of varNames(c.text)) {
+      if (resolveVar(name, c, d) !== null) continue;
+      const def = c.vars_def[name];
+      if (def?.kind === "bound") {
+        const k = `bound:${def.source}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        gaps.push({ key: k, label: def.label.replace(/\s*\(from [^)]*\)/i, ""), where: "on an earlier step", section: "earlier", go: () => goStep(BOUND_STEP[def.source!] || "property", def.source) });
+        continue;
+      }
+      if (seen.has(name)) continue;
+      seen.add(name);
+      gaps.push({
+        key: name,
+        label: def?.label || name,
+        where: c.title,
+        section: def ? sectionOf(name) : "terms",
+        go: () => focusTarget(def ? `var:${name}` : `term:${c.id}`),
+      });
+    }
+  }
+  if (d.inventory.include && !d.inventory.items.some((i) => (i.item || "").trim()))
+    gaps.push({ key: "inventory", label: "Inventory items", where: "Inventory", section: "inventory", go: () => focusTarget("inventory-items") });
+  const SECTION_ORDER = ["deal", "bills", "leaving", "inventory", "terms", "earlier"];
+  const SECTION_NAME: Record<string, string> = {
+    deal: "The deal",
+    bills: "Bills and utilities",
+    leaving: "When the tenant leaves",
+    inventory: "Inventory and keys",
+    terms: "Terms in this contract",
+  };
+  const gapsIn = (sec: string) => gaps.filter((g) => g.section === sec).length;
+  const dealQuestions = questions.filter((q) => sectionOf(q.name) === "deal");
+  const hasDeal = YES_NO.some(({ key }) => d.clauses.some((x) => x.key === key)) || dealQuestions.length > 0;
+  const P3_LABEL: Record<string, string> = { note: "Note that the addendum is attached", lines: "Your own short lines", blank: "Left blank" };
+
+  // Move a term up or down among the included terms.
+  const move = (c: Clause, dir: -1 | 1) =>
+    update((x) => {
+      const i = x.clauses.findIndex((y) => y.id === c.id);
+      let j = i + dir;
+      while (j >= 0 && j < x.clauses.length && !x.clauses[j].included) j += dir;
+      if (j < 0 || j >= x.clauses.length) return;
+      [x.clauses[i], x.clauses[j]] = [x.clauses[j], x.clauses[i]];
+    });
 
   return (
     <div className="addendum-layout">
       <div className="addendum-main">
-        <p className="notice info small">
-          These terms are a plain-English drafting aid based on your earlier contracts, not legal advice. Have your standard set checked once by a Dubai lawyer
-          before using it for real contracts.
-        </p>
+        {/* Overview: what's in, what's missing */}
+        <section className="card add-summary" data-target="pack">
+          <div className="row between" style={{ alignItems: "flex-start" }}>
+            <div className="grow">
+              <h2>Additional terms</h2>
+              <p className="muted" style={{ margin: 0 }}>
+                {showChooser ? "Choose a starting set. You can change any term afterwards." : `${included.length} term${included.length === 1 ? "" : "s"} included · started from ${packLabel}`}
+              </p>
+            </div>
+            {!showChooser && (
+              <button className="small" onClick={() => setChoosing(true)}>
+                Change starting set
+              </button>
+            )}
+          </div>
 
-        {/* 1. Starting set */}
-        <section className="card" data-target="pack">
-          <h2>1. Starting set</h2>
           {showChooser ? (
             <>
-              <div className="option-cards">
+              <div className="option-cards" style={{ marginTop: 16 }}>
                 {packOptions.map((p) => (
                   <button key={p.key} className={"option-card" + (p.key === suggested ? " suggested" : "")} onClick={() => applyPack(p.key)}>
                     <strong>{p.label}</strong>
                     <span className="small muted">
                       {PACK_HELP[p.key]}
-                      {p.key !== "empty" && p.key !== "standard" ? ` ${lib.packs[p.key].clauses.length} clauses.` : ""}
+                      {p.key !== "empty" && p.key !== "standard" ? ` ${lib.packs[p.key].clauses.length} terms.` : ""}
                     </span>
-                    {p.key === suggested && <span className="badge info">Matches the property</span>}
+                    {p.key === suggested && <span className="small" style={{ color: "var(--navy-2)", fontWeight: 600 }}>Matches this property</span>}
                   </button>
                 ))}
               </div>
               {(pack || anyIncluded) && (
-                <button className="small ghost" onClick={() => setChoosing(false)}>
-                  Keep the current clauses
+                <button className="small ghost" style={{ marginTop: 8 }} onClick={() => setChoosing(false)}>
+                  Keep the current terms
                 </button>
               )}
             </>
-          ) : (
-            <div className="row between">
-              <span>
-                Started from: <strong>{pack === "standard" ? "My standard" : pack ? lib.packs[pack]?.label : "your own selection"}</strong>
-              </span>
-              <button className="small" onClick={() => setChoosing(true)}>
-                Change
-              </button>
+          ) : gaps.length ? (
+            <div className="gaps" role="status">
+              <strong>Still to fill in</strong>
+              <ul>
+                {gaps.length <= 6
+                  ? gaps.map((g) => (
+                      <li key={g.key}>
+                        <button className="linklike" onClick={g.go}>
+                          {g.label}
+                        </button>{" "}
+                        <span className="muted small">· {g.where}</span>
+                      </li>
+                    ))
+                  : SECTION_ORDER.map((sec) => {
+                      const xs = gaps.filter((g) => g.section === sec);
+                      if (!xs.length) return null;
+                      if (sec === "earlier")
+                        return xs.map((g) => (
+                          <li key={g.key}>
+                            <button className="linklike" onClick={g.go}>
+                              {g.label}
+                            </button>{" "}
+                            <span className="muted small">· on an earlier step</span>
+                          </li>
+                        ));
+                      return (
+                        <li key={sec}>
+                          <button className="linklike" onClick={xs[0].go}>
+                            {SECTION_NAME[sec]}
+                          </button>{" "}
+                          <span className="muted small">
+                            · {xs.length} detail{xs.length === 1 ? "" : "s"}
+                          </span>
+                        </li>
+                      );
+                    })}
+              </ul>
             </div>
+          ) : (
+            <p className="gaps done" role="status">
+              Everything the terms need is filled in.
+            </p>
           )}
+          <p className="small muted" style={{ margin: "14px 0 0" }}>
+            A plain-English drafting aid, not legal advice. Have your standard set checked once by a Dubai lawyer.
+          </p>
         </section>
 
         {!showChooser && (
           <>
-            {/* 2. Questions */}
-            <section className="card stack">
-              <h2>2. Details for this deal</h2>
-              {YES_NO.map(({ key, q }) => {
-                const c = d.clauses.find((x) => x.key === key);
-                if (!c) return null;
-                return (
-                  <div key={key} className="yesno" data-target={`clause:${c.id}`}>
-                    <span>{q}</span>
-                    <Choice
-                      name={`yn-${key}`}
-                      label={q}
-                      value={c.included ? "yes" : "no"}
-                      onChange={(v) => setIncluded(c, v === "yes")}
-                      options={[
-                        { value: "yes", label: "Yes" },
-                        { value: "no", label: "No" },
-                      ]}
-                    />
+            {hasDeal && (
+              <Section title="The deal" status={<Pill n={gapsIn("deal")} />} open={gapsIn("deal") > 0}>
+                {YES_NO.map(({ key, q }) => {
+                  const c = d.clauses.find((x) => x.key === key);
+                  if (!c) return null;
+                  return (
+                    <div key={key} className="yesno">
+                      <span>{q}</span>
+                      <Choice
+                        name={`yn-${key}`}
+                        label={q}
+                        value={c.included ? "yes" : "no"}
+                        onChange={(v) => setIncluded(c, v === "yes")}
+                        options={[
+                          { value: "yes", label: "Yes" },
+                          { value: "no", label: "No" },
+                        ]}
+                      />
+                    </div>
+                  );
+                })}
+                {dealQuestions.length > 0 && (
+                  <div className="grid2">
+                    {dealQuestions.map((q) => (
+                      <div key={q.name} className="field" data-target={`var:${q.name}`}>
+                        <label className="lbl" htmlFor={`v-${q.name}`} data-target={`clause:${q.clauses[0].id}`}>
+                          {q.def.label}
+                        </label>
+                        <VarField id={`v-${q.name}`} def={q.def} value={firstVal(q.name)} onChange={(v) => setVar(q.name, v)} />
+                        <div className="help">
+                          {q.def.hint ? `${q.def.hint} ` : ""}Used in: {joinList(q.clauses.map((c) => c.title))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                );
-              })}
+                )}
+              </Section>
+            )}
 
-              {UTILITY_VARS.some(uses) && (
-                <fieldset className="q-block">
-                  <legend>Utilities: who pays?</legend>
-                  <p className="help">Tick who pays each service. Only what you choose is written into the clauses about bills.</p>
+            {UTILITY_VARS.some(uses) && (
+              <Section title="Bills and utilities" status={<Pill n={gapsIn("bills")} />} open={gapsIn("bills") > 0} target="utilities">
+                <p className="help" style={{ margin: 0 }}>
+                  Choose who pays each service. Only what you choose is written into the terms about bills.
+                </p>
+                <div className="util-table" role="group" aria-label="Who pays each service">
                   {utilRows.map((r) => (
                     <div key={r.service} className="util-row">
                       <span className="util-name">{r.service}</span>
-                      <Choice
-                        name={`u-${r.service}`}
-                        label={`${r.service}: who pays`}
-                        value={r.responsible || "none"}
-                        onChange={(v) => setUtil(r.service, { responsible: v === "none" ? "" : v })}
-                        options={[
+                      <div className="seg" role="radiogroup" aria-label={`${r.service}: who pays`}>
+                        {[
                           { value: "tenant", label: "Tenant" },
                           { value: "landlord", label: "Landlord" },
-                          { value: "none", label: "Not applicable" },
-                        ]}
-                      />
+                          { value: "", label: "Not applicable" },
+                        ].map((o) => (
+                          <button
+                            key={o.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={(r.responsible || "") === o.value}
+                            className={(r.responsible || "") === o.value ? "on" : ""}
+                            onClick={() => setUtil(r.service, { responsible: o.value })}
+                          >
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
                       <input
                         aria-label={`${r.service} provider (optional)`}
                         placeholder="Provider (optional)"
@@ -388,24 +537,31 @@ export default function StepAddendum() {
                       />
                     </div>
                   ))}
-                  {included
-                    .filter((c) => UTILITY_VARS.some((n) => n in c.vars_def))
-                    .map((c) =>
-                      UTILITY_VARS.filter((n) => n in c.vars_def).map((n) => (
-                        <label key={c.id + n} className="field" data-target={`clause:${c.id}`}>
-                          <span className="lbl">
-                            {c.vars_def[n].label} <span className="muted small">({c.title})</span>
-                          </span>
-                          <input value={c.vars[n] ?? ""} onChange={(e) => update((x) => void (x.clauses.find((y) => y.id === c.id)!.vars[n] = e.target.value))} />
-                        </label>
-                      ))
-                    )}
-                </fieldset>
-              )}
+                </div>
+                <details className="sub-details">
+                  <summary>How the bills are worded in the terms</summary>
+                  <div className="stack" style={{ marginTop: 10 }}>
+                    {included
+                      .filter((c) => UTILITY_VARS.some((n) => n in c.vars_def))
+                      .map((c) =>
+                        UTILITY_VARS.filter((n) => n in c.vars_def).map((n) => (
+                          <label key={c.id + n} className="field" data-target={`var:${n}`}>
+                            <span className="lbl" data-target={`clause:${c.id}`}>
+                              {c.vars_def[n].label} <span className="muted small">· {c.title}</span>
+                            </span>
+                            <input value={c.vars[n] ?? ""} onChange={(e) => update((x) => void (x.clauses.find((y) => y.id === c.id)!.vars[n] = e.target.value))} />
+                          </label>
+                        ))
+                      )}
+                  </div>
+                </details>
+              </Section>
+            )}
 
-              {uses("exit_works") && (
-                <fieldset className="q-block">
-                  <legend>When the tenant leaves, the tenant pays for…</legend>
+            {uses("exit_works") && (
+              <Section title="When the tenant leaves" status={<Pill n={gapsIn("leaving")} />} open={gapsIn("leaving") > 0}>
+                <fieldset>
+                  <legend className="lbl">The tenant pays for</legend>
                   <div className="checks">
                     {EXIT_WORKS.map((w) => (
                       <label key={w} className="check">
@@ -418,36 +574,29 @@ export default function StepAddendum() {
                       </label>
                     ))}
                   </div>
-                  <label className="field">
-                    <span className="lbl">As written in the clause (you can edit it)</span>
-                    <input value={firstVal("exit_works") ?? ""} onChange={(e) => setVar("exit_works", e.target.value)} />
-                  </label>
                 </fieldset>
-              )}
-
-              {questions.map((q) => (
-                <label key={q.name} className="field" data-target={`clause:${q.clauses[0].id}`}>
-                  <span className="lbl">
-                    {q.def.label} <span className="muted small">({joinList(q.clauses.map((c) => c.title))})</span>
-                  </span>
-                  <VarField id={`v-${q.name}`} def={q.def} value={firstVal(q.name)} onChange={(v) => setVar(q.name, v)} />
-                  {q.def.hint && <div className="help">{q.def.hint}</div>}
+                <label className="field" data-target="var:exit_works">
+                  <span className="lbl">As written in the term (you can edit it)</span>
+                  <input value={firstVal("exit_works") ?? ""} onChange={(e) => setVar("exit_works", e.target.value)} />
                 </label>
-              ))}
+              </Section>
+            )}
 
-              {/* Inventory, keys and condition */}
-              <fieldset className="q-block" data-target="inventory">
-                <legend>Inventory, keys and condition</legend>
-                <label className="check">
-                  <input type="checkbox" checked={d.inventory.include} onChange={(e) => update((x) => void (x.inventory.include = e.target.checked))} />
-                  <span>
-                    Include an inventory in the addendum
-                    <div className="help">
-                      {furnished ? "Suggested, because the unit is furnished." : "Optional. Useful for appliances and fixtures in an unfurnished unit too."}
-                    </div>
-                  </span>
-                </label>
-                {d.inventory.include && (
+            <Section
+              title="Inventory and keys"
+              status={<Pill n={gapsIn("inventory")} optional={!d.inventory.include && !uses("access_items")} />}
+              open={gapsIn("inventory") > 0}
+              target="inventory"
+            >
+              <label className="check">
+                <input type="checkbox" checked={d.inventory.include} onChange={(e) => update((x) => void (x.inventory.include = e.target.checked))} />
+                <span>
+                  Include an inventory in the addendum
+                  <div className="help">{furnished ? "Suggested, because the unit is furnished." : "Optional. Useful for appliances and fixtures in an unfurnished unit too."}</div>
+                </span>
+              </label>
+              {d.inventory.include && (
+                <div data-target="inventory-items">
                   <RowsEditor
                     rows={d.inventory.items}
                     cols={[
@@ -460,10 +609,16 @@ export default function StepAddendum() {
                     empty="No items yet. Add what is actually supplied."
                     blank={() => ({ id: Math.random().toString(36).slice(2, 10), item: "", qty: "", condition: "" })}
                   />
-                )}
-                <div className="lbl" style={{ marginTop: 10 }}>
-                  Keys and access devices handed over
                 </div>
+              )}
+              {d.inventory.include && (
+                <label className="field">
+                  <span className="lbl">Condition notes (optional)</span>
+                  <textarea value={d.property.handover_notes} onChange={(e) => update((x) => void (x.property.handover_notes = e.target.value))} />
+                </label>
+              )}
+              <div data-target="keys">
+                <div className="lbl">Keys and access devices handed over</div>
                 <RowsEditor
                   rows={d.property.keys}
                   cols={[
@@ -475,30 +630,175 @@ export default function StepAddendum() {
                   empty="None listed."
                   blank={() => ({ item: "", qty: "" })}
                 />
-                {uses("access_items") && (
-                  <label className="field">
-                    <span className="lbl">Access items named in the keys clause</span>
-                    <input value={firstVal("access_items") ?? ""} onChange={(e) => setVar("access_items", e.target.value)} />
-                    {keysText(d.property.keys) && keysText(d.property.keys) !== firstVal("access_items") && (
-                      <button className="small ghost" onClick={() => setVar("access_items", keysText(d.property.keys))}>
-                        Use the list above: “{keysText(d.property.keys)}”
-                      </button>
-                    )}
-                  </label>
-                )}
-                {d.inventory.include && (
-                  <label className="field">
-                    <span className="lbl">Condition notes (optional)</span>
-                    <textarea value={d.property.handover_notes} onChange={(e) => update((x) => void (x.property.handover_notes = e.target.value))} />
-                  </label>
-                )}
-              </fieldset>
+              </div>
+              {uses("access_items") && (
+                <label className="field" data-target="var:access_items">
+                  <span className="lbl">Access items named in the keys term</span>
+                  <input value={firstVal("access_items") ?? ""} onChange={(e) => setVar("access_items", e.target.value)} />
+                  {keysText(d.property.keys) && keysText(d.property.keys) !== firstVal("access_items") && (
+                    <button className="small ghost" onClick={() => setVar("access_items", keysText(d.property.keys))}>
+                      Use the list above: “{keysText(d.property.keys)}”
+                    </button>
+                  )}
+                </label>
+              )}
+            </Section>
+
+            <Section
+              title={`Terms in this contract (${included.length})`}
+              status={<Pill n={gapsIn("terms")} />}
+              open={gapsIn("terms") > 0}
+            >
+              <p className="help" style={{ margin: 0 }}>
+                Open a term to read its full wording, edit it, move it or remove it. Blanks still to fill in are shown in red.
+              </p>
+              <ol className="term-list">
+                {included.map((c, n) => {
+                  const r = renderClause(c, d);
+                  const pos = included.indexOf(c);
+                  return (
+                    <li key={c.id} data-target={`clause:${c.id}`}>
+                      <details className="term" data-target={`term:${c.id}`} open={editing === c.id || undefined}>
+                        <summary>
+                          <span className="term-no">{n + 1}</span>
+                          <span className="term-title">{c.title}</span>
+                          {r.missing.length > 0 && <span className="pill warn">Needs {joinList(r.missing)}</span>}
+                        </summary>
+                        <div className="term-body">
+                          <p className="term-text">
+                            {r.parts.map((p, i) => (
+                              <span key={i} className={p.missing ? "missing" : undefined}>
+                                {p.text}
+                              </span>
+                            ))}
+                          </p>
+                          {c.sensitive && <p className="help">This term is about money, deductions or penalties: worth checking with your adviser.</p>}
+                          {editing === c.id && (
+                            <div className="split-box" data-target={`edit:${c.id}`}>
+                              <label className="field">
+                                <span className="lbl">Name of the term (for you; not printed)</span>
+                                <input value={c.title} onChange={(e) => update((x) => void (x.clauses.find((y) => y.id === c.id)!.title = e.target.value))} />
+                              </label>
+                              <label className="field">
+                                <span className="lbl">Wording</span>
+                                <textarea rows={6} value={c.text} onChange={(e) => update((x) => void (x.clauses.find((y) => y.id === c.id)!.text = e.target.value))} />
+                                <div className="help">Printed exactly as typed. Parts in {"{{double_braces}}"} are blanks filled in from your answers.</div>
+                              </label>
+                              <div className="row">
+                                {libBy[c.key] && c.text !== libBy[c.key].text && (
+                                  <button className="small" onClick={() => update((x) => void (x.clauses.find((y) => y.id === c.id)!.text = libBy[c.key].text))}>
+                                    Reset to plain-English wording
+                                  </button>
+                                )}
+                                <button
+                                  className="small"
+                                  onClick={() =>
+                                    api
+                                      .post("/api/saved-clauses", { title: c.title, text: c.text, sensitive: c.sensitive })
+                                      .then(() => toast({ text: "Wording saved for reuse." }))
+                                      .catch((e) => toast({ text: errorText(e), bad: true }))
+                                  }
+                                >
+                                  Save wording for reuse
+                                </button>
+                                {(c.key === "custom" || c.key === "other_conditions") && (
+                                  <button className="small danger" onClick={() => withUndo(`“${c.title}” deleted.`, (x) => void (x.clauses = x.clauses.filter((y) => y.id !== c.id)))}>
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                          <div className="row term-actions">
+                            <button className="small" onClick={() => setEditing(editing === c.id ? null : c.id)}>
+                              {editing === c.id ? "Done editing" : "Edit wording"}
+                            </button>
+                            {libBy[c.key] && (
+                              <button className="small ghost" onClick={() => setCompare(c)}>
+                                Compare with the original
+                              </button>
+                            )}
+                            <span className="spacer" />
+                            <button className="small ghost" disabled={pos === 0} onClick={() => move(c, -1)} aria-label={`Move ${c.title} up`}>
+                              ↑ Up
+                            </button>
+                            <button className="small ghost" disabled={pos === included.length - 1} onClick={() => move(c, 1)} aria-label={`Move ${c.title} down`}>
+                              ↓ Down
+                            </button>
+                            <button className="small ghost danger" onClick={() => setIncluded(c, false)} aria-label={`Remove ${c.title}`}>
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      </details>
+                    </li>
+                  );
+                })}
+              </ol>
+              {included.length === 0 && <p className="muted">No terms yet. Add one below.</p>}
+
+              <details className="sub-details">
+                <summary>Add a term ({excluded.length} more available)</summary>
+                <div style={{ marginTop: 8 }}>
+                  {Object.entries(lib.groups).map(([g, label]) => {
+                    const xs = excluded.filter((c) => (libBy[c.key]?.group || "other") === g);
+                    if (!xs.length) return null;
+                    return (
+                      <div key={g} className="add-group">
+                        <div className="small muted">{label}</div>
+                        <ul className="excl-list">
+                          {xs.map((c) => (
+                            <li key={c.id}>
+                              <span className="grow">{c.title}</span>
+                              <button className="small" onClick={() => setIncluded(c, true)} aria-label={`Add ${c.title}`}>
+                                Add
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
+                  <div className="row" style={{ marginTop: 12 }}>
+                    <select value={adding} onChange={(e) => setAdding(e.target.value)} style={{ flex: 1, minWidth: 200 }} aria-label="Add your own term">
+                      <option value="">Your own term…</option>
+                      <option value="custom:">Blank term of your own</option>
+                      {saved.length > 0 && (
+                        <optgroup label="My saved wording">
+                          {saved.map((s) => (
+                            <option key={s.id} value={`saved:${s.id}`}>
+                              {s.title}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      disabled={!adding}
+                      onClick={async () => {
+                        const [kind, val] = adding.split(":");
+                        try {
+                          await action((revision, id) =>
+                            api.post(`/api/drafts/${id}/clauses`, { revision, library_key: null, saved_clause_id: kind === "saved" ? val : null, title: kind === "custom" ? "My clause" : null, text: kind === "custom" ? "" : null })
+                          );
+                          setAdding("");
+                          toast({ text: "Term added at the end of the list." });
+                        } catch (e) {
+                          toast({ text: errorText(e), bad: true });
+                        }
+                      }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              </details>
 
               <label className="field" data-target={otherClause ? `clause:${otherClause.id}` : "other"}>
                 <span className="lbl">Any other agreed conditions (optional)</span>
                 <textarea
                   value={otherClause?.text ?? ""}
-                  placeholder="Written exactly as you type it, as its own clause."
+                  placeholder="Written exactly as you type it, as its own term."
                   onChange={(e) =>
                     update((x) => {
                       const v = e.target.value;
@@ -513,162 +813,15 @@ export default function StepAddendum() {
                   }
                 />
               </label>
-            </section>
 
-            {/* 3. What's in the contract */}
-            <section className="card">
-              <div className="row between">
-                <h2 style={{ margin: 0 }}>3. Clauses in this contract</h2>
+              <div className="row end">
                 <button className="small" onClick={saveStandard} disabled={!anyIncluded}>
-                  Save as my standard
+                  Save these terms as my standard
                 </button>
               </div>
-              <h3 className="sub">Included ({included.length})</h3>
-              <ol className="incl-list">
-                {included.map((c) => {
-                  const miss = renderClause(c, d).missing;
-                  return (
-                    <li key={c.id} data-target={`clause:${c.id}`}>
-                      <span className="grow">
-                        {c.title}
-                        {c.sensitive && (
-                          <span className="tag-money" title="About money, deductions or penalties: worth checking with your adviser" aria-label="about money or penalties">
-                            {" "}⚖
-                          </span>
-                        )}
-                        {miss.length > 0 && <span className="badge warn">needs {joinList(miss)}</span>}
-                      </span>
-                      <button className="small ghost" onClick={() => setIncluded(c, false)} aria-label={`Remove ${c.title}`}>
-                        Remove
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-              <details>
-                <summary>Not included ({excluded.length})</summary>
-                {Object.entries(lib.groups).map(([g, label]) => {
-                  const xs = excluded.filter((c) => (libBy[c.key]?.group || "other") === g);
-                  if (!xs.length) return null;
-                  return (
-                    <div key={g}>
-                      <div className="small muted" style={{ marginTop: 8 }}>
-                        {label}
-                      </div>
-                      <ul className="excl-list">
-                        {xs.map((c) => (
-                          <li key={c.id}>
-                            <span className="grow">{c.title}</span>
-                            <button className="small" onClick={() => setIncluded(c, true)} aria-label={`Add ${c.title}`}>
-                              Add
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  );
-                })}
-              </details>
-            </section>
+            </Section>
 
-            {/* Advanced */}
-            <details className="card advanced">
-              <summary>
-                <strong>Advanced:</strong> edit wording, change the order, add your own clause
-              </summary>
-              {d.clauses.map((c, idx) => (
-                <div key={c.id} className={"clause" + (c.included ? "" : " off")} data-target={`edit:${c.id}`}>
-                  <div className="row between">
-                    <strong>
-                      {c.title} {c.included ? "" : <span className="muted small">(not included)</span>}
-                    </strong>
-                    <span className="row" style={{ gap: 4 }}>
-                      <button className="small ghost" disabled={idx === 0} onClick={() => update((x) => void ([x.clauses[idx - 1], x.clauses[idx]] = [x.clauses[idx], x.clauses[idx - 1]]))} aria-label={`Move ${c.title} up`}>
-                        ↑
-                      </button>
-                      <button className="small ghost" disabled={idx === d.clauses.length - 1} onClick={() => update((x) => void ([x.clauses[idx + 1], x.clauses[idx]] = [x.clauses[idx], x.clauses[idx + 1]]))} aria-label={`Move ${c.title} down`}>
-                        ↓
-                      </button>
-                    </span>
-                  </div>
-                  <label className="field">
-                    <span className="lbl">Title (for you; not printed)</span>
-                    <input value={c.title} onChange={(e) => update((x) => void (x.clauses[idx].title = e.target.value))} />
-                  </label>
-                  <label className="field">
-                    <span className="lbl">Wording</span>
-                    <textarea rows={4} value={c.text} onChange={(e) => update((x) => void (x.clauses[idx].text = e.target.value))} />
-                    <div className="help">Printed exactly as typed. Parts in {"{{double_braces}}"} are the blanks you fill in above.</div>
-                  </label>
-                  <div className="row">
-                    {libBy[c.key] && (
-                      <>
-                        <button className="small" onClick={() => setCompare(c)}>
-                          Compare with original sample
-                        </button>
-                        {c.text !== libBy[c.key].text && (
-                          <button className="small" onClick={() => update((x) => void (x.clauses[idx].text = libBy[c.key].text))}>
-                            Reset to plain-English wording
-                          </button>
-                        )}
-                      </>
-                    )}
-                    <button
-                      className="small"
-                      onClick={() =>
-                        api
-                          .post("/api/saved-clauses", { title: c.title, text: c.text, sensitive: c.sensitive })
-                          .then(() => toast({ text: "Wording saved for reuse." }))
-                          .catch((e) => toast({ text: errorText(e), bad: true }))
-                      }
-                    >
-                      Save wording for reuse
-                    </button>
-                    {(c.key === "custom" || c.key === "other_conditions") && (
-                      <button className="small danger" onClick={() => withUndo(`“${c.title}” deleted.`, (x) => void (x.clauses = x.clauses.filter((y) => y.id !== c.id)))}>
-                        Delete
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-              <div className="row" style={{ marginTop: 12 }}>
-                <select value={adding} onChange={(e) => setAdding(e.target.value)} style={{ flex: 1, minWidth: 200 }} aria-label="Add a clause">
-                  <option value="">Add a clause…</option>
-                  <option value="custom:">Blank clause of your own</option>
-                  {saved.length > 0 && (
-                    <optgroup label="My saved wording">
-                      {saved.map((s) => (
-                        <option key={s.id} value={`saved:${s.id}`}>
-                          {s.title}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-                <button
-                  disabled={!adding}
-                  onClick={async () => {
-                    const [kind, val] = adding.split(":");
-                    try {
-                      await action((revision, id) =>
-                        api.post(`/api/drafts/${id}/clauses`, { revision, library_key: null, saved_clause_id: kind === "saved" ? val : null, title: kind === "custom" ? "My clause" : null, text: kind === "custom" ? "" : null })
-                      );
-                      setAdding("");
-                      toast({ text: "Clause added at the end of the list." });
-                    } catch (e) {
-                      toast({ text: errorText(e), bad: true });
-                    }
-                  }}
-                >
-                  Add
-                </button>
-              </div>
-            </details>
-
-            {/* Page 3 box */}
-            <section className="card stack" data-target="page3">
-              <h2>Page 3 “Additional Terms” box on the form</h2>
+            <Section title="“Additional Terms” box on page 3 of the form" status={<span className="pill">{P3_LABEL[d.page3.mode] || ""}</span>} open={false} target="page3">
               <Choice
                 name="p3"
                 label="Page 3 Additional Terms box"
@@ -687,21 +840,23 @@ export default function StepAddendum() {
                     <input value={l} maxLength={140} onChange={(e) => update((x) => void (x.page3.lines[i] = e.target.value))} />
                   </label>
                 ))}
-            </section>
+            </Section>
           </>
         )}
       </div>
 
       <aside className="addendum-side">
-        <div className="sticky">
-          <div className="row between">
-            <h2 style={{ margin: 0 }}>Preview</h2>
+        <details className="sticky preview-box" open={wide}>
+          <summary>
+            <span className="section-title">Preview of the addendum</span>
+          </summary>
+          <div className="row end" style={{ marginTop: 6 }}>
             <button className="small ghost" onClick={exactPages} disabled={!anyIncluded && !d.inventory.include}>
-              Exact pages
+              Show the exact printed pages
             </button>
           </div>
           <AddendumPreview d={d} />
-        </div>
+        </details>
       </aside>
 
       {compare && libBy[compare.key] && (

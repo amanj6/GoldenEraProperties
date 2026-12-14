@@ -329,7 +329,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
         <ul style={{ paddingLeft: 18, lineHeight: 1.6, margin: 0 }}>
           <li>
             Uploaded photos and PDFs are read by text recognition <strong>on this app's own server</strong>
-            {status.ocr_available ? "" : " (not installed on this server right now)"}. They are not sent to any outside OCR or AI
+            {status.ocr_available ? "" : " (not installed on this server right now)"}. They are not sent to any outside text-reading or AI
             service, and the files are deleted as soon as reading finishes. Only the details you accept are saved.
           </li>
           <li>Generated PDFs are created when you download them and aren't stored on the server.</li>

@@ -65,7 +65,7 @@ class Edit(BaseModel):
     corners: list[list[float]] = scan.FULL
     rotate: int = 0
     tilt: float = 0.0
-    enhance: str = "gentle"  # gentle | off
+    enhance: str = "off"  # off (default) | gentle
 
 
 def _edited(content: bytes, edit: Edit):

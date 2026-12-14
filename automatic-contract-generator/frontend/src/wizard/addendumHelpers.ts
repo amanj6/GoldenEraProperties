@@ -61,3 +61,15 @@ export function keysText(keys: DraftData["property"]["keys"]): string {
       })
   );
 }
+
+/** The standard services first, in their fixed order, then any others in the order given; rows never jump when answered. */
+export function orderUtilities<T extends { service: string }>(rows: T[]): T[] {
+  const rank = (r: T) => {
+    const i = SERVICES.findIndex((s) => s.toLowerCase() === r.service.toLowerCase());
+    return i < 0 ? SERVICES.length : i;
+  };
+  return rows
+    .map((r, i) => [r, i] as const)
+    .sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1])
+    .map(([r]) => r);
+}

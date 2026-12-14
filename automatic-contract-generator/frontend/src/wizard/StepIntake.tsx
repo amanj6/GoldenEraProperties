@@ -46,20 +46,23 @@ export default function StepIntake() {
   return (
     <div className="stack">
       <div className="card stack">
-        <div className="row between wrap">
-          <h2 style={{ margin: 0 }}>Documents (optional)</h2>
-          <button onClick={() => goStep("parties")}>Skip, I'll type it in →</button>
+        <div>
+          <h2>Documents (optional)</h2>
+          <p className="muted" style={{ margin: 0 }}>
+            Add an ID, passport, title deed, Ejari or earlier contract, and the details found are offered for the right fields. You can add more
+            later with “Add document”.
+          </p>
         </div>
-        <p className="small muted" style={{ margin: 0 }}>
-          Have an ID, passport, title deed, Ejari or an earlier contract? Add it and the details found are offered for the right fields. You can
-          also add documents later from any step with “Add document”, and type anything they don't cover.
-        </p>
         <AddDocument />
         {draft.data.uploads.length > 0 && (
           <p className="small muted" style={{ margin: 0 }}>
             Read for this draft: {draft.data.uploads.map((u: any) => u.name).join(", ")} (files aren't kept).
           </p>
         )}
+        <div className="skip-row">
+          <span className="muted">No documents to hand?</span>
+          <button onClick={() => goStep("parties")}>Skip, I'll type it in →</button>
+        </div>
       </div>
       <PendingSuggestions />
     </div>

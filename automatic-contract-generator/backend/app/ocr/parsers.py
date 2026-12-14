@@ -451,8 +451,8 @@ def _read_text(method: str, read: float) -> str:
     if method == "pdf-text" or (method == "pdf-text+ocr" and read >= 1.0):
         return "digital text"
     if method == "pdf-text+ocr":
-        return "image part of the PDF (OCR)"
-    return "photo/scan (OCR)"
+        return "picture inside the PDF"
+    return "photo or scan"
 
 
 def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="label"):

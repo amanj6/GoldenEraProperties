@@ -203,13 +203,13 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
             {party && (
               <label className="field">
                 <span className="lbl">Whose document?</span>
-                <select value={role} onChange={(e) => setRole(e.target.value)} className={role ? "" : "invalid"}>
+                <select value={role} onChange={(e) => setRole(e.target.value)}>
                   <option value="">Choose…</option>
                   <option value="owner">Owner</option>
                   <option value="lessor">Lessor</option>
                   <option value="tenant">Tenant</option>
                 </select>
-                <div className="help">Details only go to this person's fields.</div>
+                <div className="help">{role ? "Details only go to this person's fields." : "Choose this first, so details go to the right person."}</div>
               </label>
             )}
           </div>
@@ -237,8 +237,8 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
             </button>
           </div>
           <p className="small muted" style={{ margin: 0 }}>
-            PDF, JPEG or PNG (iPhone photos are converted), up to 15 MB and 8 pages. Read on this computer only, never sent to an outside service.
-            Photos open an editor to straighten them first.
+            PDF, JPEG or PNG, up to 15 MB and 8 pages. Read on this computer only, never sent to an outside service. Photos can be straightened
+            before reading.
           </p>
         </>
       )}
@@ -301,7 +301,7 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
               <strong>{r.name}</strong>
               {r.note ? ` (${r.note})` : ""}:{" "}
               {r.status === "done"
-                ? `${r.pages} page(s) read (${(r.methods || []).map((m) => (m === "pdf-text" ? "digital text" : "OCR")).join(", ")}), ${r.found} value(s) found.`
+                ? `${r.pages} page(s) read (${(r.methods || []).map((m) => (m === "pdf-text" ? "digital text" : "read from the image")).join(", ")}), ${r.found} value(s) found.`
                 : r.message}
             </div>
             {r.engine_note && <div className="small">{r.engine_note}</div>}
