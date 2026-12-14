@@ -152,10 +152,27 @@ def engine():
             def _fk_on(dbapi_conn, _record):  # pragma: no cover - driver hook
                 cur = dbapi_conn.cursor()
                 cur.execute("PRAGMA foreign_keys=ON")
+                # Safe writes: write-ahead log, wait for the disk before reporting a save,
+                # and wait briefly (not fail) when another request is writing.
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA synchronous=FULL")
+                cur.execute("PRAGMA busy_timeout=5000")
                 cur.close()
 
         _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
     return _engine
+
+
+def sqlite_integrity_problem() -> str | None:
+    """None when the SQLite database is sound (or not SQLite); otherwise what's wrong."""
+    if not config.settings.db_url.startswith("sqlite"):
+        return None
+    try:
+        with engine().connect() as conn:
+            res = [r[0] for r in conn.exec_driver_sql("PRAGMA quick_check").fetchall()]
+    except Exception as exc:  # too damaged even to open
+        return f"{type(exc).__name__}: {exc}"
+    return None if res == ["ok"] else "; ".join(map(str, res[:5]))
 
 
 def reset_engine() -> None:

@@ -10,7 +10,17 @@
 | Temporary uploads and photos | `data/tmp/` | no: deleted after reading, after 30 minutes, and at every start |
 | Blank form template | inside the app (`backend/app/pdf/`) | no: part of the app's code |
 
-## Backups
+## Two kinds of backup: don't mix them up
+
+| | **Encrypted backup** (command line) | **Settings → Download backup** (in the app) |
+|---|---|---|
+| Made with | `python -m app.cli backup`, on the host | a button in Settings, on any device |
+| Protection | **encrypted** with your passphrase; file and folder private | **not encrypted**: plain JSON, readable by anyone who has the file |
+| Contains | the whole app: the account (so sign-in works), people, properties, drafts, contracts' data, saved clauses, settings | your people, properties, drafts, saved clauses and settings; no account, and no sign-offs |
+| Restored with | `restore` (below): an exact copy, the same IDs, sign-in works | Settings → *Restore from backup*: items are **added** as new, and restored drafts need reviewing and signing off again |
+| Use it for | moving hosts, disaster recovery, daily backups | taking a copy of your own data |
+
+## Encrypted backups
 
 Run these from the `backend` folder. On Windows, use `..\.venv\Scripts\python.exe` in place of
 `python`.
@@ -19,12 +29,12 @@ Run these from the `backend` folder. On Windows, use `..\.venv\Scripts\python.ex
 python -m app.cli backup
 ```
 
-* **Encrypted:** AES-256-GCM, with a key made from your passphrase by scrypt. Without the passphrase the
-  file can't be read, and a changed or damaged file is detected.
+* **Encryption:** AES-256-GCM, with a key made from your passphrase by scrypt. The command asks for the
+  passphrase twice; it isn't shown on screen. A scheduled task can set `BACKUP_PASSPHRASE` for that task
+  only. A changed or damaged file is detected and refused.
 * **Private:** the file and the `backups` folder can be opened only by the account that made them.
 * **What's inside:**
-  * the account: email, password hash, recovery-code hash and two-step secret, so sign-in works after a
-    restore;
+  * the account: email, password hash, recovery-code hash and two-step secret;
   * people, properties, drafts (with contracts' data and sign-offs), saved clauses, and the settings,
     including the saved standard additional terms;
   * the schema and template versions;
@@ -32,13 +42,15 @@ python -m app.cli backup
 * **Left out on purpose:**
   * sign-in sessions (sign in again after a restore) and password-reset links;
   * temporary uploads;
-  * secret values from `.env`: database, email and backup passwords.
-* Treat backups like the documents themselves: they contain personal data and ID numbers. Store the
-  passphrase separately from the file, in a password manager.
-* The in-app **Settings → Download backup** file is a different thing: a plain JSON file of your own
-  data, **not encrypted**.
+  * secret values from `.env`: database, email and backup passwords. They're listed by name so you know
+    what to set again.
+* **If the passphrase is lost,** the backup can't be opened by anyone, and there's no recovery or back
+  door. Make a new backup with a new passphrase straight away, while the live data is still there, and
+  delete the old files. Keep the passphrase in a password manager, separately from the files.
+* Copy backups to a second private place, such as a USB drive kept safe. A backup that exists only on
+  the same laptop is lost with it.
 
-Check a backup without restoring it:
+Check a backup without restoring it (asks for the passphrase):
 
 ```bash
 python -m app.cli verify-backup backups/contracts-backup-YYYYMMDD-HHMMSS.gepbak
@@ -59,8 +71,8 @@ When you're sure, choose one:
 
 * `restore FILE --database-url postgresql+psycopg://…` restores into an **empty** PostgreSQL database.
   The command refuses a database that already has data.
-* `restore FILE --replace` replaces the live data. It asks you to type REPLACE, and **backs up the
-  current data first**.
+* `restore FILE --replace` replaces the live data. **Stop the app first.** The command asks you to type
+  REPLACE, and **backs up the current data first**.
 
 ## Moving to a new computer or server
 

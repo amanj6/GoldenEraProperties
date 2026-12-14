@@ -40,24 +40,46 @@ Options:
 
 ## 3. Settings in `.env`
 
-Open `.env` in Notepad and set:
+The setup writes a `.env` for the **one-computer setup**: SQLite in the private `data` folder, reached
+only through Caddy on the same laptop. Open it in Notepad and set:
 
-* `APP_ENV=production`. Production refuses unsafe settings: it needs HTTPS, an address other than
-  localhost, PostgreSQL, and registration off.
+* `APP_ENV=production`, already there.
 * `PUBLIC_URL=https://192.168.1.50`: the laptop's **fixed** Wi-Fi address (see step 4).
-* `DATABASE_URL`. Production currently requires PostgreSQL:
-  1. Install PostgreSQL 16 for Windows (the free EDB installer, PostgreSQL licence).
-  2. Create a database `contracts` and a user with a long random password.
-  3. Set `DATABASE_URL=postgresql+psycopg://contracts:PASSWORD@127.0.0.1:5432/contracts`.
 
-  *A one-computer SQLite option is proposed but not switched on.* It would avoid installing PostgreSQL,
-  and needs the owner's decision first.
+The other lines are already set: `DEPLOYMENT=single-computer`, `HOST=127.0.0.1`, `TRUST_PROXY=true`,
+and `DATABASE_URL=sqlite:///…/data/app.db`.
+
+**What still protects the app.** Production mode still refuses to start unless all of these hold:
+
+* the address is HTTPS and not localhost;
+* registration is off and the test copy is off;
+* SQLite is chosen explicitly: `DEPLOYMENT=single-computer` plus a full `sqlite:///` path. An empty or
+  relative setting is refused;
+* the app listens on this computer only (`HOST=127.0.0.1`), so phones reach it only through Caddy's
+  HTTPS;
+* the database folder is on this computer's own disk, not a network share, and **only this Windows
+  account** can open it. Anyone else who can open it, such as "Users" or "Everyone", stops the start;
+* the database file passes SQLite's integrity check at every start. A damaged file stops the app, with
+  instructions to restore.
+
+Every save waits until it's on the disk: the database uses a write-ahead log (WAL) and
+`synchronous=FULL`. Sign-in, two-step sign-in, lockouts, sessions and the CSRF protection are the same as
+in the standard setup.
+
+**Alternative: PostgreSQL on Windows.**
+1. Install PostgreSQL 16 (the free EDB installer, PostgreSQL licence).
+2. Create a `contracts` database and a user with a long random password.
+3. Set `DATABASE_URL=postgresql+psycopg://contracts:PASSWORD@127.0.0.1:5432/contracts`.
+4. Remove `DEPLOYMENT`.
+5. To move existing data, use `copy-to-postgres` ([MOVING_HOSTS.md](MOVING_HOSTS.md)).
 
 Check the settings:
 
 ```powershell
 cd backend; ..\.venv\Scripts\python.exe -m app.cli check-config
 ```
+
+It also says when the latest encrypted backup was made.
 
 ## 4. HTTPS on the Wi-Fi (for the iPhone)
 
@@ -104,7 +126,9 @@ From the `backend` folder:
 ```
 
 This writes an **encrypted** backup to `backups\`. You choose the passphrase: keep it in a password
-manager, separately from the file. Copy the backup files to a USB drive or another private place. Use
+manager, separately from the file. **If the passphrase is lost, that backup can't be opened by anyone,
+including us.** There is no recovery. Make a new backup with a new passphrase straight away, while the
+app still has the data. Copy the backup files to a USB drive or another private place. Use
 Windows Task Scheduler to run it daily: set the `BACKUP_PASSPHRASE` environment variable for the task
 only.
 

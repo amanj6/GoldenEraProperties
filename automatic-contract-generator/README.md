@@ -212,7 +212,14 @@ unavailable from both devices.
 ### Production safety checks
 
 With `APP_ENV=production`, the app **refuses to start** unless `PUBLIC_URL` is `https://…` and not
-localhost, the database is PostgreSQL, and open registration is off. Check the configuration without
+localhost, open registration is off, and the database is PostgreSQL. The one exception is the secured
+one-computer setup (`DEPLOYMENT=single-computer`, [docs/WINDOWS.md](docs/WINDOWS.md)). It allows SQLite,
+with its own extra checks:
+* an explicit full path;
+* the database folder private to the account and on the computer's own disk;
+* the app listening on 127.0.0.1 behind the local HTTPS proxy;
+* safe writes (WAL, `synchronous=FULL`);
+* an integrity check at every start. Check the configuration without
 starting the app:
 
 ```bash

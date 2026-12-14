@@ -78,11 +78,13 @@ if (Test-Path ".env") {
     $lines += "# Windows host"
     $lines += "TESSERACT_CMD=$tess"
     $lines += "DATA_DIR=$data"
-    $lines += "# DATABASE_URL: production needs PostgreSQL today (see docs\WINDOWS.md)."
-    $lines += "DATABASE_URL="
+    $lines += "# One-computer setup: SQLite in the private data folder, reached only through Caddy (docs\WINDOWS.md)."
+    $lines += "DEPLOYMENT=single-computer"
+    $lines += "HOST=127.0.0.1"
+    $lines += "DATABASE_URL=sqlite:///" + ((Join-Path $data "app.db") -replace "\\", "/")
     Set-Content -Path ".env" -Value $lines -Encoding utf8
     & icacls ".env" /inheritance:r /grant:r "$($env:USERNAME):F" /grant:r "SYSTEM:F" | Out-Null
-    Write-Host "Created .env (only this Windows account can read it). Fill in PUBLIC_URL and DATABASE_URL: see docs\WINDOWS.md."
+    Write-Host "Created .env (only this Windows account can read it). Fill in PUBLIC_URL: see docs\WINDOWS.md."
 }
 
 Step "Reading engines"

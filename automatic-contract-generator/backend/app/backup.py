@@ -145,6 +145,10 @@ def read_tables(url: str) -> dict:
     eng = _engine(url, read_only=True)
     try:
         with eng.connect() as conn:
+            if url.startswith("sqlite"):
+                # One read transaction: every table comes from the same moment, even while the app
+                # keeps saving (write-ahead log).
+                conn.exec_driver_sql("BEGIN")
             out = {}
             for t in _tables():
                 rows = conn.execute(select(t).order_by(*t.primary_key.columns)).mappings().all()
@@ -275,6 +279,20 @@ def copy_to_postgres(target: str) -> dict:
     return counts
 
 
+def default_dir() -> Path:
+    return Path(config.BASE_DIR).parent.parent / "backups"
+
+
+def last_backup_note(folder: Path | None = None) -> str:
+    files = sorted((folder or default_dir()).glob("contracts-backup-*.gepbak"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        return "No encrypted backup found yet in backups/. Run: python -m app.cli backup"
+    age_h = (datetime.now().timestamp() - files[-1].stat().st_mtime) / 3600
+    when = f"{age_h:.0f} hours" if age_h < 48 else f"{age_h / 24:.0f} days"
+    warn = " - make a new one" if age_h > 7 * 24 else ""
+    return f"Latest encrypted backup: {files[-1].name}, {when} ago{warn}."
+
+
 def file_sha256(p: Path) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as fh:
@@ -288,7 +306,7 @@ def cli(argv: list[str]) -> int:
     arg = lambda name: argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else None  # noqa: E731
     try:
         if cmd == "backup":
-            out = Path(arg("--out") or (Path(config.BASE_DIR).parent.parent / "backups"))
+            out = Path(arg("--out") or default_dir())
             p = make_backup(out, passphrase(confirm=True))
             print(f"Saved {p}\nIt's encrypted: keep the passphrase somewhere safe and separate from the file.")
             return 0
@@ -309,7 +327,7 @@ def cli(argv: list[str]) -> int:
                 if input("Type REPLACE to continue: ").strip() != "REPLACE":
                     print("Nothing changed.")
                     return 1
-                safety = make_backup(Path(config.BASE_DIR).parent.parent / "backups", passphrase(confirm=False))
+                safety = make_backup(default_dir(), passphrase(confirm=False))
                 print(f"Current data backed up first to {safety}")
                 counts = write_tables(s.db_url, pl, require_empty=False)
                 print("Replaced: " + ", ".join(f"{v} {k}" for k, v in counts.items()))

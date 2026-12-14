@@ -26,6 +26,13 @@ async def lifespan(_app: FastAPI):
         for p in problems:
             log.error("Production configuration problem: %s", p)
         raise RuntimeError("Refusing to start in production: " + " | ".join(problems))
+    from .db import sqlite_integrity_problem
+
+    bad = sqlite_integrity_problem()
+    if bad:
+        log.error("Database integrity check failed: %s", bad)
+        raise RuntimeError("Refusing to start: the database file failed its integrity check. Restore the latest "
+                           "backup into a new folder (docs/MOVING_HOSTS.md); don't keep writing to this file.")
     migrate()
     # Leftover temp uploads (e.g. after a crash) are removed at start-up.
     tmp = config.settings.tmp_dir

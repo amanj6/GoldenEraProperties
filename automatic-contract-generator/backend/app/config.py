@@ -69,6 +69,12 @@ class Settings:
     smtp_from: str = field(default_factory=lambda: os.environ.get("SMTP_FROM", ""))
     # Set when TLS is terminated by a proxy in front of the app (Caddy, Tailscale Serve).
     trust_proxy: bool = field(default_factory=lambda: _bool("TRUST_PROXY", False))
+    # "single-computer": the secured one-computer setup (SQLite on the host's own disk, reached only
+    # through the local HTTPS proxy). Empty: the standard setup (PostgreSQL in production).
+    deployment: str = field(default_factory=lambda: os.environ.get("DEPLOYMENT", "").strip().lower())
+    # Where `serve` listens. In the single-computer setup only the HTTPS proxy on the same computer
+    # may reach the app, so it must be this computer only.
+    host: str = field(default_factory=lambda: os.environ.get("HOST", "127.0.0.1"))
 
     @property
     def is_production(self) -> bool:
@@ -106,8 +112,11 @@ class Settings:
         problems: list[str] = []
         if not self.public_url.startswith("https://"):
             problems.append("PUBLIC_URL must start with https:// (iPhone camera and secure cookies need HTTPS).")
-        if not self.database_url.startswith("postgresql"):
-            problems.append("DATABASE_URL must point to PostgreSQL in production.")
+        if self.database_url.startswith("sqlite") and self.deployment == "single-computer":
+            problems += self.single_computer_problems()
+        elif not self.database_url.startswith("postgresql"):
+            problems.append("DATABASE_URL must point to PostgreSQL in production (or, on one computer, set "
+                            "DEPLOYMENT=single-computer with DATABASE_URL=sqlite:///<full path>: see docs/WINDOWS.md).")
         if "localhost" in self.public_url or "127.0.0.1" in self.public_url:
             problems.append("PUBLIC_URL is a localhost address; the iPhone cannot reach it.")
         if self.allow_registration:
@@ -115,6 +124,52 @@ class Settings:
         if self.test_copy:
             problems.append("TEST_COPY must be off in production: it is for the local test copy only.")
         return problems
+
+    def sqlite_path(self) -> Path | None:
+        u = self.database_url
+        if not u.startswith("sqlite:///") or "?" in u or ":memory:" in u:
+            return None
+        return Path(u[len("sqlite:///"):])
+
+    def single_computer_problems(self) -> list[str]:
+        """Extra checks for SQLite in production: the database file stays private on this computer's
+        own disk and the app is reachable only through the HTTPS proxy on the same computer."""
+        probs: list[str] = []
+        path = self.sqlite_path()
+        if path is None or not path.is_absolute():
+            return ["DATABASE_URL must be sqlite:/// followed by the database file's full path (e.g. "
+                    "sqlite:///C:/GoldenEra/contracts/data/app.db)."]
+        if str(path).startswith(("\\\\", "//")) or str(self.data_dir).startswith(("\\\\", "//")):
+            probs.append("The database must be on this computer's own disk, not a network share.")
+        if self.host not in ("127.0.0.1", "::1", "localhost"):
+            probs.append("HOST must be 127.0.0.1: only the HTTPS proxy on this computer may reach the app.")
+        if not self.trust_proxy:
+            probs.append("TRUST_PROXY must be true: HTTPS is provided by the proxy (Caddy) on this computer.")
+        folder = path.parent
+        if not folder.is_dir():
+            probs.append(f"The database folder {folder} doesn't exist.")
+        else:
+            open_to = folder_open_to_others(folder)
+            if open_to:
+                probs.append(f"The database folder can be opened by {open_to}. Run scripts\\setup-windows.ps1 again, "
+                             "or limit it to this account.")
+        return probs
+
+
+def folder_open_to_others(folder: Path) -> str:
+    """'' when only this account (and the system) can open the folder; otherwise who else can."""
+    if os.name == "nt":
+        import subprocess
+
+        try:
+            out = subprocess.run(["icacls", str(folder)], capture_output=True, text=True, timeout=20).stdout
+        except Exception:
+            return "unknown accounts (its permissions couldn't be checked)"
+        wide = ("Everyone", "BUILTIN\\Users", "Authenticated Users", "NT AUTHORITY\\INTERACTIVE")
+        found = [w for w in wide if w.lower() in out.lower()]
+        return ", ".join(found)
+    mode = folder.stat().st_mode & 0o077
+    return "other accounts on this computer" if mode else ""
 
 
 settings = Settings()

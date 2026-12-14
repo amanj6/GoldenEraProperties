@@ -45,13 +45,17 @@ def main(argv: list[str]) -> None:
         s = config.settings
         if s.is_production and (probs := s.production_problems()):
             sys.exit("Not starting: fix these in .env first:\n" + "\n".join(f"- {p}" for p in probs))
-        uvicorn.run("app.main:app", host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")),
+        uvicorn.run("app.main:app", host=s.host, port=int(os.environ.get("PORT", "8000")),
                     proxy_headers=s.trust_proxy, forwarded_allow_ips="127.0.0.1" if s.trust_proxy else None,
                     workers=1, log_level="info", access_log=False)
         return
     if cmd == "check-config":
         probs = config.settings.production_problems()
         print("OK" if not probs else "\n".join(f"- {p}" for p in probs))
+        if config.settings.deployment == "single-computer":
+            from . import backup
+
+            print(backup.last_backup_note())
         sys.exit(1 if probs else 0)
     if cmd in ("backup", "verify-backup", "restore", "copy-to-postgres"):
         from . import backup
