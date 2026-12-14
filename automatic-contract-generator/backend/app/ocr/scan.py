@@ -158,8 +158,14 @@ def enhance_gentle(img: Image.Image) -> Image.Image:
     """Even out lighting and shadows, then a mild contrast stretch. Greyscale, never binarised."""
     g = img.convert("L")
     arr = np.asarray(g).astype(np.float32)
+    paper = _paper(g)
+    lo, hi = np.percentile(paper, [2, 98])
+    if hi - lo < 18 and lo > 200:
+        # Already evenly lit and bright (a flatbed scan, a PDF page): there's nothing to even out,
+        # and stretching or sharpening would only strengthen the scanner's noise.
+        return g
     # Dividing by the paper's own brightness flattens shadows and gradients.
-    flat = np.clip(arr / np.maximum(_paper(g), 1.0) * 245.0, 0, 255)
+    flat = np.clip(arr / np.maximum(paper, 1.0) * 245.0, 0, 255)
     mixed = 0.85 * flat + 0.15 * arr
     out = Image.fromarray(mixed.astype(np.uint8), "L")
     out = ImageOps.autocontrast(out, cutoff=(0.5, 0.2))

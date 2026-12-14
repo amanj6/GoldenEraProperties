@@ -320,6 +320,9 @@ def _ocr_beyond_text(page, hint: str) -> tuple[list[dict], list]:
     dpi = 300
     pix = page.get_pixmap(dpi=dpi)
     img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
+    # Faint marks (watermarks, background artwork) aren't values: only dark ink is read here.
+    # Some engines read a pale "LEASE MANAGEMENT SOLUTIONS" watermark through a value box.
+    img = img.point(lambda v: 255 if v > 170 else v)
     k = dpi / 72.0
     digital = [w[:4] for w in page.get_text("words")]
     draw = ImageDraw.Draw(img)
