@@ -29,6 +29,8 @@ MODELS = {
     "en": ("PP-OCRv6_medium_det", "PP-OCRv6_medium_rec"),
     "ar_en": ("PP-OCRv5_server_det", "arabic_PP-OCRv5_mobile_rec"),
 }
+if os.environ.get("OCR_PADDLE_EN_MODELS"):  # benchmark only: e.g. the Small models as a reference
+    MODELS["en"] = tuple(os.environ["OCR_PADDLE_EN_MODELS"].split(","))[:2]
 
 
 def model_dir(root: str, name: str, runtime: str) -> str:

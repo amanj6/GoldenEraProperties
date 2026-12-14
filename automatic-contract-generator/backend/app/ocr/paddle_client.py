@@ -136,7 +136,8 @@ def endpoint() -> tuple[tuple[str, int], str] | str:
             "TEMP": str(s.tmp_dir),
             "TMP": str(s.tmp_dir),
         }
-        for k in ("SYSTEMROOT", "SystemRoot", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
+        for k in ("SYSTEMROOT", "SystemRoot", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+                  "OCR_PADDLE_EN_MODELS"):
             if k in os.environ:
                 env[k] = os.environ[k]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

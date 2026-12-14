@@ -20,11 +20,13 @@ On the iPhone, use Safari's **Share → Add to Home Screen** to open it like an 
 
 ## Making a contract
 
-The start page offers **New contract** (type it in, upload documents, or both), **Continue a draft**
+The start page offers **Start a new contract**, **Continue a draft**
 and **Renew a contract** (copies a created contract and opens it at Dates & rent).
 
-The steps are People, Property, Dates & rent, Additional terms and Review & create (plus Documents if
-you chose **Start from documents**; with **Type it in** you can still add documents later). Each step ends with **Save and continue**:
+A new contract opens at **Documents (optional)**: take a photo, choose files, or **Skip, I'll type it
+in**. Then come People, Property, Dates & rent, Additional terms and Review & create. **＋ Add document**
+at the top adds a document from any step, so typed values and values from documents sit in the same
+draft. Each step ends with **Save and continue**:
 
 * It moves on only once the server has saved your changes. The top of the page says **✓ All changes
   saved** only then.
@@ -40,8 +42,24 @@ you chose **Start from documents**; with **Type it in** you can still add docume
 * **Passport or ID card (other country)** works for any nationality. The name and number are read from
   the machine-readable lines (the rows with `<<<`), whose check digits catch misread characters. Using
   the number also sets the ID document to "Passport or ID from another country" with the country.
-* Only English text is collected; Arabic on a document is ignored.
+* **Reading language:** **English**, or **Arabic and English** for bilingual documents. Arabic text that is
+  found is shown under "Arabic text found (for reference)", exactly as read. It isn't translated, and it's
+  never put into a field, because the contract prints English only. Names are suggested only from the
+  English on the document.
 * On the iPhone, **Take photo** opens the camera. Lay the document flat, in good light, filling the frame.
+* **Photos open in the photo editor:**
+  * the suggested edges are shown with four corners you can drag;
+  * **Turn** and **Tilt** straighten it;
+  * **Gentle** enhancement evens out the light without turning faint marks black;
+  * **Original / Enhanced** compares the two.
+  Then press **Use this**, or **Use original** if the enhanced view looks worse. **Retake** and **Choose
+  another file** are there too.
+* **Read again:** after reading, you can read the same document again with the original photo, after
+  adjusting it, or in the other language. The new results replace the old suggestions for that document.
+  The photo is kept on the server only until you press **Done with this document**, and for at most 30
+  minutes.
+* iPhone photos in HEIC format are converted to JPEG by Safari. If a browser can't convert one, the
+  message explains how to save it as JPEG.
 * Each value found appears as a **suggestion** that says where it was found (for example "in the Tenant
   name box of the tenancy form"), how it was read (digital text, or a photo with OCR) and the exact
   text it came from. Check it, correct it if needed, then **Use this**. "Check carefully" means the
@@ -50,7 +68,10 @@ you chose **Start from documents**; with **Type it in** you can still add docume
   and empty boxes stay empty. Older layouts and other documents are read by their labels.
 * If a suggestion disagrees with a value you already have, the app shows both and changes nothing until
   you choose.
-* The file is deleted from the server as soon as it has been read. Only the values you accept are kept.
+* Files are deleted from the server once you're done with them; photos waiting to be read again are
+  deleted after 30 minutes. Only the values you accept are kept.
+* **Settings → Advanced → Reading engine** picks Tesseract or PaddleOCR when both are installed. Most
+  people never need to change it.
 
 ### ID document: Emirates ID, or a passport / ID from another country
 

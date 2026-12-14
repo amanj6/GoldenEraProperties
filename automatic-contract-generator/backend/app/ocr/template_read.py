@@ -16,6 +16,8 @@ caller falls back to the label parser. Nothing is ever guessed for an empty box.
 """
 from __future__ import annotations
 
+import itertools
+import random
 import re
 import statistics
 from functools import lru_cache
@@ -122,6 +124,26 @@ def align(words: list, tpl_words: list[tuple], method: str) -> dict | None:
             out.append(((x - u[0]) ** 2 + (y - u[1]) ** 2) ** 0.5 / fit.scale)
         return out
 
+    # Start from the largest group of labels that agree with one another: fits from three labels
+    # at a time, keeping the one most labels land close to. A few wrongly paired words (a label
+    # OCR read only once, a misread) then can't pull the whole fit off and reject a real form.
+    tol = 2 * MAX_RESIDUAL.get(method, 6.0)
+    trials = list(itertools.combinations(range(len(keep)), 3))
+    if len(trials) > 600:
+        trials = random.Random(0).sample(trials, 600)
+    best: list = []
+    for tri in trials:
+        try:
+            f3 = Affine([keep[i] for i in tri])
+        except ZeroDivisionError:
+            continue
+        if f3.det <= 0:
+            continue
+        inl = [p for p, r in zip(keep, errors(f3)) if r <= tol]
+        if len(inl) > len(best):
+            best = inl
+    if len(best) >= MIN_ANCHORS:
+        keep = best
     try:
         for _ in range(4):  # refit without outliers (an OCR misread, a repeated word)
             fit = Affine(keep)

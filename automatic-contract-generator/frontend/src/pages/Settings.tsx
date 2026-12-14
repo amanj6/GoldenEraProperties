@@ -289,7 +289,9 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
         <h2>Your data</h2>
         <p className="small">
           Download a backup of everything (people, properties, drafts, saved clauses, settings) as a file. It contains personal
-          details: store it somewhere private. Restoring adds the items back; restored drafts need reviewing again.
+          details and <strong>isn't encrypted</strong>: anyone who gets the file can read it, so store it somewhere private (for
+          an encrypted backup of the whole app, see the setup guide). Restoring adds the items back; restored drafts need
+          reviewing again.
         </p>
         <div className="row">
           <button onClick={exportData}>Download backup</button>
