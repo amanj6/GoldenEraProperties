@@ -86,3 +86,15 @@ def test_number_fields_need_a_digit_and_leaders_are_stripped():
     assert _clean_value("location", "_Sample District") == "Sample District"
     assert _strip_next_label("Example Tower A Location ________ Sample") == "Example Tower A"
     assert _clean_value("property_no", "(s) / Type / Usage / Size / DEWA Premises No. /") is None
+
+
+def test_tilted_row_keeps_the_whole_value(make_client):
+    """An unstraightened photo: the value's words drift up a full line height from the label."""
+    items = [(50, 60, "SYNTHETIC EJARI CERTIFICATE (TEST ONLY)", 12),
+             (40, 300, "Building", 10), (88, 299, "Name:", 10),
+             (125, 295, "Example", 10), (170, 289, "Tower", 10), (205, 283, "North", 10), (240, 277, "A", 10),
+             (40, 330, "Plot No:", 10), (125, 327, "0012-345", 10)]
+    got = _read(make_client(), _pdf(items), "ejari")
+    assert _vals(got, "building_name") == ["Example Tower North A"]
+    assert "lines" not in got["building_name"][0]["note"]
+    assert _vals(got, "plot_no") == ["0012-345"]

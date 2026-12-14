@@ -325,12 +325,26 @@ def _match_rows(words: list, labels: list[tuple[str, str]], page: int, doc_label
     if not found:
         return []
     label_ids = set().union(*(f[3] for f in found))
+    by_id = {id(w): w for w in ws}
+    free = sorted((w for w in ws if id(w) not in label_ids), key=lambda w: w[0])
+    # Follow each label's own line word by word, so a tilted line (an unstraightened photo) is
+    # taken whole even where it has drifted a line height away from the label.
+    chains = []
+    for _, x1, _, ids in found:
+        last = max((by_id[i] for i in ids), key=lambda w: w[2])
+        chain = set()
+        for w in free:
+            if w[0] < x1 - 1:
+                continue
+            if abs(yc(w) - yc(last)) <= 0.5 * h and (not chain or w[0] - last[2] <= 4 * h):
+                chain.add(id(w))
+                last = w
+        chains.append(chain)
     taken: dict[int, list] = {}
-    for w in ws:
-        if id(w) in label_ids:
-            continue
-        cands = [(round(abs(yc(w) - y) / (0.5 * h)), w[0] - x1, n) for n, (_, x1, y, _) in enumerate(found)
-                 if w[0] >= x1 - 1 and abs(yc(w) - y) <= 0.9 * h]
+    for w in free:
+        cands = [(0 if id(w) in chains[n] else round(abs(yc(w) - y) / (0.5 * h)), w[0] - x1, n)
+                 for n, (_, x1, y, _) in enumerate(found)
+                 if w[0] >= x1 - 1 and (id(w) in chains[n] or abs(yc(w) - y) <= 0.9 * h)]
         if cands:
             taken.setdefault(min(cands)[2], []).append(w)
     out, seen = [], set()
@@ -339,12 +353,16 @@ def _match_rows(words: list, labels: list[tuple[str, str]], page: int, doc_label
         if not vw or key in seen:
             continue
         # Per line of the value: left to right, stopping at a wide gap (the next, unknown column).
+        own = [w for w in vw if id(w) in chains[n]]
         lines: list[list] = []
-        for w in sorted(vw, key=yc):
+        for w in sorted((w for w in vw if id(w) not in chains[n]), key=yc):
             if lines and same_line(w, lines[-1]):
                 lines[-1].append(w)
             else:
                 lines.append([w])
+        if own:  # the label's own line, in its place among any wrapped lines above and below
+            y_own = statistics.median(yc(w) for w in own)
+            lines = [ln for ln in lines if yc(ln[0]) < y_own] + [own] + [ln for ln in lines if yc(ln[0]) >= y_own]
         parts = []
         for ln in lines:
             ln.sort(key=lambda w: w[0])
