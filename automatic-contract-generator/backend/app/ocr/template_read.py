@@ -25,7 +25,7 @@ from ..pdf.template_map import CURRENT, TemplateMap, template_bytes
 _NORM = re.compile(r"[^0-9a-z]+")
 MIN_ANCHORS = 10
 # A fit is accepted when the matched labels land within this many points of the template.
-MAX_RESIDUAL = {"pdf-text": 2.0, "ocr": 6.0}
+MAX_RESIDUAL = {"pdf-text": 2.0, "pdf-text+ocr": 4.0, "ocr": 6.0}
 
 
 def _norm(t: str) -> str:
@@ -191,10 +191,11 @@ def _print_coverage(x0: float, y0: float, x1: float, y1: float, glyphs: list[tup
 
 def _value_words(words, printed, glyphs, fit: Affine, box, method) -> list:
     """Upload words on one value line, minus the template's own printed words."""
-    ocr = method != "pdf-text"
-    tol = 3.0 if not ocr else 8.0
     out = []
     for w in words:
+        # Digital words have conf 1.0; on a mixed page the OCR'd ones are below that.
+        ocr = method != "pdf-text" and (method != "pdf-text+ocr" or float(w[5]) < 1.0)
+        tol = 3.0 if not ocr else 8.0
         x, y = fit.inv(*_centre(w))
         if not (box.x0 - 3 <= x <= box.x1 + 3 and box.line_y - 14 <= y <= box.line_y + 4):
             continue

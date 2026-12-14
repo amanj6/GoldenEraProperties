@@ -280,6 +280,14 @@ MATCH_TEXT = {
 }
 
 
+def _read_text(method: str, read: float) -> str:
+    if method == "pdf-text" or (method == "pdf-text+ocr" and read >= 1.0):
+        return "digital text"
+    if method == "pdf-text+ocr":
+        return "image part of the PDF (OCR)"
+    return "photo/scan (OCR)"
+
+
 def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="label"):
     read = float(conf)
     conf = read * MATCH_WEIGHT.get(match, 0.7)
@@ -289,7 +297,9 @@ def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="
         "field": field,
         "value": value,
         "confidence": round(conf, 2),
-        "read": "digital text" if method == "pdf-text" else f"photo/scan, OCR {round(read * 100)}%",
+        # How it was read, in words. No percentage: a reading score says nothing about whether
+        # the right text went to the right field.
+        "read": _read_text(method, read),
         "match": match,
         "where": MATCH_TEXT.get(match, "").format(field=label),
         "low_confidence": value is None or conf < LOW_CONFIDENCE,
@@ -391,10 +401,11 @@ def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list
         note = ""
         if domain.FIELD_BY_KEY[key].kind == "date":
             note = "Read as day/month/year."
-        if method != "pdf-text":
+        ocr = method != "pdf-text" and (method != "pdf-text+ocr" or v["conf"] < 1.0)
+        if ocr:
             note = (note + " " if note else "") + "Read from a photo or scan: check it against the document."
         if value in (None, ""):
-            if method != "pdf-text" and v["conf"] < 0.6:
+            if ocr and v["conf"] < 0.6:
                 continue  # OCR noise in an empty box, not a value
             out.append(_sugg(key, None, 0.0, pno, doc_label, v["text"], method, match="box",
                              note="Something is written in this box but it couldn't be read as this field."))

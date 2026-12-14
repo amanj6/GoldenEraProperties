@@ -297,7 +297,7 @@ def test_photo_of_the_tenancy_form_is_aligned_and_read(make_client):
     assert len(right) >= 0.6 * len(page1), (len(right), len(page1))
     # Blank boxes still give nothing, even through OCR noise.
     assert "tenant_email" not in by and "makani_no" not in by
-    assert all(s["read"].startswith("photo/scan, OCR") for s in sugg)
+    assert all(s["read"] == "photo/scan (OCR)" for s in sugg)
 
 
 def _text_pdf(lines: list[str], two_columns: bool = False) -> bytes:
@@ -440,3 +440,58 @@ def test_emirates_id_number_with_ocr_letter_mistakes():
 
     assert normalise_eid("ID Number 784-I99O-OOOOOO2-2") == "784-1990-0000002-2"
     assert normalise_eid("Card 7B4 1990 0000002 2") == "784-1990-0000002-2"
+
+
+def mixed_form_pdf(as_images=("tenant_name", "tenant_eid", "annual_rent", "premises_no")) -> tuple[bytes, dict, list]:
+    """The digital form, but some typed values replaced by pictures of the same text (as when a
+    value is pasted in or scanned): digital text everywhere else. Synthetic values only."""
+    from app.ocr.template_read import CURRENT
+
+    pdf, values = _filled_form_pdf()
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    swapped = []
+    for key in as_images:
+        box = CURRENT.fields.get(key)
+        if box is None or values.get(key) in (None, ""):
+            continue
+        page = doc[box.page]
+        area = pymupdf.Rect(box.x0, box.line_y - 13, box.x1, box.line_y + 3)
+        words = [w for w in page.get_text("words") if area.contains(pymupdf.Rect(w[:4]).tl + (0.5, 0.5))]
+        if not words:
+            continue
+        text = " ".join(w[4] for w in words)
+        r = pymupdf.Rect(min(w[0] for w in words), min(w[1] for w in words),
+                         max(w[2] for w in words), max(w[3] for w in words))
+        page.add_redact_annot(r)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+        # A picture of the same text, at 300 dpi.
+        k = 300 / 72
+        font = _font(int(r.height * k * 0.8))
+        img = Image.new("L", (int(font.getlength(text)) + 24, int(r.height * k) + 12), 255)
+        ImageDraw.Draw(img).text((10, 4), text, fill=0, font=font)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        page.insert_image(pymupdf.Rect(r.x0 - 2.4, r.y0 - 1.4, r.x0 - 2.4 + img.width / k, r.y0 - 1.4 + img.height / k),
+                          stream=buf.getvalue())
+        swapped.append(key)
+    return doc.tobytes(), values, swapped
+
+
+def test_mixed_pdf_reads_values_that_are_pictures(make_client):
+    pdf, values, swapped = mixed_form_pdf()
+    assert len(swapped) >= 3
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("mixed.pdf", pdf, "application/pdf")], "tenancy_contract")
+    assert r.status_code == 200, r.text
+    sugg = {s["field"]: s for s in r.json()["draft"]["data"]["suggestions"]}
+    expected = _expected(values)
+    for key in swapped:
+        assert key in sugg, f"{key} was a picture and wasn't read"
+        assert sugg[key]["value"] == expected[key], (key, sugg[key]["value"], expected[key])
+        assert sugg[key]["read"] == "image part of the PDF (OCR)"
+    # Digital values are still read exactly, and are labelled as digital text.
+    digital = [k for k in expected if k not in swapped]
+    assert all(sugg[k]["value"] == expected[k] and sugg[k]["read"] == "digital text" for k in digital if k in sugg)
+    assert len([k for k in digital if k in sugg]) >= 0.9 * len(digital)
+    assert "tenant_email" not in sugg and "makani_no" not in sugg

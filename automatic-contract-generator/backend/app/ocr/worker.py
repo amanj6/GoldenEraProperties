@@ -189,6 +189,51 @@ def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
     return lines, rotation, words, list(img.size)
 
 
+def _has_image_content(page) -> bool:
+    """True when part of the page is an image of some size, or many filled outline shapes
+    (text converted to outlines)."""
+    area = page.rect.width * page.rect.height
+    for info in page.get_image_info():
+        x0, y0, x1, y1 = info["bbox"]
+        if (x1 - x0) * (y1 - y0) >= 0.002 * area and (x1 - x0) > 20 and (y1 - y0) > 6:
+            return True
+    try:
+        curvy = sum(1 for d in page.get_drawings() if d.get("fill") is not None and any(it[0] == "c" for it in d["items"]))
+    except Exception:
+        curvy = 0
+    return curvy >= 40
+
+
+def _ocr_beyond_text(page, hint: str) -> tuple[list[dict], list]:
+    """OCR what the digital text doesn't cover. Returns lines and word boxes in page points;
+    words overlapping digital text are dropped."""
+    import pymupdf
+    from PIL import Image, ImageDraw
+
+    dpi = 300
+    pix = page.get_pixmap(dpi=dpi)
+    img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
+    k = dpi / 72.0
+    digital = [w[:4] for w in page.get_text("words")]
+    draw = ImageDraw.Draw(img)
+    for x0, y0, x1, y1 in digital:
+        draw.rectangle([x0 * k - 2, y0 * k - 2, x1 * k + 2, y1 * k + 2], fill=255)
+    lines, _rot, words, size = _ocr_image(img, hint)
+    if not words:
+        return [], []
+    f = page.rect.width / size[0]
+    out = []
+    for x0, y0, x1, y1, t, c in words:
+        bx = (x0 * f, y0 * f, x1 * f, y1 * f)
+        cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+        if any(d[0] - 1 <= cx <= d[2] + 1 and d[1] - 1 <= cy <= d[3] + 1 for d in digital):
+            continue
+        # OCR confidence is kept below 1.0 so later steps can tell these words from digital ones.
+        out.append([round(bx[0], 2), round(bx[1], 2), round(bx[2], 2), round(bx[3], 2), t, min(float(c), 0.99)])
+    del pymupdf
+    return [{**ln, "conf": min(ln["conf"], 0.99)} for ln in lines], out
+
+
 def extract(path: str, kind: str, hint: str = "") -> dict:
     pages = []
     if kind == "pdf":
@@ -208,7 +253,17 @@ def extract(path: str, kind: str, hint: str = "") -> dict:
                 lines = [{"text": e, "conf": 1.0} for t in text.splitlines() if (e := english_only(t))]
                 words = [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2), e, 1.0]
                          for w in p.get_text("words") if (e := english_only(w[4]))]
-                pages.append({"page": p.number + 1, "method": "pdf-text", "rotation": 0, "lines": lines,
+                method = "pdf-text"
+                # A mixed page: digital text plus values that are pictures (a scanned page under
+                # typed text, pasted-in values, stamps) or text turned into outlines. The digital
+                # words are masked out and only what's left is read with OCR.
+                if _has_image_content(p):
+                    extra_lines, extra_words = _ocr_beyond_text(p, hint)
+                    if extra_words:
+                        lines += extra_lines
+                        words += extra_words
+                        method = "pdf-text+ocr"
+                pages.append({"page": p.number + 1, "method": method, "rotation": 0, "lines": lines,
                               "size": [round(p.rect.width, 2), round(p.rect.height, 2)], "words": words})
             else:
                 pix = p.get_pixmap(dpi=300)
