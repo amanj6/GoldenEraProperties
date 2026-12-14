@@ -259,7 +259,7 @@ def test_page_that_is_not_the_form_uses_the_label_parser(make_client):
     r = upload(c, d, [("old.pdf", synthetic_contract_pdf(), "application/pdf")], "tenancy_contract")
     sugg = r.json()["draft"]["data"]["suggestions"]
     assert any(s["field"] == "tenant_name" for s in sugg)
-    assert all(s["match"] in ("label", "pattern") for s in sugg)
+    assert all(s["match"] in ("label", "row", "pattern") for s in sugg)
     assert all(s["confidence"] <= 0.8 for s in sugg)  # never shown as near-certain
 
 

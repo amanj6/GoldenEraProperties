@@ -1,0 +1,88 @@
+"""Certificates and title deeds laid out as tables: labels are paired with values by position,
+not by text order. Synthetic layouts and values only."""
+import pymupdf
+from conftest import new_draft
+
+
+def _pdf(items):
+    """items: (x, y, text, fontsize). Inserted in the given order, so the text order can differ
+    from the visual order (as in real certificates)."""
+    doc = pymupdf.open()
+    p = doc.new_page(width=595, height=842)
+    for x, y, t, fs in items:
+        p.insert_text((x, y), t, fontsize=fs)
+    return doc.tobytes()
+
+
+def _read(c, pdf, doc_type):
+    d = new_draft(c)
+    r = c.post(f"/api/drafts/{d['id']}/documents", data={"doc_type": doc_type, "role": ""},
+               files=[("files", ("doc.pdf", pdf, "application/pdf"))])
+    assert r.status_code == 200, r.text
+    out = {}
+    for s in r.json()["draft"]["data"]["suggestions"]:
+        out.setdefault(s["field"], []).append(s)
+    return out
+
+
+def _vals(got, f):
+    return [s["value"] for s in got.get(f, []) if s["value"] not in (None, "")]
+
+
+def test_title_deed_table_values_listed_before_labels(make_client):
+    rows = [("Property Type:", "Unit"), ("Community:", "Sample Bay"), ("Plot No:", "123"),
+            ("Building No:", "4"), ("Building Name:", "ABC 123 XYZ 456"), ("Property No:", "A07"),
+            ("Floor No:", "B"), ("Area Sq Meter:", "88.25")]
+    values = [(270, 200 + 22 * i, v, 9) for i, (_, v) in enumerate(rows)]
+    labels = [(38, 200 + 22 * i, lab, 9) for i, (lab, _) in enumerate(rows)]
+    items = [(250, 120, "SYNTHETIC TITLE DEED (TEST ONLY)", 12)] + values + labels  # values first in text order
+    got = _read(make_client(), _pdf(items), "title_deed")
+    assert _vals(got, "plot_no") == ["123"]
+    assert _vals(got, "building_name") == ["ABC 123 XYZ 456"]  # digits in a building name are kept
+    assert _vals(got, "property_no") == ["A07"]
+    assert _vals(got, "location") == ["Sample Bay"]
+    assert _vals(got, "area_sqm") == ["88.25"]
+
+
+def test_certificate_two_columns_without_colons_and_a_wrapped_name(make_client):
+    items = [
+        (24, 60, "SYNTHETIC EJARI CERTIFICATE (TEST ONLY)", 12),
+        (24, 140, "Owner Name", 9), (90, 140, "SAMPLE OWNER PROPERTIES TRADING", 9),
+        (24, 215, "Start Date", 9), (146, 215, "01-02-2026", 9),
+        (311, 215, "End Date", 9), (417, 215, "31-01-2027", 9),
+        (24, 345, "Tenant Name", 9),
+        # A long name over two lines, just above and below the label's row.
+        (90, 341, "DUMMY TENANTSON OWNERLY", 8), (90, 350, "PROPERTY HOLDINGS", 8),
+        (24, 365, "Tenant No", 9), (143, 365, "1000000000000001", 9),
+        (24, 458, "Building Name/No", 9), (295, 458, "TOWER 7", 9),
+        (311, 476, "Plot Number", 9), (426, 476, "123-4", 9),
+        # A grid: headings in one row, values below. The headings are never a value.
+        (30, 512, "Property No.(s) / Type / Usage / Size / DEWA Premises No. /", 9),
+        (74, 531, "A07", 9), (163, 531, "Flat", 9), (477, 531, "123456789", 9),
+    ]
+    got = _read(make_client(), _pdf(items), "ejari")
+    assert _vals(got, "owner_name") == ["SAMPLE OWNER PROPERTIES TRADING"]
+    assert _vals(got, "tenant_name") == ["DUMMY TENANTSON OWNERLY PROPERTY HOLDINGS"]
+    assert "2 lines" in got["tenant_name"][0]["note"]
+    assert _vals(got, "start_date") == ["2026-02-01"] and _vals(got, "end_date") == ["2027-01-31"]
+    assert _vals(got, "building_name") == ["TOWER 7"]
+    assert _vals(got, "plot_no") == ["123-4"]
+    for f, vs in got.items():
+        for v in _vals(got, f):
+            assert "Type" not in str(v) and "Usage" not in str(v), (f, v)
+
+
+def test_a_label_on_the_next_line_is_never_taken_as_a_value(make_client):
+    items = [(50, 60, "SYNTHETIC TITLE DEED (TEST ONLY)", 12),
+             (50, 100, "Building Name:", 9), (50, 120, "Building No:", 9), (50, 140, "Plot No:", 9)]
+    got = _read(make_client(), _pdf(items), "title_deed")
+    assert not _vals(got, "building_name") and not _vals(got, "plot_no")
+
+
+def test_number_fields_need_a_digit_and_leaders_are_stripped():
+    from app.ocr.parsers import _clean_value, _strip_next_label
+
+    assert _clean_value("dewa_premises_no", "Location Makani No as Rate") is None
+    assert _clean_value("location", "_Sample District") == "Sample District"
+    assert _strip_next_label("Example Tower A Location ________ Sample") == "Example Tower A"
+    assert _clean_value("property_no", "(s) / Type / Usage / Size / DEWA Premises No. /") is None
