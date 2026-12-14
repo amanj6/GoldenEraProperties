@@ -58,6 +58,7 @@ class Settings:
     ocr_models_dir: Path = field(
         default_factory=lambda: Path(os.environ.get("OCR_MODELS_DIR", str(BASE_DIR.parent.parent / "data" / "ocr-models")))
     )
+    ocr_paddle_timeout_s: int = field(default_factory=lambda: _int("OCR_PADDLE_TIMEOUT_S", 240))
     # PaddleOCR frees its memory after this many idle minutes.
     ocr_idle_minutes: int = field(default_factory=lambda: _int("OCR_IDLE_MINUTES", 10))
     # Email (password reset). Optional; without it, see README "Password reset".

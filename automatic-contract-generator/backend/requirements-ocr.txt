@@ -1,0 +1,9 @@
+# Optional PaddleOCR engine, installed by scripts/setup-ocr into its OWN environment (not the
+# app's). Versions tested with this app on 14 Dec 2026. Apache-2.0 licensed.
+# ONNX Runtime is used instead of the PaddlePaddle framework: same models, smaller install.
+paddleocr==3.8.0
+paddlex==3.8.0
+onnxruntime==1.32.0
+opencv-contrib-python==4.10.0.84
+numpy==2.3.5
+pillow==13.0.0

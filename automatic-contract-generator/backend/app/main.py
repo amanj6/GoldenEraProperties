@@ -28,13 +28,17 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("Refusing to start in production: " + " | ".join(problems))
     migrate()
     # Leftover temp uploads (e.g. after a crash) are removed at start-up.
-    for f in [*config.settings.tmp_dir.glob("up-*"), *config.settings.tmp_dir.glob("tess_*")]:
+    tmp = config.settings.tmp_dir
+    for f in [*tmp.glob("up-*"), *tmp.glob("tess_*"), *tmp.glob("pp-*")]:
         try:
             f.unlink()
         except OSError:
             pass
     hold.sweep(0)  # originals held for editing/retry never outlive a restart
     yield
+    from .ocr import paddle_client
+
+    paddle_client.stop()
 
 
 app = FastAPI(title="Golden Era tenancy contracts", lifespan=lifespan, docs_url=None, redoc_url=None,

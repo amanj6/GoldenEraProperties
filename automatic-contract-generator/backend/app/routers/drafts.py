@@ -346,9 +346,11 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         raise HTTPException(422, "Choose whose document this is (owner, lessor or tenant).")
     if len(files) > config.settings.max_files_per_upload:
         raise HTTPException(422, f"Upload at most {config.settings.max_files_per_upload} files at a time.")
-    if not ocr_available():
-        raise HTTPException(503, "Text recognition (Tesseract) isn't installed on the server. You can still type "
-                                 "everything in manually.")
+    from ..ocr import engines
+
+    engine, note = engines.choose(get_user_settings(db, user).get("ocr_engine", "auto"))
+    if engine is None:
+        raise HTTPException(503, note)
     results = []
     batch: list[tuple[dict, list]] = []
     for f in files:
@@ -361,7 +363,9 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         except UploadRejected as exc:
             results.append({"id": upload_id, "name": name, "status": "rejected", "message": str(exc)})
             continue
-        res, meta, sugg = read_document(content, kind, name, doc_type, role, upload_id)
+        res, meta, sugg = read_document(content, kind, name, doc_type, role, upload_id, engine=engine)
+        if note:
+            res["engine_note"] = (res.get("engine_note", "") + " " + note).strip()
         del content
         results.append(res)
         if meta:

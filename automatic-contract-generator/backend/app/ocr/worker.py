@@ -23,6 +23,12 @@ MAX_PAGES = int(os.environ.get("MAX_PDF_PAGES", "8"))
 MAX_PIXELS = int(os.environ.get("MAX_IMAGE_PIXELS", "40000000"))
 TESSERACT = os.environ.get("TESSERACT_CMD", "tesseract")
 OCR_TIMEOUT = int(os.environ.get("OCR_TIMEOUT_S", "60"))
+ENGINE = os.environ.get("OCR_ENGINE", "tesseract")
+LANG = os.environ.get("OCR_LANG", "en")
+PADDLE_TIMEOUT = int(os.environ.get("OCR_PADDLE_TIMEOUT_S", "240"))
+# Arabic text found when the "Arabic and English" option is used: for reference only.
+ARABIC: list[str] = []
+NOTES: list[str] = []
 
 
 # --- English only ---------------------------------------------------------------------
@@ -31,6 +37,13 @@ OCR_TIMEOUT = int(os.environ.get("OCR_TIMEOUT_S", "60"))
 # (low-confidence words and tokens that are mostly symbols).
 _NON_LATIN = re.compile(r"[^\x00-\u024F\u2010-\u2027\u20AC]")
 MIN_WORD_CONF = 45  # percent
+
+
+_ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+
+def has_arabic(text: str) -> bool:
+    return bool(_ARABIC.search(text))
 
 
 def english_only(text: str) -> str:
@@ -108,17 +121,22 @@ def _rotation(img) -> int:
     return rotation if sure else 0
 
 
-def _read(img, psm: int) -> tuple[list[dict], list, float]:
+def _read(img, psm: int) -> tuple[list[dict], list, float, list[str]]:
     """One OCR pass. Returns lines, word boxes and a score (sum of confident English words)."""
     import pytesseract
 
-    data = pytesseract.image_to_data(img, lang="eng", config=f"--oem 1 --psm {psm} -c preserve_interword_spaces=1",
+    data = pytesseract.image_to_data(img, lang=_tess_lang(), config=f"--oem 1 --psm {psm} -c preserve_interword_spaces=1",
                                      timeout=OCR_TIMEOUT, output_type=pytesseract.Output.DICT)
     lines: dict[tuple, list] = {}
     words = []
     score = 0.0
+    arabic_lines: dict[tuple, list] = {}
     for i, word in enumerate(data["text"]):
-        word = english_only(word or "")
+        raw = word or ""
+        if LANG == "ar_en" and has_arabic(raw) and float(data["conf"][i]) >= MIN_WORD_CONF:
+            key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+            arabic_lines.setdefault(key, []).append((data["left"][i], raw))
+        word = english_only(raw)
         if not word:
             continue
         conf = float(data["conf"][i])
@@ -135,7 +153,8 @@ def _read(img, psm: int) -> tuple[list[dict], list, float]:
         text = " ".join(w for _, w, _ in line_words)
         conf = sum(c for *_, c in line_words) / len(line_words) / 100.0
         out.append({"text": text, "conf": round(conf, 3)})
-    return out, words, score
+    arabic = [" ".join(w for _, w in sorted(v, reverse=True)) for _, v in sorted(arabic_lines.items())]
+    return out, words, score, arabic
 
 
 def _read_mrz(img) -> list[dict]:
@@ -156,7 +175,31 @@ def _read_mrz(img) -> list[dict]:
     return out
 
 
+def _tess_lang() -> str:
+    if LANG != "ar_en":
+        return "eng"
+    import pytesseract
+
+    try:
+        if "ara" in pytesseract.get_languages(config=""):
+            return "eng+ara"
+    except Exception:
+        pass
+    note = "Arabic wasn't read: the Tesseract Arabic language pack isn't installed (scripts/setup-ocr adds it)."
+    if note not in NOTES:
+        NOTES.append(note)
+    return "eng"
+
+
+def _tesseract_ok() -> bool:
+    import shutil
+
+    return shutil.which(TESSERACT) is not None
+
+
 def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
+    if ENGINE == "paddle":
+        return _paddle_image(img, hint)
     import pytesseract
 
     pytesseract.pytesseract.tesseract_cmd = TESSERACT
@@ -167,7 +210,7 @@ def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
         # if the turned image actually reads better.
         from PIL import ImageOps
 
-        quick = lambda im: _read(ImageOps.autocontrast(im, cutoff=1), 3)[2]
+        quick = lambda im: _read(ImageOps.autocontrast(im, cutoff=1), 3)[2]  # noqa: E731
         turned = img.rotate(-rotation, expand=True)
         if quick(turned) > quick(img):
             img = turned
@@ -183,9 +226,73 @@ def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
         res = _read(im, psm)
         if best is None or res[2] > best[2]:
             best = res
-    lines, words, _ = best
+    lines, words, _, arabic = best
+    ARABIC.extend(arabic)
     if hint == "id":
         lines = lines + _read_mrz(v["binary"])
+    return lines, rotation, words, list(img.size)
+
+
+def _paddle_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
+    """Read one image with the PaddleOCR service. Same cleaned-up page as Tesseract gets
+    (upright, sized); PaddleOCR does its own detection, so no black-and-white variants."""
+    import secrets
+    from multiprocessing.connection import Client
+
+    from PIL import ImageOps
+
+    img = _prepare(img)
+    rotation = 0
+    if _tesseract_ok():
+        import pytesseract
+
+        pytesseract.pytesseract.tesseract_cmd = TESSERACT
+        rotation = _rotation(img)
+        if rotation:
+            img = img.rotate(-rotation, expand=True)
+    tmp = os.path.join(os.environ.get("TMPDIR", "."), f"pp-{secrets.token_hex(10)}.png")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            ImageOps.autocontrast(img, cutoff=0.5).convert("RGB").save(fh, "PNG", compress_level=3)
+        addr = ("127.0.0.1", int(os.environ["OCR_PADDLE_PORT"]))
+        with Client(addr, authkey=bytes.fromhex(os.environ["OCR_PADDLE_KEY"])) as conn:
+            conn.send_bytes(json.dumps({"image": tmp, "lang": LANG}).encode())
+            if not conn.poll(PADDLE_TIMEOUT):
+                raise TimeoutError("paddle")
+            res = json.loads(conn.recv_bytes())
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if "error" in res:
+        raise RuntimeError("paddle:" + res["error"])
+    lines, words = [], []
+    for ln in res["lines"]:
+        t = ln["text"]
+        if has_arabic(t):
+            if LANG == "ar_en":
+                ARABIC.append(t)
+            t = english_only(t)
+            if not t or not _plausible(t):
+                continue
+        lines.append({"text": t, "conf": ln["conf"]})
+    for x0, y0, x1, y1, t, c in res["words"]:
+        e = english_only(t)
+        if e and _plausible(e) and c * 100 >= MIN_WORD_CONF:
+            words.append([x0, y0, x1, y1, e, round(float(c), 3)])
+    if hint == "id" and _tesseract_ok():
+        from PIL import ImageChops, ImageFilter
+
+        background = img.filter(ImageFilter.GaussianBlur(max(img.size) / 60))
+        flat = ImageOps.autocontrast(ImageChops.invert(ImageChops.subtract(background, img)), cutoff=1)
+        thr = _otsu(flat)
+        mrz = _read_mrz(flat.point(lambda v: 255 if v > thr else 0))
+        # PaddleOCR often reads the machine-readable lines itself; Tesseract's whitelisted pass is
+        # added only when PaddleOCR's version isn't there.
+        if mrz and not any(ln["text"].replace(" ", "") == m["text"].replace(" ", "") for m in mrz for ln in lines):
+            lines += mrz
     return lines, rotation, words, list(img.size)
 
 
@@ -286,7 +393,12 @@ def extract(path: str, kind: str, hint: str = "") -> dict:
                 return {"error": "Animated or multi-frame images aren't supported."}
             lines, rot, words, size = _ocr_image(img.copy(), hint)
         pages.append({"page": 1, "method": "ocr", "rotation": rot, "lines": lines, "size": size, "words": words})
-    return {"pages": pages}
+    out = {"pages": pages, "engine": ENGINE}
+    if ARABIC:
+        out["arabic"] = ARABIC[:200]
+    if NOTES:
+        out["engine_note"] = " ".join(NOTES)
+    return out
 
 
 def _limit_resources() -> None:
@@ -304,6 +416,11 @@ if __name__ == "__main__":
     _limit_resources()
     try:
         result = extract(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+    except TimeoutError:
+        result = {"error": "PaddleOCR took too long with this document. Try again, or choose Tesseract under Settings > Advanced.",
+                  "paddle_failed": True}
     except Exception as exc:  # report the type only: never echo document content
         result = {"error": f"The file couldn't be read ({type(exc).__name__}). Try another photo or enter the details manually."}
+        if ENGINE == "paddle":
+            result["paddle_failed"] = True
     sys.stdout.write(json.dumps(result))

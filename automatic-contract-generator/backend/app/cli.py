@@ -6,6 +6,8 @@
     python -m app.cli new-recovery-code EMAIL  # print a fresh recovery code (old one stops working)
     python -m app.cli seed-test-copy        # test copy only: test admin account + synthetic sample data
     python -m app.cli verify-template       # SHA-256/page checks of the blank form
+    python -m app.cli setup-ocr [--skip-paddle]  # install PaddleOCR (optional) + models, Tesseract Arabic pack
+    python -m app.cli check-ocr [--test]    # what's installed, model checksums, optional self-test
 """
 from __future__ import annotations
 
@@ -33,6 +35,16 @@ def main(argv: list[str]) -> None:
         probs = config.settings.production_problems()
         print("OK" if not probs else "\n".join(f"- {p}" for p in probs))
         sys.exit(1 if probs else 0)
+    if cmd in ("setup-ocr", "check-ocr"):
+        from .ocr import setup as ocr_setup
+
+        try:
+            if cmd == "setup-ocr":
+                rt = argv[argv.index("--runtime") + 1] if "--runtime" in argv else "onnxruntime"
+                sys.exit(ocr_setup.setup(skip_paddle="--skip-paddle" in argv, runtime=rt))
+            sys.exit(ocr_setup.check(run_test="--test" in argv))
+        except ocr_setup.SetupError as exc:
+            sys.exit(f"\nSetup stopped: {exc}\nTesseract and typing the details in still work.")
     if cmd == "verify-template":
         from .pdf.template_map import CURRENT, template_bytes
 
