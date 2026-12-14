@@ -12,6 +12,12 @@ ROOT="$(pwd)"
 DATA="$ROOT/data/test-copy"
 PORT="${PORT:-8010}"
 
+if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Port $PORT is already in use: the test copy (or something else) is already running." >&2
+  echo "Stop it first (Ctrl+C in its terminal, or stop it in the Claude browser pane), then run this again." >&2
+  exit 1
+fi
+
 if [ "${1:-}" = "reset" ]; then
   rm -rf "$DATA"
   echo "Test copy wiped. Starting fresh."
