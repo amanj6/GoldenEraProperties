@@ -90,6 +90,10 @@ export interface Suggestion {
   note: string;
   status: "pending" | "accepted" | "rejected";
   upload_id?: string;
+  /** ID-number suggestions: which kind of document it came from. */
+  id_type?: "emirates_id" | "other";
+  id_doc?: "passport" | "national_id";
+  id_country?: string;
 }
 
 export interface DraftData {
@@ -101,6 +105,12 @@ export interface DraftData {
     lessor_kind: "person" | "company";
     tenant_kind: "person" | "company";
     lessor_same_as_owner: boolean | null;
+    lessor_id_type?: "emirates_id" | "other";
+    lessor_id_doc?: "passport" | "national_id";
+    lessor_id_country?: string;
+    tenant_id_type?: "emirates_id" | "other";
+    tenant_id_doc?: "passport" | "national_id";
+    tenant_id_country?: string;
     applied: Record<string, { profile_id: string; name: string; applied_at: string }>;
   };
   property: {

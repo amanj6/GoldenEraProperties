@@ -24,7 +24,7 @@ The start page offers **New contract** (type it in, upload documents, or both), 
 and **Renew a contract** (copies a created contract and opens it at Dates & rent).
 
 The steps are People, Property, Dates & rent, Additional terms and Review & create (plus Documents if
-you chose to upload). Each step ends with **Save and continue**:
+you chose **Start from documents**; with **Type it in** you can still add documents later). Each step ends with **Save and continue**:
 
 * It moves on only once the server has saved your changes. The top of the page says **✓ All changes
   saved** only then.
@@ -35,8 +35,12 @@ you chose to upload). Each step ends with **Save and continue**:
 
 ### Documents (OCR)
 
-* Pick the **document type** and, for Emirates IDs, passports and trade licences, **whose** document it is
-  (owner, lessor or tenant). Values only ever go to that person.
+* Pick the **document type** and, for Emirates IDs, passports / foreign ID cards and trade licences,
+  **whose** document it is (owner, lessor or tenant). Values only ever go to that person.
+* **Passport or ID card (other country)** works for any nationality. The name and number are read from
+  the machine-readable lines (the rows with `<<<`), whose check digits catch misread characters. Using
+  the number also sets the ID document to "Passport or ID from another country" with the country.
+* Only English text is collected; Arabic on a document is ignored.
 * On the iPhone, **Take photo** opens the camera. Lay the document flat, in good light, filling the frame.
 * Each value found appears as a **suggestion** that says where it was found (for example "in the Tenant
   name box of the tenancy form"), how it was read (digital text, or a photo with OCR) and the exact
@@ -47,6 +51,12 @@ you chose to upload). Each step ends with **Save and continue**:
 * If a suggestion disagrees with a value you already have, the app shows both and changes nothing until
   you choose.
 * The file is deleted from the server as soon as it has been read. Only the values you accept are kept.
+
+### ID document: Emirates ID, or a passport / ID from another country
+
+For the lessor and tenant, choose **Emirates ID**, or **Passport or ID from another country** (then pick
+Passport or National ID card and type the issuing country). The form's ID box then prints, for example,
+"Passport N1234567 (India)". Saved people remember which kind of ID they have.
 
 ### Saved people and properties
 

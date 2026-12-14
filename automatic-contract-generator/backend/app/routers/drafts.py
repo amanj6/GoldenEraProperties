@@ -231,6 +231,11 @@ def apply_person(did: str, body: ApplyPerson, user: User = Depends(auth.current_
         data["fields"][k] = {"v": v, "src": src}
     if body.role in ("lessor", "tenant"):
         data["parties"][f"{body.role}_kind"] = person.kind
+        if person.data.get("emirates_id"):
+            data["parties"][f"{body.role}_id_type"] = person.data.get("id_type") or "emirates_id"
+            if person.data.get("id_type") == "other":
+                data["parties"][f"{body.role}_id_doc"] = person.data.get("id_doc") or "passport"
+                data["parties"][f"{body.role}_id_country"] = person.data.get("id_country") or ""
     data["parties"].setdefault("applied", {})[body.role] = {
         "profile_id": person.id, "name": person.data.get("name"), "applied_at": utcnow().isoformat()}
     if data["parties"].get("lessor_same_as_owner") is True and body.role == "owner":
@@ -357,7 +362,7 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         except UploadRejected as exc:
             results.append({"id": upload_id, "name": name, "status": "rejected", "message": str(exc)})
             continue
-        extraction = run_extraction(content, kind)
+        extraction = run_extraction(content, kind, "id" if doc_type in ("emirates_id", "passport") else "")
         del content
         if "error" in extraction:
             results.append({"id": upload_id, "name": name, "status": "failed", "message": extraction["error"]})
@@ -413,9 +418,17 @@ def accept_suggestion(did: str, sid: str, body: AcceptSuggestion, user: User = D
             value = domain.parse_money_to_fils(value)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-    err = domain.validate_field(key, value)
+    f = domain.FIELD_BY_KEY[key]
+    if f.kind == "eid" and s.get("id_type") in domain.ID_TYPES:
+        # A passport or foreign ID card also says which kind of document this is, and where from.
+        data["parties"][f"{f.role}_id_type"] = s["id_type"]
+        if s["id_type"] == "other":
+            data["parties"][f"{f.role}_id_doc"] = s.get("id_doc") or "passport"
+            if s.get("id_country"):
+                data["parties"][f"{f.role}_id_country"] = s["id_country"]
+    err = domain.validate_field(key, value, domain.id_type(data, f.role) if f.kind == "eid" else "emirates_id")
     if err:
-        raise HTTPException(422, f"{domain.FIELD_BY_KEY[key].label}: {err}")
+        raise HTTPException(422, f"{domain.field_label(data, key)}: {err}")
     cur = domain.field_value(data, key)
     if cur not in (None, "") and cur != value and not body.overwrite:
         raise HTTPException(409, {"message": f"{domain.FIELD_BY_KEY[key].label} already has a different value.",

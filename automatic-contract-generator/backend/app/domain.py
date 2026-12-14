@@ -164,6 +164,47 @@ def format_area(raw: str | None) -> str:
     return str(raw)
 
 
+# --- identity documents -----------------------------------------------------------
+# A lessor or tenant who is a person is identified either by an Emirates ID or by a passport or
+# national ID card from another country. The number is stored in "{role}_eid" in both cases;
+# parties["{role}_id_type"] says which, and the form prints the document type and country with it.
+ID_TYPES = ("emirates_id", "other")
+ID_DOCS = {"passport": "Passport", "national_id": "National ID"}
+
+
+def id_type(data: dict, role: str) -> str:
+    t = (data.get("parties") or {}).get(f"{role}_id_type")
+    return t if t in ID_TYPES else "emirates_id"
+
+
+def field_label(data: dict, key: str) -> str:
+    f = FIELD_BY_KEY[key]
+    if f.kind == "eid" and id_type(data, f.role) == "other":
+        return f"{f.role.capitalize()}'s passport / ID no."
+    return f.label
+
+
+def field_display(data: dict, key: str) -> str:
+    """The exact text printed on the form, with the draft's context (ID type)."""
+    f = FIELD_BY_KEY[key]
+    v = field_value(data, key)
+    if f.kind == "eid" and v not in (None, "") and id_type(data, f.role) == "other":
+        p = data["parties"]
+        doc = ID_DOCS.get(p.get(f"{f.role}_id_doc") or "passport", "Passport")
+        country = (p.get(f"{f.role}_id_country") or "").strip()
+        return f"{doc} {v}" + (f" ({country})" if country else "")
+    return display_value(key, v)
+
+
+def other_id_problem(value: str) -> str | None:
+    v = value.strip()
+    if has_arabic(v):
+        return "Enter the number in English letters and digits, as printed on the document."
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 \-/]{2,28}[A-Za-z0-9]", v):
+        return "A passport or ID number is 4 to 30 letters and digits (dashes and spaces allowed)."
+    return None
+
+
 def display_value(key: str, value) -> str:
     """The exact text printed on the form for a field."""
     if value in (None, ""):
@@ -180,7 +221,7 @@ def display_value(key: str, value) -> str:
     return str(value)
 
 
-def validate_field(key: str, value) -> str | None:
+def validate_field(key: str, value, id_kind: str = "emirates_id") -> str | None:
     """Return a human message if the value is not acceptable, else None."""
     if value in (None, ""):
         return None
@@ -199,6 +240,8 @@ def validate_field(key: str, value) -> str | None:
         return None if value in USAGES else "Choose residential, commercial or industrial."
     if not isinstance(value, str):
         return "Text expected."
+    if f.kind == "eid" and id_kind == "other":
+        return other_id_problem(value)
     if f.kind == "eid":
         digits = re.sub(r"\D", "", value)
         if len(digits) != 15:
@@ -232,6 +275,12 @@ def empty_draft(doc_type: str = "tenancy") -> dict:
             "lessor_kind": "person",
             "tenant_kind": "person",
             "lessor_same_as_owner": None,  # explicit yes/no, never assumed
+            "lessor_id_type": "emirates_id",  # emirates_id | other (passport / ID from another country)
+            "lessor_id_doc": "passport",  # passport | national_id (only for "other")
+            "lessor_id_country": "",
+            "tenant_id_type": "emirates_id",
+            "tenant_id_doc": "passport",
+            "tenant_id_country": "",
             "applied": {},  # role -> {profile_id, name, applied_at}
         },
         "property": {
@@ -317,16 +366,17 @@ def issues(data: dict) -> dict:
             else:
                 warnings.append({"field": f.key, "message": f"{f.label} is blank and will print blank."})
             continue
-        err = validate_field(f.key, v)
+        err = validate_field(f.key, v, id_type(data, f.role) if f.kind == "eid" else "emirates_id")
         if err:
-            invalid.append({"field": f.key, "label": f.label, "message": err, "section": f.section})
+            invalid.append({"field": f.key, "label": field_label(data, f.key), "message": err,
+                            "section": f.section})
     p = data["parties"]
     if p.get("lessor_same_as_owner") is None:
         missing.append({"field": "lessor_same_as_owner", "label": "Is the lessor the same as the owner?",
                         "section": "parties"})
     for role in ("lessor", "tenant"):
         if (p.get(f"{role}_kind") or "person") == "person" and field_value(data, f"{role}_eid") in (None, ""):
-            missing.append({"field": f"{role}_eid", "label": FIELD_BY_KEY[f"{role}_eid"].label,
+            missing.append({"field": f"{role}_eid", "label": field_label(data, f"{role}_eid"),
                             "section": "parties"})
     s, e = field_value(data, "start_date"), field_value(data, "end_date")
     if s and e and e <= s:
@@ -434,6 +484,14 @@ def sanitize_incoming(old: dict, new: dict) -> dict:
         out["parties"]["lessor_kind"] = "person"
     if out["parties"].get("tenant_kind") not in ("person", "company"):
         out["parties"]["tenant_kind"] = "person"
+    for role in ("lessor", "tenant"):
+        p = out["parties"]
+        if p.get(f"{role}_id_type") not in ID_TYPES:
+            p[f"{role}_id_type"] = "emirates_id"
+        if p.get(f"{role}_id_doc") not in ID_DOCS:
+            p[f"{role}_id_doc"] = "passport"
+        country = str(p.get(f"{role}_id_country") or "").strip()[:40]
+        p[f"{role}_id_country"] = "" if has_arabic(country) else country
     if out["property"].get("furnishing") not in FURNISHING:
         out["property"]["furnishing"] = "unknown"
     from .clauses import sanitize_clauses

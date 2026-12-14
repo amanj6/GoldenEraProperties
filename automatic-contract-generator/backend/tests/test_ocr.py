@@ -349,4 +349,94 @@ def test_passport_name_comes_from_the_machine_readable_lines(make_client):
     sugg = {s["field"]: s for s in r.json()["draft"]["data"]["suggestions"]}
     assert sugg["tenant_name"]["value"] == "SAMPLE Q TENANTSON"
     assert sugg["tenant_name"]["match"] == "mrz" and "machine-readable" in sugg["tenant_name"]["where"]
-    assert set(sugg) == {"tenant_name"}
+    assert set(sugg) == {"tenant_name", "tenant_eid"}
+    assert sugg["tenant_eid"]["value"] == "X00000000" and sugg["tenant_eid"]["id_type"] == "other"
+
+
+# --- passports and ID cards from any country; English only -------------------------------
+
+def _td3(number="N1234567", nat="IND", surname="TENANTSON", given="SAMPLE<Q"):
+    from app.ocr.mrz import check_digit as cd
+
+    l1 = (f"P<{nat}{surname}<<{given}" + "<" * 44)[:44]
+    num = (number + "<" * 9)[:9]
+    birth, expiry = "900101", "300101"
+    l2 = f"{num}{cd(num)}{nat}{birth}{cd(birth)}M{expiry}{cd(expiry)}" + "<" * 14 + "0"
+    return l1, (l2 + "0")[:44]
+
+
+def test_mrz_check_digits_correct_ocr_mistakes():
+    from app.ocr import mrz
+
+    l1, l2 = _td3()
+    good = mrz.find([l1, l2])
+    assert good["number"] == "N1234567" and good["number_ok"] and good["checks_ok"]
+    assert mrz.full_name(good) == "SAMPLE Q TENANTSON" and mrz.country(good["issuer"]) == "India"
+    # OCR read the zero-free number's 1 as I and the birth date's 0 as O: the check digits fix both.
+    bad = mrz.find([l1, l2.replace("N1234567", "NI234567", 1).replace("900101", "9OO101", 1)])
+    assert bad["number"] == "N1234567" and bad["number_ok"] and bad["birth"] == "900101"
+    # A number that no single fix can explain is reported as unchecked, never guessed.
+    worse = mrz.find([l1, l2.replace("N1234567", "N9934567", 1)])
+    assert not worse["number_ok"]
+
+
+def test_foreign_passport_fills_number_type_and_country(make_client):
+    l1, l2 = _td3()
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("pp.pdf", _text_pdf(["SYNTHETIC PASSPORT (TEST ONLY)", l1, l2]), "application/pdf")],
+               "passport", "tenant")
+    data = r.json()["draft"]
+    s = next(x for x in data["data"]["suggestions"] if x["field"] == "tenant_eid")
+    assert (s["value"], s["id_type"], s["id_doc"], s["id_country"]) == ("N1234567", "other", "passport", "India")
+    assert s["confidence"] >= 0.85
+    r = c.post(f"/api/drafts/{d['id']}/suggestions/{s['id']}/accept", json={"revision": data["revision"]})
+    assert r.status_code == 200, r.text
+    p = r.json()["data"]["parties"]
+    assert (p["tenant_id_type"], p["tenant_id_doc"], p["tenant_id_country"]) == ("other", "passport", "India")
+    rv = c.get(f"/api/drafts/{d['id']}/review").json()
+    item = next(i for i in rv["items"] if i["key"] == "f:tenant_eid")
+    assert item["label"] == "Tenant's passport / ID no." and item["value"] == "Passport N1234567 (India)"
+    assert not any(b["target"] == "tenant_eid" for b in rv["blockers"])
+
+
+def test_emirates_id_back_machine_readable_lines(make_client):
+    from app.ocr.mrz import check_digit as cd
+
+    doc = "123456789"
+    l1 = (f"ILARE{doc}{cd(doc)}784199000000022" + "<" * 30)[:30]
+    l2 = (f"900101{cd('900101')}M300101{cd('300101')}IND" + "<" * 30)[:29] + "0"
+    l3 = ("TENANTSON<<SAMPLE<Q" + "<" * 30)[:30]
+    c = make_client()
+    d = new_draft(c)
+    r = upload(c, d, [("eid.pdf", _text_pdf(["SYNTHETIC ID CARD BACK (TEST ONLY)", l1, l2, l3]), "application/pdf")],
+               "emirates_id", "tenant")
+    sugg = {s["field"]: s for s in r.json()["draft"]["data"]["suggestions"]}
+    assert sugg["tenant_eid"]["value"] == "784-1990-0000002-2" and sugg["tenant_eid"]["id_type"] == "emirates_id"
+    assert sugg["tenant_name"]["value"] == "SAMPLE Q TENANTSON"
+
+
+def test_other_country_id_number_checked_and_printed(make_client):
+    from app import domain
+
+    assert domain.validate_field("tenant_eid", "784-1990-0000002-2") is None
+    assert domain.validate_field("tenant_eid", "N1234567") is not None  # not an Emirates ID
+    assert domain.validate_field("tenant_eid", "N1234567", "other") is None
+    assert domain.validate_field("tenant_eid", "١٢٣٤٥٦٧", "other") is not None  # English only
+
+
+def test_only_english_text_is_kept(make_client):
+    from app.ocr import parsers
+    from app.ocr.worker import english_only
+
+    assert english_only("Tenant Name الاسم Sample Tenantson") == "Tenant Name Sample Tenantson"
+    assert english_only("اسم المستأجر") == ""
+    assert parsers._clean_value("tenant_name", "سامبل") is None
+    assert parsers._clean_value("tenant_name", "Sample Tenantson سامبل") == "Sample Tenantson"
+
+
+def test_emirates_id_number_with_ocr_letter_mistakes():
+    from app.ocr.parsers import normalise_eid
+
+    assert normalise_eid("ID Number 784-I99O-OOOOOO2-2") == "784-1990-0000002-2"
+    assert normalise_eid("Card 7B4 1990 0000002 2") == "784-1990-0000002-2"

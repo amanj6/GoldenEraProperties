@@ -21,7 +21,8 @@ from ..db import AuthSession, Draft, Person, Property, SavedClause, User, UserSe
 
 router = APIRouter(prefix="/api", tags=["library"])
 
-PERSON_KEYS = ("name", "emirates_id", "email", "phone", "licence_no", "licensing_authority", "nationality", "notes")
+PERSON_KEYS = ("name", "emirates_id", "id_type", "id_doc", "id_country", "email", "phone", "licence_no",
+               "licensing_authority", "nationality", "notes")
 DEFAULT_SETTINGS = {
     "contract_date_default": "blank",  # blank | today
     "page3_mode_default": "note",  # note | lines | blank
@@ -54,11 +55,20 @@ def _clean_person(kind: str, data: dict) -> dict:
             out[k] = v
     if not out.get("name"):
         raise HTTPException(422, "A name is required.")
+    # "emirates_id" holds the ID number; id_type says whether it is an Emirates ID or a passport /
+    # national ID from another country.
+    if out.get("id_type") not in domain.ID_TYPES:
+        out["id_type"] = "emirates_id"
+    if out["id_type"] == "emirates_id":
+        out.pop("id_doc", None)
+        out.pop("id_country", None)
+    elif out.get("id_doc") not in domain.ID_DOCS:
+        out["id_doc"] = "passport"
     checks = {"emirates_id": "lessor_eid", "email": "lessor_email", "phone": "lessor_phone", "name": "lessor_name"}
     errors = {}
     for k, fk in checks.items():
         if out.get(k):
-            err = domain.validate_field(fk, out[k])
+            err = domain.validate_field(fk, out[k], out["id_type"])
             if err:
                 errors[k] = err
     if errors:

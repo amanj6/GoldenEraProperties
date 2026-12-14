@@ -65,7 +65,8 @@ def items(data: dict, page3: list[str]) -> list[dict]:
             if sec == "parties" and f.key == "lessor_name" and same is True:
                 continue  # printed, but it is the owner's name shown above
             v = domain.field_value(data, f.key)
-            out.append(_item(sec, f"f:{f.key}", f.label, domain.display_value(f.key, v), target=f.key,
+            out.append(_item(sec, f"f:{f.key}", domain.field_label(data, f.key), domain.field_display(data, f.key),
+                             target=f.key,
                              source=_source(data, f.key)))
         if sec == "property":
             prop = data["property"]

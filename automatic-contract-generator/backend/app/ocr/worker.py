@@ -7,6 +7,8 @@ supports it) so a malformed file can't take the web server down. Prints JSON:
             "size": [w, h], "words": [[x0, y0, x1, y1, text, conf], ...]}]} or {"error": str}.
 Word boxes are in page points for digital PDFs and in pixels for OCR (the template
 reader fits its own scale, so the unit doesn't matter).
+Only English (Latin-script) text is returned. An optional third argument "id" adds the
+passport / ID-card passes (machine-readable lines).
 Never prints document text anywhere except that JSON on stdout.
 """
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 
 MAX_PAGES = int(os.environ.get("MAX_PDF_PAGES", "8"))
@@ -22,44 +25,106 @@ TESSERACT = os.environ.get("TESSERACT_CMD", "tesseract")
 OCR_TIMEOUT = int(os.environ.get("OCR_TIMEOUT_S", "60"))
 
 
-def _ocr_image(img) -> tuple[list[dict], int, list, list]:
-    import pytesseract
+# --- English only ---------------------------------------------------------------------
+# The app collects English (Latin-script) information only. Arabic and other scripts are removed
+# from digital text, and the gibberish an English OCR model makes of Arabic print is dropped
+# (low-confidence words and tokens that are mostly symbols).
+_NON_LATIN = re.compile(r"[^\x00-\u024F\u2010-\u2027\u20AC]")
+MIN_WORD_CONF = 45  # percent
+
+
+def english_only(text: str) -> str:
+    return re.sub(r"\s{2,}", " ", _NON_LATIN.sub(" ", text)).strip()
+
+
+def _plausible(word: str) -> bool:
+    alnum = sum(c.isalnum() for c in word)
+    return alnum > 0 and alnum / len(word) >= 0.5
+
+
+# --- image preparation -----------------------------------------------------------------
+
+def _prepare(img):
     from PIL import Image, ImageOps
 
-    pytesseract.pytesseract.tesseract_cmd = TESSERACT
     img = ImageOps.exif_transpose(img).convert("L")
-    # Scale small photos up and huge ones down for stable OCR.
     w, h = img.size
     long_side = max(w, h)
-    if long_side < 1600:
-        f = 1600 / long_side
+    # Small photos (ID cards) are enlarged so letters are ~30 px high; huge ones are reduced.
+    target = 2400 if long_side < 2400 else min(long_side, 4200)
+    if target != long_side:
+        f = target / long_side
         img = img.resize((int(w * f), int(h * f)), Image.LANCZOS)
-    elif long_side > 4200:
-        f = 4200 / long_side
-        img = img.resize((int(w * f), int(h * f)), Image.LANCZOS)
-    rotation = 0
+    return img
+
+
+def _otsu(img) -> int:
+    hist = img.histogram()
+    total = sum(hist)
+    sum_all = sum(i * h for i, h in enumerate(hist))
+    w0 = s0 = 0
+    best, thr = -1.0, 128
+    for t in range(256):
+        w0 += hist[t]
+        if w0 == 0:
+            continue
+        w1 = total - w0
+        if w1 == 0:
+            break
+        s0 += t * hist[t]
+        m0, m1 = s0 / w0, (sum_all - s0) / w1
+        between = w0 * w1 * (m0 - m1) ** 2
+        if between > best:
+            best, thr = between, t
+    return thr
+
+
+def _variants(img):
+    """Cleaned-up versions of the page: plain contrast, and one with uneven light and shadows
+    flattened then turned into clean black-on-white text."""
+    from PIL import ImageChops, ImageFilter, ImageOps
+
+    contrast = ImageOps.autocontrast(img, cutoff=1).filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=3))
+    background = img.filter(ImageFilter.GaussianBlur(max(img.size) / 60))
+    flat = ImageOps.autocontrast(ImageChops.invert(ImageChops.subtract(background, img)), cutoff=1)
+    thr = _otsu(flat)
+    binary = flat.point(lambda v: 255 if v > thr else 0)
+    return {"contrast": contrast, "flat": flat, "binary": binary}
+
+
+def _rotation(img) -> int:
+    import pytesseract
+
     try:
         osd = pytesseract.image_to_osd(img, config="--psm 0", timeout=OCR_TIMEOUT)
-        for line in osd.splitlines():
-            if line.startswith("Rotate:"):
-                rotation = int(line.split(":")[1].strip())
-            if line.startswith("Orientation confidence:"):
-                if float(line.split(":")[1].strip()) < 1.5:
-                    rotation = 0
     except Exception:  # not enough text for orientation detection; keep as is
-        rotation = 0
-    if rotation:
-        img = img.rotate(-rotation, expand=True)
-    data = pytesseract.image_to_data(img, lang="eng", config="--psm 3", timeout=OCR_TIMEOUT,
-                                     output_type=pytesseract.Output.DICT)
+        return 0
+    rotation, sure = 0, False
+    for line in osd.splitlines():
+        if line.startswith("Rotate:"):
+            rotation = int(line.split(":")[1].strip())
+        if line.startswith("Orientation confidence:"):
+            sure = float(line.split(":")[1].strip()) >= 1.5
+    return rotation if sure else 0
+
+
+def _read(img, psm: int) -> tuple[list[dict], list, float]:
+    """One OCR pass. Returns lines, word boxes and a score (sum of confident English words)."""
+    import pytesseract
+
+    data = pytesseract.image_to_data(img, lang="eng", config=f"--oem 1 --psm {psm} -c preserve_interword_spaces=1",
+                                     timeout=OCR_TIMEOUT, output_type=pytesseract.Output.DICT)
     lines: dict[tuple, list] = {}
     words = []
+    score = 0.0
     for i, word in enumerate(data["text"]):
-        if not word or not word.strip():
+        word = english_only(word or "")
+        if not word:
             continue
         conf = float(data["conf"][i])
-        if conf < 0:
+        if conf < MIN_WORD_CONF or not _plausible(word):
             continue
+        score += conf / 100.0 * min(len(word), 12)
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         lines.setdefault(key, []).append((data["left"][i], word, conf))
         x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
@@ -70,10 +135,61 @@ def _ocr_image(img) -> tuple[list[dict], int, list, list]:
         text = " ".join(w for _, w, _ in line_words)
         conf = sum(c for *_, c in line_words) / len(line_words) / 100.0
         out.append({"text": text, "conf": round(conf, 3)})
-    return out, rotation, words, list(img.size)
+    return out, words, score
 
 
-def extract(path: str, kind: str) -> dict:
+def _read_mrz(img) -> list[dict]:
+    """Passports and ID cards: read the machine-readable lines at the bottom with only the
+    characters they can contain."""
+    import pytesseract
+
+    w, h = img.size
+    out = []
+    for crop in (img.crop((0, int(h * 0.55), w, h)), img):
+        txt = pytesseract.image_to_string(
+            crop, lang="eng", timeout=OCR_TIMEOUT,
+            config="--oem 1 --psm 6 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<")
+        lines = [t.strip() for t in txt.splitlines() if len(t.strip().replace(" ", "")) >= 26]
+        if sum(t.count("<") for t in lines) >= 4:
+            out = [{"text": t, "conf": 0.6, "mrz": True} for t in lines]
+            break
+    return out
+
+
+def _ocr_image(img, hint: str = "") -> tuple[list[dict], int, list, list]:
+    import pytesseract
+
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT
+    img = _prepare(img)
+    rotation = _rotation(img)
+    if rotation:
+        # Orientation detection is sometimes wrong on cards with little text: keep the turn only
+        # if the turned image actually reads better.
+        from PIL import ImageOps
+
+        quick = lambda im: _read(ImageOps.autocontrast(im, cutoff=1), 3)[2]
+        turned = img.rotate(-rotation, expand=True)
+        if quick(turned) > quick(img):
+            img = turned
+        else:
+            rotation = 0
+    v = _variants(img)
+    # Several passes; the one that reads the most confident English text wins.
+    passes = [(v["contrast"], 3), (v["binary"], 3)]
+    if hint == "id":
+        passes += [(v["binary"], 11), (v["contrast"], 11)]  # cards: scattered short lines
+    best = None
+    for im, psm in passes:
+        res = _read(im, psm)
+        if best is None or res[2] > best[2]:
+            best = res
+    lines, words, _ = best
+    if hint == "id":
+        lines = lines + _read_mrz(v["binary"])
+    return lines, rotation, words, list(img.size)
+
+
+def extract(path: str, kind: str, hint: str = "") -> dict:
     pages = []
     if kind == "pdf":
         import pymupdf
@@ -89,15 +205,15 @@ def extract(path: str, kind: str) -> dict:
             if len(text.strip()) >= 40:
                 # Digital text is read exactly; "conf" here is the read quality, not how sure
                 # we are that a value belongs to a field (that is decided by the parser).
-                lines = [{"text": t.strip(), "conf": 1.0} for t in text.splitlines() if t.strip()]
-                words = [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2), w[4], 1.0]
-                         for w in p.get_text("words")]
+                lines = [{"text": e, "conf": 1.0} for t in text.splitlines() if (e := english_only(t))]
+                words = [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2), e, 1.0]
+                         for w in p.get_text("words") if (e := english_only(w[4]))]
                 pages.append({"page": p.number + 1, "method": "pdf-text", "rotation": 0, "lines": lines,
                               "size": [round(p.rect.width, 2), round(p.rect.height, 2)], "words": words})
             else:
                 pix = p.get_pixmap(dpi=300)
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
-                lines, rot, words, size = _ocr_image(img)
+                lines, rot, words, size = _ocr_image(img, hint)
                 pages.append({"page": p.number + 1, "method": "ocr", "rotation": rot, "lines": lines,
                               "size": size, "words": words})
         doc.close()
@@ -113,7 +229,7 @@ def extract(path: str, kind: str) -> dict:
             frames = getattr(img, "n_frames", 1)
             if frames > 1:
                 return {"error": "Animated or multi-frame images aren't supported."}
-            lines, rot, words, size = _ocr_image(img.copy())
+            lines, rot, words, size = _ocr_image(img.copy(), hint)
         pages.append({"page": 1, "method": "ocr", "rotation": rot, "lines": lines, "size": size, "words": words})
     return {"pages": pages}
 
@@ -132,7 +248,7 @@ def _limit_resources() -> None:
 if __name__ == "__main__":
     _limit_resources()
     try:
-        result = extract(sys.argv[1], sys.argv[2])
+        result = extract(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
     except Exception as exc:  # report the type only: never echo document content
         result = {"error": f"The file couldn't be read ({type(exc).__name__}). Try another photo or enter the details manually."}
     sys.stdout.write(json.dumps(result))

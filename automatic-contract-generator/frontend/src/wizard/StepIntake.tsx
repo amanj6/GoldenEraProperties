@@ -7,7 +7,7 @@ import { SuggestionCard } from "./FieldInput";
 
 const DOC_TYPES = [
   { value: "emirates_id", label: "Emirates ID", party: true },
-  { value: "passport", label: "Passport", party: true },
+  { value: "passport", label: "Passport or ID card (other country)", party: true },
   { value: "trade_licence", label: "Trade licence", party: true },
   { value: "title_deed", label: "Title deed", party: false },
   { value: "ejari", label: "Ejari certificate", party: false },
@@ -15,12 +15,15 @@ const DOC_TYPES = [
   { value: "other", label: "Other (show text only)", party: false },
 ];
 
-export function IntakeChoice({ onStart, busy, ocr }: { onStart: (m: "manual" | "upload" | "both") => void; busy: boolean; ocr: boolean }) {
-  const [mode, setMode] = useState<"manual" | "upload" | "both">("manual");
+export function IntakeChoice({ onStart, busy, ocr }: { onStart: (m: "manual" | "upload") => void; busy: boolean; ocr: boolean }) {
+  const [mode, setMode] = useState<"manual" | "upload">("manual");
   const opts = [
     { v: "manual" as const, t: "Type it in", d: "Enter the details by hand. Saved people and properties can fill parts for you." },
-    { v: "upload" as const, t: "Upload or photograph", d: "Read details from IDs, a title deed, an Ejari certificate or an earlier contract. You check every value." },
-    { v: "both" as const, t: "Both", d: "Upload what you have and type the rest." },
+    {
+      v: "upload" as const,
+      t: "Start from documents",
+      d: "Upload or photograph IDs, passports, a title deed, an Ejari certificate or an earlier contract. You check each value, then type anything they don't cover.",
+    },
   ];
   return (
     <div className="stack">
@@ -109,8 +112,8 @@ export function DocumentIntake() {
       <div className="card stack">
         <h2>Add a document</h2>
         <p className="small muted" style={{ margin: 0 }}>
-          Read on this app's own server, never sent to an outside service. The file is deleted once it's been read. Every value found is a
-          suggestion you check; nothing fills in by itself.
+          Read on this app's own server, never sent to an outside service. The file is deleted once it's been read. Only English text is
+          collected: Arabic is ignored. Every value found is a suggestion you check; nothing fills in by itself.
         </p>
         {!status.ocr_available && <div className="notice warn">Text recognition (Tesseract) isn't installed on the server. Type the details instead.</div>}
         <div className="grid2">
@@ -222,10 +225,10 @@ export default function StepIntake() {
     <div className="stack">
       <div className="card tight row between">
         <span className="small">
-          Starting from: <strong>{mode === "manual" ? "typing in" : mode === "both" ? "documents and typing" : "documents"}</strong>
+          Starting from: <strong>{mode === "manual" ? "typing in" : "documents"}</strong>
         </span>
         {mode === "manual" && (
-          <button className="small" onClick={() => update((d) => void (d.intake_mode = "both"))}>
+          <button className="small" onClick={() => update((d) => void (d.intake_mode = "upload"))}>
             Add documents too
           </button>
         )}
