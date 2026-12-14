@@ -616,7 +616,7 @@ def main() -> int:
     out = out_dir / f"ocr-compare-{datetime.now():%Y%m%d-%H%M%S}.json"
     out.write_text(json.dumps(dict(machine=info, pipelines=pipes, warmups=warmups, disk=disk,
                                    rows=[{k: v for k, v in r.items()} for r in rows]), indent=1, default=str))
-    print(f"\nDetails saved to {out} (made-up documents only; safe to send).")
+    print(f"\nDetails saved to {out.relative_to(out_dir.parent.parent)} (made-up documents only; safe to send).")
     import shutil
 
     shutil.rmtree(work, ignore_errors=True)
