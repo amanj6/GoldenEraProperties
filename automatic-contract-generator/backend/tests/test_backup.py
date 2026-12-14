@@ -44,6 +44,7 @@ def test_backup_is_encrypted_private_and_restores_into_a_separate_copy(make_clie
     _seed(c)
     before = _counts(c)
     live = Path(config.settings.data_dir) / "app.db"
+    db.reset_engine()  # the app's own connections close and fold the write-ahead log into the file
     sha_before = _sha(live)
     monkeypatch.setenv("SMTP_PASSWORD", "synthetic-secret-value")
 
@@ -104,6 +105,7 @@ def test_copy_sqlite_to_postgres(make_client, sqlite_only, monkeypatch):
     _seed(c)
     before = _counts(c)
     live = Path(config.settings.data_dir) / "app.db"
+    db.reset_engine()  # the app's own connections close and fold the write-ahead log into the file
     sha_before = _sha(live)
     counts = backup.copy_to_postgres(target)
     assert counts["drafts"] == before["drafts"] and counts["users"] == 1
