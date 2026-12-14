@@ -187,7 +187,7 @@ def _label_list(raw: str) -> bool:
 
 
 def _clean_value(field: str, raw: str):
-    raw = english(raw).strip(" :.-|_\t")
+    raw = english(raw).strip(" :.-|_/\t")
     if not raw or _label_list(raw):
         return None
     f = domain.FIELD_BY_KEY[field]
@@ -277,7 +277,20 @@ def _match_rows(words: list, labels: list[tuple[str, str]], page: int, doc_label
     (a label at the left of a row, its value further right), and text order often lists the values
     in a different order from the labels. A value that wraps onto lines just above and below its
     label's row (long names) is taken whole. Returns only the fields it could pair."""
-    ws = [w for w in words if english(str(w[4]))]
+    ocr = method != "pdf-text"
+
+    def junk(w) -> bool:
+        # OCR turns other-script print (Arabic labels beside the English ones) into short, unsure
+        # Latin "words"; they aren't part of a value. Digital text is never dropped here.
+        if not ocr or float(w[5]) >= 1.0:
+            return False
+        t = re.sub(r"[^A-Za-z0-9]", "", english(str(w[4])))
+        # Only very unsure words, or short unsure all-lowercase ones ("aa", "aaa"): a short real
+        # word in a value ("New", "B2") is capitalised or has digits, and is kept.
+        return float(w[5]) < 0.5 or (len(t) <= 3 and t.islower() and float(w[5]) < 0.75)
+
+    ws = [w for w in words if english(str(w[4])) and not junk(w)]
+    dropped = [w for w in words if english(str(w[4])) and junk(w)]
     if len(ws) < 4:
         return []
     h = statistics.median(w[3] - w[1] for w in ws) or 1.0
@@ -308,10 +321,12 @@ def _match_rows(words: list, labels: list[tuple[str, str]], page: int, doc_label
                 if j > i and row[j][0] - row[j - 1][2] > 1.5 * h:
                     break
                 text = english(" ".join(str(w[4]) for w in row[i:j + 1]))
-                # The label must be complete: it ends with a colon, the row, or a gap before the value
-                # ("Owners" in "Owners and their shares" is not the label).
-                ends = (text.endswith(":") or j + 1 == len(row) or row[j + 1][0] - row[j][2] >= 0.8 * h
-                        or len(re.findall(r"[A-Za-z]{2,}", text)) >= 2)
+                # The label must be complete. A label of two or more words counts as it is; a one-word
+                # label ("Owners", "Location") needs its colon or the form's ____ leader, because
+                # "Owners" alone is also the start of "Owners numbers and their shares".
+                nxt = str(row[j + 1][4]) if j + 1 < len(row) else ""
+                ends = (text.endswith(":") or len(re.findall(r"[A-Z][a-z]+|[a-z]{2,}|[A-Z]{2,}", text)) >= 2
+                        or nxt.startswith("_"))  # the form's ____ leader
                 for rx, key in compiled:
                     if ends and rx.match(text):
                         best = (j, key)
@@ -381,6 +396,15 @@ def _match_rows(words: list, labels: list[tuple[str, str]], page: int, doc_label
         note = "Read as day/month/year." if domain.FIELD_BY_KEY[key].kind == "date" else ""
         if len(parts) > 1:
             note = (note + " " if note else "") + f"Written over {len(parts)} lines on the document: check it's complete."
+        # Unclear marks left out right beside or inside the value: it may be incomplete, so it
+        # is flagged for review rather than shown as if whole.
+        allv = [w for part in parts for w in part]
+        # Up to where the next label on this line starts (or the page edge).
+        x_end = min([min(by_id[i][0] for i in ids2) for m, (_, _, y2, ids2) in enumerate(found)
+                     if m != n and abs(y2 - y) <= 0.5 * h and min(by_id[i][0] for i in ids2) > x1] or [float("inf")])
+        if any(min(abs(yc(d) - yc(v)) for v in allv) <= 0.5 * h and x1 - 1 <= d[0] < x_end for d in dropped):
+            conf = min(conf, 0.45)
+            note = (note + " " if note else "") + "Unclear marks next to this value were left out: check it's complete."
         out.append(_sugg(key, value, conf, page, doc_label, raw, method, note=note, match="row"))
     return out
 

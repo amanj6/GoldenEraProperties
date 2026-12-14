@@ -98,3 +98,42 @@ def test_tilted_row_keeps_the_whole_value(make_client):
     assert _vals(got, "building_name") == ["Example Tower North A"]
     assert "lines" not in got["building_name"][0]["note"]
     assert _vals(got, "plot_no") == ["0012-345"]
+
+
+def _w(x, y, t, conf=0.95, wd=None):
+    return [x, y, x + (wd or 14 * len(t)), y + 25, t, conf]
+
+
+def _rows(words, doc_type="title_deed"):
+    from app.ocr.parsers import LABELS, _match_rows
+
+    return {s["field"]: s for s in _match_rows(words, LABELS[doc_type], 1, "doc", "ocr")}
+
+
+def test_ocr_junk_from_other_script_is_left_out_and_the_value_flagged():
+    """Arabic print read as short unsure Latin 'words' isn't glued onto values; when such marks
+    sit on a value's line the value is flagged as possibly incomplete, never shown as certain."""
+    words = [_w(100, 100, "Plot"), _w(170, 100, "No:"), _w(420, 100, "aaa", 0.55), _w(520, 100, "123"),
+             _w(100, 160, "Building"), _w(230, 160, "Name:"), _w(520, 160, "Tower"), _w(620, 160, "B2", 0.9),
+             _w(100, 220, "Property"), _w(230, 220, "Type:"), _w(520, 220, "New", 0.7), _w(590, 220, "Villa")]
+    got = _rows(words)
+    assert got["plot_no"]["value"] == "123"
+    assert "Unclear marks" in got["plot_no"]["note"] and got["plot_no"]["low_confidence"]
+    assert got["building_name"]["value"] == "Tower B2"  # short capitalised / digit words are kept
+    assert got["property_type"]["value"] == "New Villa" and "Unclear" not in got["property_type"]["note"]
+
+
+def test_one_word_label_needs_its_colon_or_leader():
+    words = [_w(100, 100, "Owners"), _w(220, 100, "numbers"), _w(330, 100, "and"), _w(390, 100, "their"),
+             _w(100, 130, "shares:"), _w(500, 103, "SAMPLE"), _w(620, 103, "OWNERLY"),
+             _w(100, 200, "Community:"), _w(500, 200, "Sample"), _w(600, 200, "Bay"),
+             _w(100, 260, "Location", wd=110), _w(230, 255, "_Sample_Gardens", 0.9)]
+    got = _rows(words)
+    assert "owner_name" not in got  # "Owners" alone is not the label here
+    assert got["location"]["value"] == "Sample Bay"
+
+
+def test_trailing_slash_is_not_part_of_a_value():
+    from app.ocr.parsers import _clean_value
+
+    assert _clean_value("building_name", "ABC 123 /") == "ABC 123"
