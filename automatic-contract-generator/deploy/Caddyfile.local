@@ -1,0 +1,13 @@
+# Same-Wi-Fi HTTPS for the Windows host (phone access option A). No outside service.
+# Caddy makes its own small certificate authority on this computer ("tls internal"); the iPhone
+# trusts it once (docs/WINDOWS.md). Replace 192.168.1.50 with the host's fixed Wi-Fi address,
+# and use the same address in PUBLIC_URL (https://192.168.1.50).
+#   caddy run --config deploy\Caddyfile.local
+https://192.168.1.50 {
+	tls internal
+	encode gzip
+	request_body {
+		max_size 100MB
+	}
+	reverse_proxy 127.0.0.1:8000
+}

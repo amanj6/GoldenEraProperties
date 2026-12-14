@@ -91,6 +91,21 @@ jobs:
       - name: OCR check command
         working-directory: automatic-contract-generator/backend
         run: python -m app.cli check-ocr
+      - name: Windows scripts parse, and the app starts with "serve"
+        shell: pwsh
+        working-directory: automatic-contract-generator
+        run: |
+          foreach ($f in "scripts/setup-windows.ps1", "scripts/setup-ocr.ps1") {
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs) | Out-Null
+            if ($errs) { $errs; exit 1 }
+          }
+          $env:ENV_FILE = "none"; $env:APP_ENV = "development"; $env:DATA_DIR = "$env:RUNNER_TEMP\servetest"; $env:PORT = "8077"
+          $p = Start-Process python -ArgumentList "-m","app.cli","serve" -WorkingDirectory backend -PassThru -NoNewWindow
+          $ok = $false
+          foreach ($i in 1..60) { try { Invoke-RestMethod http://127.0.0.1:8077/api/health | Out-Null; $ok = $true; break } catch { Start-Sleep -Milliseconds 500 } }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { Write-Error "serve didn't answer"; exit 1 }
 
   frontend:
     name: Frontend (tests and build)
