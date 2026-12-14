@@ -141,3 +141,34 @@ def test_id_read_with_enhancement_on_and_off(make_client, kind, enhance):
     want = {"tenant_eid": "784-1990-0000002-2", "tenant_name": "Sample Q Tenantson"}
     assert all(got.get(k) == v for k, v in want.items() if k in got), got  # nothing wrong
     assert got.get("tenant_eid") == want["tenant_eid"]
+
+
+def _word_crop(parts):
+    img = Image.new("L", (40 + 40 * sum(len(t) for t, _ in parts), 60), 255)
+    d = ImageDraw.Draw(img)
+    x = 10
+    for t, grey in parts:
+        d.text((x, 8), t, fill=grey, font=_font(40))
+        x += int(_font(40).getlength(t))
+    return np.asarray(img)
+
+
+@pytest.mark.parametrize("parts,mixed", [
+    ([("Tenantson", 0), ("LEASE", 210)], True),  # value + watermark joined into one word
+    ([("Tenantson", 0)], False),
+    ([("Tenantson", 175)], False),  # faint all over: flagged as faint, not mixed
+    ([("Tenant", 40), ("son", 110)], False),  # two dark-ish greys
+])
+def test_word_mixing_dark_and_pale_print_is_detected(parts, mixed):
+    from app.ocr.worker import _mixed_ink
+
+    assert _mixed_ink(_word_crop(parts)) is mixed
+
+
+def test_mixed_value_is_flagged_not_trimmed():
+    from app.ocr.parsers import _box_suggestions
+
+    boxed = {"fields": {"tenant_name": {"text": "Sample Q. TenantsonLEASE", "conf": 0.45, "mixed": True}}}
+    s = _box_suggestions(boxed, 1, "doc", "ocr")[0]
+    assert s["value"] == "Sample Q. TenantsonLEASE"  # shown as read, never cut by guesswork
+    assert "background print" in s["note"] and s["confidence"] < 0.6

@@ -5,13 +5,16 @@
     python bench/ocr_compare.py --no-paddle  # Tesseract only
 
 Pipelines, all through the app's own reading and field-matching code:
-  A  the file as uploaded, read by Tesseract (how photos were read before the photo editor)
-  B  the photo editor's processing (suggested edges, straightening, gentle enhancement), then Tesseract
-  C  the same processed image as B, read by PaddleOCR (PP-OCRv6 Medium for English;
-     PP-OCRv5 Arabic for "Arabic and English")
-  S  as C with PP-OCRv6 Small, English only: a lighter reference, not a candidate default
-B and C get the identical processed image, so B vs C compares the engines alone. PDFs skip the
-editor, so for them B is the same as A.
+  A   the file as uploaded, read by Tesseract (how photos were read before the photo editor)
+  B0  the photo editor with enhancement OFF (suggested edges, straightening only), then Tesseract
+  B   the photo editor with Gentle enhancement, then Tesseract
+  C0  the same image as B0, read by PaddleOCR (PP-OCRv6 Medium for English; PP-OCRv5 Arabic for
+      "Arabic and English")
+  C   the same image as B, read by PaddleOCR
+  S   as C with PP-OCRv6 Small, English only: a lighter reference, not a candidate default
+B0/C0 and B/C get identical images, so each pair compares the engines alone; B0 vs B (and C0 vs C)
+shows what the enhancement does. PDFs skip the editor: for them B0 = B = A and C0 = C.
+Results are reported separately for PDFs, scans and photos.
 
 Prints a short report with no personal data (all documents are invented) and saves the details
 as JSON in data/bench/. Nothing is sent anywhere.
@@ -374,7 +377,7 @@ def score(doc: dict, sugg: list[dict], arabic: list[str]) -> dict:
     return out
 
 
-def prepare(content: bytes) -> tuple[bytes, bool, float]:
+def prepare(content: bytes, enhance: str = "gentle") -> tuple[bytes, bool, float]:
     """What the photo editor does when the person presses "Use this" with the suggested edges."""
     from app import config
     from app.ocr import scan
@@ -382,7 +385,7 @@ def prepare(content: bytes) -> tuple[bytes, bool, float]:
     t = time.perf_counter()
     img = scan.load(content, config.settings.max_image_pixels)
     corners, found = scan.suggest_corners(img)
-    out = scan.process(img, corners if found else scan.FULL, 0, 0.0, "gentle")
+    out = scan.process(img, corners if found else scan.FULL, 0, 0.0, enhance)
     return scan.png(out), found, time.perf_counter() - t
 
 
@@ -496,7 +499,7 @@ def main() -> int:
     from app.ocr import engines, paddle_client
 
     paddle_ok = not args.no_paddle and engines.paddle_status()[0]
-    pipes = ["A", "B"] + (["C"] if paddle_ok else [])
+    pipes = ["A", "B0", "B"] + (["C0", "C"] if paddle_ok else [])
     small_ok = paddle_ok and not args.no_small and (models_dir / "official_models" / "PP-OCRv6_small_rec_onnx").exists()
     if small_ok:
         pipes.append("S")
@@ -513,15 +516,17 @@ def main() -> int:
     for d in docs:
         is_pdf = d["content"][:4] == b"%PDF"
         if is_pdf:
-            prepared[d["name"]] = (d["content"], None, 0.0)
+            prepared[d["name"]] = {"gentle": (d["content"], None, 0.0), "off": (d["content"], None, 0.0)}
         else:
-            prepared[d["name"]] = prepare(d["content"])
-        rows.append(dict(group=d["group"], name=d["name"], lang=d["lang"], pages=d["pages"], pdf=is_pdf,
-                         edges_found=prepared[d["name"]][1], editor_s=round(prepared[d["name"]][2], 2), results={}))
+            prepared[d["name"]] = {"gentle": prepare(d["content"]), "off": prepare(d["content"], "off")}
+        g = prepared[d["name"]]["gentle"]
+        kind = "PDF" if is_pdf else ("photo" if "photo" in d["name"] else "scan")
+        rows.append(dict(group=d["group"], name=d["name"], lang=d["lang"], pages=d["pages"], pdf=is_pdf, kind=kind,
+                         edges_found=g[1], editor_s=round(g[2], 2), results={}))
 
     warmups = {}
     for p in pipes:
-        if p in ("C", "S"):
+        if p in ("C0", "C", "S"):
             paddle_client.stop()
             if p == "S":
                 os.environ["OCR_PADDLE_EN_MODELS"] = "PP-OCRv6_small_det,PP-OCRv6_small_rec"
@@ -530,21 +535,24 @@ def main() -> int:
         for lang in ("en", "ar_en"):
             if p == "S" and lang != "en":
                 continue
-            if p in ("C", "S"):
+            if p in ("C0", "C", "S"):
                 paddle_client.stop()  # one language loaded at a time, as in the app
                 warmups[f"{p} {lang}"] = warm(lang)
             for d, row in zip(docs, rows):
                 if d["lang"] != lang:
                     continue
+                if row["pdf"] and p in ("B0", "B"):
+                    row["results"][p] = row["results"].get("A")
+                    continue
+                if row["pdf"] and p == "C" and "C0" in row["results"]:
+                    row["results"]["C"] = row["results"]["C0"]
+                    continue
+                enh = "off" if p in ("B0", "C0") else "gentle"
                 if p == "A":
                     content, engine = d["content"], "tesseract"
-                elif p == "B":
-                    if row["pdf"]:
-                        row["results"]["B"] = row["results"].get("A")
-                        continue
-                    content, engine = prepared[d["name"]][0], "tesseract"
                 else:
-                    content, engine = prepared[d["name"]][0], "paddle"
+                    content = prepared[d["name"]][enh][0]
+                    engine = "tesseract" if p.startswith("B") else "paddle"
                 r = read(d, content, engine)
                 if engine == "paddle" and r.get("engine") != "paddle" and "failed" not in r:
                     r = dict(failed="PaddleOCR wasn't used: " + r.get("note", ""), seconds=r["seconds"], peak_mb=r["peak_mb"])
@@ -560,6 +568,18 @@ def main() -> int:
 
     print("\n## Results (made-up documents)\n")
     print(fmt_table(rows, pipes))
+    print("\n## Totals by kind of document\n")
+    print("| Kind | Pipeline | right | wrong | missed | extra | s per page (median) |\n|---|---|---|---|---|---|---|")
+    for kind in ("PDF", "scan", "photo"):
+        for p in pipes:
+            res = [(r, r["results"][p]) for r in rows if r["kind"] == kind and r["results"].get(p)
+                   and "failed" not in r["results"][p]]
+            if not res:
+                continue
+            print(f"| {kind} | {p} | {sum(x['right'] for _, x in res)}/{sum(x['expected'] for _, x in res)} | "
+                  f"{sum(len(x['wrong']) for _, x in res)} | {sum(len(x['missed']) for _, x in res)} | "
+                  f"{sum(len(x['extra']) for _, x in res)} | "
+                  f"{statistics.median(x['seconds'] / r['pages'] for r, x in res):.1f} |")
     print("\nright = exact value in the right field; wrong = a different value in that field; missed = no value;"
           " extra = a value for a field the document doesn't have.")
     ar_rows = [r for r in rows if any("arabic_lines" in (x or {}) for x in r["results"].values())]
@@ -571,10 +591,12 @@ def main() -> int:
             if res:
                 print(f"| {p} | {sum(x['arabic_exact'] for x in res)}/{sum(x['arabic_lines'] for x in res)} | "
                       f"{statistics.mean(x['arabic_char_acc'] for x in res):.1%} |")
-    if "C" in pipes:
-        print("\n## Where one engine did worse (B Tesseract vs C PaddleOCR, same processed image)\n")
+    for tb, tc in (("B0", "C0"), ("B", "C")):
+        if tc not in pipes:
+            continue
+        print(f"\n## Where one engine did worse ({tb} Tesseract vs {tc} PaddleOCR, same processed image)\n")
         for r in rows:
-            b, c = r["results"].get("B"), r["results"].get("C")
+            b, c = r["results"].get(tb), r["results"].get(tc)
             if not b or not c or "failed" in b or "failed" in c:
                 continue
             bw = set(b["wrong"] + b["missed"])

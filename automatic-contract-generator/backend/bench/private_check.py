@@ -122,7 +122,7 @@ def main() -> int:
     from app.ocr import engines, paddle_client, parsers
     from app.ocr.extract import run_extraction
 
-    pipes = ["A", "B"] + (["C"] if not args.no_paddle and engines.paddle_status()[0] else [])
+    pipes = ["A", "B0", "B"] + (["C0", "C"] if not args.no_paddle and engines.paddle_status()[0] else [])
     ref_all = json.loads(Path(args.reference).read_text()).get(args.key, {}) if args.reference else {}
     src = pymupdf.open(args.pdf)
     acc: dict = {}
@@ -153,9 +153,10 @@ def main() -> int:
                 oc.page_image(pdf, 0, 300).save(buf, "JPEG", quality=90)
                 variants = {"supplied": buf.getvalue(), "photo": oc.as_photo(oc.page_image(pdf, 0, 220), 500 + n, 3200)}
             for v, content in variants.items():
-                prepared = oc.prepare(content)[0]
+                prep = {"gentle": oc.prepare(content)[0], "off": oc.prepare(content, "off")[0]}
                 for p in pipes:
-                    runs.append((v, p, content if p == "A" else prepared, "paddle" if p == "C" else "tesseract"))
+                    img = content if p == "A" else prep["off" if p in ("B0", "C0") else "gentle"]
+                    runs.append((v, p, img, "paddle" if p.startswith("C") else "tesseract"))
             print(f"page {n}: {'digital text' if digital else 'scan (no digital text)'}; "
                   f"{'hand-checked reference: ' + str(len(ref)) + ' fields' if ref else 'no reference'}", flush=True)
             for v, p, content, engine in runs:

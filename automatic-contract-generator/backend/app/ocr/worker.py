@@ -197,6 +197,27 @@ def _tesseract_ok() -> bool:
     return shutil.which(TESSERACT) is not None
 
 
+def _mixed_ink(crop) -> bool:
+    """True when one OCR word holds dark letters AND a separate run of only-pale letters (the
+    engine joined a value and a watermark into one word). Such a word is never cut apart here:
+    where the value ends would be a guess. The form reader flags it for review instead."""
+    import numpy as np
+
+    if crop.size == 0 or crop.shape[1] < 8:
+        return False
+    cols = crop.min(axis=0).astype(int)
+    dark = cols <= 120
+    pale = (cols >= 150) & (cols <= 235)  # some ink in the column, but only pale ink
+    if dark.sum() < 3 or pale.sum() < 3:
+        return False
+    # A run of pale-only columns at least ~ one letter wide, apart from the dark ones.
+    run = best = 0
+    for p in pale:
+        run = run + 1 if p else 0
+        best = max(best, run)
+    return best >= max(4, crop.shape[0] // 3) and int(cols[dark].mean()) + 70 <= int(cols[pale].mean())
+
+
 def _with_ink(img, words: list) -> list:
     """Add how dark each word's ink is (0 black .. 255 white: the 10th-percentile grey inside its box)
     as a 7th item. The form reader uses it to tell a pale watermark behind a value from the value,
@@ -210,7 +231,7 @@ def _with_ink(img, words: list) -> list:
         x0, y0, x1, y1 = (int(round(v)) for v in wd[:4])
         crop = arr[max(0, y0):min(h, y1 + 1), max(0, x0):min(w, x1 + 1)]
         ink = int(np.percentile(crop, 10)) if crop.size else 0
-        out.append(list(wd[:6]) + [ink])
+        out.append(list(wd[:6]) + [ink, int(_mixed_ink(crop))])
     return out
 
 

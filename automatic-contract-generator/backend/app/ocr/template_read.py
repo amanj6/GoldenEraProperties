@@ -307,9 +307,12 @@ def read_page(page: dict, tmap: TemplateMap = CURRENT) -> dict | None:
         vw = _value_words(words, printed, glyphs, fit, box, method)
         if vw:
             faint = all(len(w) > 6 and w[6] >= FAINT_INK for w in vw)
+            # Dark and pale print joined into one word, or a faint value read together with
+            # paler print: can't be separated safely, so it is shown for review, not trimmed.
+            mixed = any(len(w) > 7 and w[7] for w in vw)
             conf = min(float(w[5]) for w in vw)
-            fields[key] = {"text": " ".join(w[4] for w in vw), "conf": min(conf, 0.45) if faint else conf,
-                           **({"faint": True} if faint else {})}
+            fields[key] = {"text": " ".join(w[4] for w in vw), "conf": min(conf, 0.45) if faint or mixed else conf,
+                           **({"faint": True} if faint else {}), **({"mixed": True} if mixed else {})}
     if ti == 2:
         lines = []
         for i, box in enumerate(tmap.additional_terms):

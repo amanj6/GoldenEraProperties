@@ -421,6 +421,9 @@ def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list
             note = (note + " " if note else "") + "Read from a photo or scan: check it against the document."
         if v.get("faint"):
             note = (note + " " if note else "") + "Printed faintly: check every character against the document."
+        if v.get("mixed"):
+            note = (note + " " if note else "") + ("Part of this may be faint background print (such as a watermark)"
+                                                   " read together with the value: check where the value ends.")
         if value in (None, ""):
             if ocr and v["conf"] < 0.6 and not v.get("faint"):
                 continue  # OCR noise in an empty box, not a value
