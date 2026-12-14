@@ -27,6 +27,8 @@ DEFAULT_SETTINGS = {
     "contract_date_default": "blank",  # blank | today
     "page3_mode_default": "note",  # note | lines | blank
     "keep_uploads": False,  # long-term attachment storage is not offered in this version
+    "ocr_engine": "auto",  # Advanced: auto (the server's default) | tesseract | paddle
+    "ocr_language": "en",  # en | ar_en: the reading option last used
 }
 
 
@@ -352,6 +354,10 @@ def write_settings(body: dict, user: User = Depends(auth.current_user), db: Sess
         cur["contract_date_default"] = body["contract_date_default"]
     if body.get("page3_mode_default") in ("note", "lines", "blank"):
         cur["page3_mode_default"] = body["page3_mode_default"]
+    if body.get("ocr_engine") in ("auto", "tesseract", "paddle"):
+        cur["ocr_engine"] = body["ocr_engine"]
+    if body.get("ocr_language") in ("en", "ar_en"):
+        cur["ocr_language"] = body["ocr_language"]
     cur["keep_uploads"] = False
     row = db.get(UserSettings, user.id)
     if row is None:

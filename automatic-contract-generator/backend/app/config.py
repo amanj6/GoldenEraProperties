@@ -49,6 +49,17 @@ class Settings:
     max_image_pixels: int = field(default_factory=lambda: _int("MAX_IMAGE_PIXELS", 40_000_000))
     tesseract_cmd: str = field(default_factory=lambda: os.environ.get("TESSERACT_CMD", "tesseract"))
     ocr_timeout_s: int = field(default_factory=lambda: _int("OCR_TIMEOUT_S", 60))
+    # Reading engines. Tesseract is the initial default; PaddleOCR is optional (scripts/setup-ocr) and
+    # can be switched off here without a code change if it causes problems.
+    ocr_default_engine: str = field(default_factory=lambda: os.environ.get("OCR_DEFAULT_ENGINE", "tesseract"))
+    ocr_paddle_enabled: bool = field(default_factory=lambda: _bool("OCR_PADDLE_ENABLED", False))
+    # Python interpreter of the separate environment PaddleOCR is installed in (empty: this one).
+    ocr_paddle_python: str = field(default_factory=lambda: os.environ.get("OCR_PADDLE_PYTHON", ""))
+    ocr_models_dir: Path = field(
+        default_factory=lambda: Path(os.environ.get("OCR_MODELS_DIR", str(BASE_DIR.parent.parent / "data" / "ocr-models")))
+    )
+    # PaddleOCR frees its memory after this many idle minutes.
+    ocr_idle_minutes: int = field(default_factory=lambda: _int("OCR_IDLE_MINUTES", 10))
     # Email (password reset). Optional; without it, see README "Password reset".
     smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
     smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 587))

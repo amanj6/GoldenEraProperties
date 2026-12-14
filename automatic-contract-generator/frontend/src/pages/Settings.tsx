@@ -64,7 +64,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
       const json = JSON.parse(await file.text());
       const r = await api.post("/api/account/import", json);
       const c = r.restored;
-      toast({ text: `Restored ${c.people} people, ${c.properties} properties, ${c.drafts} drafts, ${c.saved_clauses} clauses.` });
+      toast({ text: `Restored ${c.people} people, ${c.properties} properties, ${c.drafts} drafts, ${c.saved_clauses} clauses.`, info: true });
     } catch (e) {
       toast({ text: e instanceof SyntaxError ? "That file isn't a backup file." : errorText(e), bad: true });
     }
@@ -256,6 +256,33 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
           </div>
           <p className="small muted">Dates are always shown as DD/MM/YYYY and amounts in AED.</p>
         </div>
+      )}
+
+      {prefs && (
+        <details className="card">
+          <summary>
+            <strong>Advanced: reading engine</strong>
+          </summary>
+          <div className="stack" style={{ marginTop: 10 }}>
+            <p className="small muted" style={{ margin: 0 }}>
+              Which program reads photos and scans on this computer. Only one runs for each document. Digital PDFs are read directly either way.
+            </p>
+            <Choice
+              name="eng"
+              label="Reading engine"
+              value={prefs.ocr_engine || "auto"}
+              onChange={(v) => savePrefs({ ...prefs, ocr_engine: v })}
+              options={[
+                { value: "auto", label: `Automatic (this computer's default: ${status?.ocr?.default === "paddle" ? "PaddleOCR" : "Tesseract"})` },
+                { value: "tesseract", label: `Tesseract${status?.ocr?.tesseract === false ? " (not installed)" : ""}` },
+                { value: "paddle", label: `PaddleOCR${status?.ocr && !status.ocr.paddle ? " (not available here)" : ""}` },
+              ]}
+            />
+            {status?.ocr && !status.ocr.paddle && prefs.ocr_engine === "paddle" && (
+              <div className="notice warn small">{status.ocr.paddle_note} Documents will be read with Tesseract until it's set up.</div>
+            )}
+          </div>
+        </details>
       )}
 
       <div className="card stack">

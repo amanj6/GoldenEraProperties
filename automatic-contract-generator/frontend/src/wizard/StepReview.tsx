@@ -141,7 +141,7 @@ function Downloads({ rv, final }: { rv: Review; final: boolean }) {
       }
     } else {
       saveBlob(ready.file, ready.file.name);
-      toast({ text: "This browser can't share files directly, so the file was downloaded. Attach it in your email app." });
+      toast({ text: "This browser can't share files directly, so the file was downloaded. Attach it in your email app.", info: true });
     }
   }
 

@@ -30,10 +30,20 @@ class UploadRejected(Exception):
     pass
 
 
+_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif"}
+
+HEIC_MESSAGE = ("This is an iPhone HEIC photo, which can't be read here. Either: on the iPhone, choose the photo "
+                "with 'Take photo' or from Photos in this app (it's converted automatically), or set Settings > "
+                "Camera > Formats > Most Compatible; or on Windows, open it in Photos and use Save as / Export "
+                "as JPEG, then upload the JPEG.")
+
+
 def sniff(head: bytes) -> str | None:
     for sig, kind in SIGNATURES.items():
         if head.startswith(sig):
             return kind
+    if head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
+        return "heic"
     return None
 
 
@@ -44,12 +54,11 @@ def check_upload(content: bytes, declared_name: str) -> str:
     if len(content) > s.max_upload_mb * 1024 * 1024:
         raise UploadRejected(f"The file is larger than {s.max_upload_mb} MB. Use a smaller photo or fewer pages.")
     kind = sniff(content[:16])
+    if kind == "heic" or (kind is None and (declared_name or "").lower().endswith((".heic", ".heif"))):
+        raise UploadRejected(HEIC_MESSAGE)
     if kind is None:
-        lower = (declared_name or "").lower()
-        if lower.endswith((".heic", ".heif")):
-            raise UploadRejected("HEIC photos aren't supported. On iPhone, use 'Take photo' in this app, or set "
-                                 "Camera > Formats > Most Compatible.")
-        raise UploadRejected("Only PDF, JPEG and PNG files are accepted.")
+        raise UploadRejected("Only PDF, JPEG and PNG files are accepted. Save the file as PDF or JPEG, or take a "
+                             "photo instead.")
     if kind == "pdf" and b"/JavaScript" in content[:2_000_000] and b"/OpenAction" in content[:2_000_000]:
         raise UploadRejected("This PDF contains active content and was refused. Print it to a new PDF or take a photo.")
     return kind
@@ -61,7 +70,7 @@ def safe_display_name(name: str) -> str:
     return cleaned[:80]
 
 
-def run_extraction(content: bytes, kind: str, hint: str = "") -> dict:
+def run_extraction(content: bytes, kind: str, hint: str = "", lang: str = "en", engine: str = "tesseract") -> dict:
     s = config.settings
     tmp = s.tmp_dir / f"up-{secrets.token_hex(12)}.{ 'pdf' if kind == 'pdf' else 'img'}"
     try:
@@ -82,6 +91,7 @@ def run_extraction(content: bytes, kind: str, hint: str = "") -> dict:
             # pytesseract's own scratch images go to the app's private (0700) temp folder.
             "TMPDIR": str(s.tmp_dir),
             "PYTHONPATH": str(Path(config.BASE_DIR).parent),
+            "OCR_LANG": lang if lang in ("en", "ar_en") else "en",
         }
         if "TESSDATA_PREFIX" in os.environ:
             env["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]

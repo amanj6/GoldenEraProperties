@@ -12,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config
 from .db import migrate
-from .routers import auth_routes, drafts, library
+from .ocr import hold
+from .routers import auth_routes, drafts, library, scans
 
 log = logging.getLogger("contracts")
 STATIC_DIR = Path(config.BASE_DIR).parent.parent / "frontend" / "dist"
@@ -32,6 +33,7 @@ async def lifespan(_app: FastAPI):
             f.unlink()
         except OSError:
             pass
+    hold.sweep(0)  # originals held for editing/retry never outlive a restart
     yield
 
 
@@ -81,6 +83,7 @@ def _origin(url: str) -> str:
 app.include_router(auth_routes.router)
 app.include_router(library.router)
 app.include_router(drafts.router)
+app.include_router(scans.router)
 
 
 @app.get("/api/health")

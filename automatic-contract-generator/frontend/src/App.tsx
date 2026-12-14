@@ -14,6 +14,7 @@ export interface Status {
   mfa_pending: boolean;
   csrf_token: string | null;
   ocr_available: boolean;
+  ocr?: { default: string; tesseract: boolean; paddle: boolean; paddle_note: string };
   secure_origin: boolean;
   production: boolean;
   email_reset?: boolean;
