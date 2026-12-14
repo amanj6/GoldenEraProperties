@@ -122,7 +122,7 @@ def form_values(data: dict) -> dict[str, str]:
         if not domain.is_field_relevant(data, f.key):
             vals[f.key] = ""
             continue
-        vals[f.key] = domain.display_value(f.key, domain.field_value(data, f.key))
+        vals[f.key] = domain.field_display(data, f.key)
     return vals
 
 

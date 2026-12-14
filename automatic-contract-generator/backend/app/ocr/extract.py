@@ -61,7 +61,7 @@ def safe_display_name(name: str) -> str:
     return cleaned[:80]
 
 
-def run_extraction(content: bytes, kind: str) -> dict:
+def run_extraction(content: bytes, kind: str, hint: str = "") -> dict:
     s = config.settings
     tmp = s.tmp_dir / f"up-{secrets.token_hex(12)}.{ 'pdf' if kind == 'pdf' else 'img'}"
     try:
@@ -87,8 +87,8 @@ def run_extraction(content: bytes, kind: str) -> dict:
             env["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "app.ocr.worker", str(tmp), "pdf" if kind == "pdf" else "image"],
-                capture_output=True, timeout=s.ocr_timeout_s * (s.max_pdf_pages if kind == "pdf" else 2) + 30,
+                [sys.executable, "-m", "app.ocr.worker", str(tmp), "pdf" if kind == "pdf" else "image", hint],
+                capture_output=True, timeout=s.ocr_timeout_s * (s.max_pdf_pages if kind == "pdf" else 2) * 2 + 30,
                 env=env, cwd=str(Path(config.BASE_DIR).parent),
             )
         except subprocess.TimeoutExpired:

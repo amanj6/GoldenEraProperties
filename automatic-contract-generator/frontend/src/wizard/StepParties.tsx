@@ -1,3 +1,4 @@
+import { IdTypePicker } from "../components/IdType";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { Choice, errorText, Modal, OverwriteList, useConfirm, useToast } from "../components/ui";
@@ -73,7 +74,11 @@ function SaveAsPerson({ role, onSaved }: { role: Role; onSaved: () => void }) {
   const kind = role === "owner" ? "person" : draft.data.parties[`${role}_kind` as "lessor_kind"];
   const initial = {
     kind,
-    data: { name: f("name"), emirates_id: f("eid"), email: f("email"), phone: f("phone"), licence_no: f("licence_no"), licensing_authority: f("licensing_authority") },
+    data: { name: f("name"), emirates_id: f("eid"),
+      ...(role === "owner" ? {} : { id_type: (draft.data.parties as any)[`${role}_id_type`] || "emirates_id",
+        id_doc: (draft.data.parties as any)[`${role}_id_doc`] || "passport",
+        id_country: (draft.data.parties as any)[`${role}_id_country`] || "" }),
+      email: f("email"), phone: f("phone"), licence_no: f("licence_no"), licensing_authority: f("licensing_authority") },
   };
   return (
     <>
@@ -136,9 +141,26 @@ export default function StepParties() {
           disabled={role === "lessor" && same === true}
           help={role === "lessor" && same === true ? "Same as the owner's name (change the answer above to edit separately)." : undefined}
         />
+        <div style={{ gridColumn: "1 / -1" }}>
+          <IdTypePicker
+            name={role}
+            value={{
+              type: p[`${role}_id_type`] || "emirates_id",
+              doc: p[`${role}_id_doc`] || "passport",
+              country: p[`${role}_id_country`] || "",
+            }}
+            onChange={(v) =>
+              update((d) => {
+                d.parties[`${role}_id_type`] = v.type;
+                d.parties[`${role}_id_doc`] = v.doc;
+                d.parties[`${role}_id_country`] = v.country;
+              })
+            }
+          />
+        </div>
         <FieldInput
           fkey={`${role}_eid`}
-          label={company ? "Emirates ID of the signatory (if used)" : undefined}
+          label={company ? (p[`${role}_id_type`] === "other" ? "Passport / ID no. of the signatory (if used)" : "Emirates ID of the signatory (if used)") : undefined}
         />
         {company && <FieldInput fkey={`${role}_licence_no`} />}
         {company && <FieldInput fkey={`${role}_licensing_authority`} />}

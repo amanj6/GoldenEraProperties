@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+import { IdTypePicker, type IdKind } from "../components/IdType";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { Choice, errorText, Modal, useConfirm, useToast } from "../components/ui";
@@ -5,7 +7,7 @@ import type { PersonProfile } from "../types";
 
 const PERSON_FIELDS: { key: string; label: string; type?: string; companyOnly?: boolean; personOnly?: boolean; hint?: string }[] = [
   { key: "name", label: "Full name (as on the ID / licence)" },
-  { key: "emirates_id", label: "Emirates ID", hint: "784-YYYY-NNNNNNN-N. For a company, the signatory's ID if you use one." },
+  { key: "emirates_id", label: "ID number", hint: "For a company, the signatory's ID if you use one." },
   { key: "licence_no", label: "Trade licence no.", companyOnly: true },
   { key: "licensing_authority", label: "Licensing authority", companyOnly: true },
   { key: "email", label: "Email", type: "email" },
@@ -53,17 +55,33 @@ export function PersonForm({
         ]}
       />
       {PERSON_FIELDS.filter((f) => !(f.companyOnly && kind !== "company")).map((f) => (
-        <label className="field" key={f.key}>
-          <span className="lbl">{kind === "company" && f.key === "name" ? "Company name (as on the licence)" : f.label}</span>
+        <Fragment key={f.key}>
+        {f.key === "emirates_id" && (
+          <IdTypePicker
+            name="person"
+            value={{ type: (data.id_type as IdKind) || "emirates_id", doc: (data.id_doc as any) || "passport", country: data.id_country || "" }}
+            onChange={(v) => setData({ ...data, id_type: v.type, id_doc: v.doc, id_country: v.country })}
+          />
+        )}
+        <label className="field">
+          <span className="lbl">
+            {kind === "company" && f.key === "name"
+              ? "Company name (as on the licence)"
+              : f.key === "emirates_id"
+                ? data.id_type === "other" ? "Passport / ID number" : "Emirates ID number"
+                : f.label}
+          </span>
           <input
             type={f.type || "text"}
             className={errs[f.key] ? "invalid" : ""}
             value={data[f.key] || ""}
             onChange={(e) => setData({ ...data, [f.key]: e.target.value })}
           />
+          {f.key === "emirates_id" && data.id_type !== "other" && <div className="help">784-YYYY-NNNNNNN-N</div>}
           {f.hint && <div className="help">{f.hint}</div>}
           {errs[f.key] && <div className="err">{errs[f.key]}</div>}
         </label>
+        </Fragment>
       ))}
       {err && <div className="notice bad">{err}</div>}
       <p className="small muted">

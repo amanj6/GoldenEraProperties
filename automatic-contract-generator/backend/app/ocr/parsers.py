@@ -15,11 +15,12 @@ import uuid
 from datetime import date
 
 from .. import domain
+from . import mrz as mrzlib
 from .template_read import read_page
 
 DOC_TYPES = {
     "emirates_id": "Emirates ID",
-    "passport": "Passport",
+    "passport": "Passport or ID card (other country)",
     "title_deed": "Title deed",
     "ejari": "Ejari certificate",
     "tenancy_contract": "Earlier tenancy contract",
@@ -72,8 +73,24 @@ def parse_money(text: str) -> int | None:
         return None
 
 
+_DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "I": "1", "l": "1", "|": "1", "S": "5",
+                            "s": "5", "B": "8", "Z": "2", "G": "6"})
+
+
 def normalise_eid(text: str) -> str | None:
     m = EID_RE.search(text)
+    if not m:
+        # Separators misread or a stray space inside a group: take the 15 digits that follow 784.
+        run = re.search(r"7\s?[8B]\s?[4A](?:[\s\-.]*[\dOoQDIl|SsBZG]){12}", text)
+        if run:
+            digits = re.sub(r"\D", "", run.group(0).replace("B", "8").replace("A", "4").translate(_DIGIT_FIX))
+            if len(digits) == 15 and digits.startswith("784"):
+                return f"{digits[:3]}-{digits[3:7]}-{digits[7:14]}-{digits[14]}"
+        # OCR often reads 0 as O, 1 as I or l, 5 as S... inside the number: fix only within a run
+        # that starts like an Emirates ID.
+        run = re.search(r"7\s?[8B]\s?[4A][\dOoQDIl|SsBZG\s\-.]{12,22}", text)
+        if run:
+            m = EID_RE.search(run.group(0).replace("B", "8", 1).translate(_DIGIT_FIX).replace("A", "4"))
     return "-".join(m.groups()) if m else None
 
 
@@ -136,9 +153,11 @@ LABELS: dict[str, list[tuple[str, str]]] = {
 
 
 def _role_labels(role: str, doc_type: str) -> list[tuple[str, str]]:
+    target = {"owner": "owner_name", "lessor": "lessor_name", "tenant": "tenant_name"}[role]
     if doc_type == "emirates_id":
-        target = {"owner": "owner_name", "lessor": "lessor_name", "tenant": "tenant_name"}[role]
-        return [(r"name", target)]
+        return [(r"(?:full\s*)?name", target)]
+    if doc_type == "passport":
+        return [(r"(?:full\s*)?name|name\s*of\s*holder", target)]
     if doc_type == "trade_licence":
         if role == "owner":
             return [(r"(?:trade|company|business)\s*name", "owner_name")]
@@ -150,8 +169,13 @@ def _role_labels(role: str, doc_type: str) -> list[tuple[str, str]]:
     return []
 
 
+def english(text: str) -> str:
+    """Keep English (Latin-script) text only: Arabic and other scripts are removed."""
+    return re.sub(r"\s{2,}", " ", re.sub(r"[^\x00-\u024F\u2010-\u2027]", " ", text or "")).strip()
+
+
 def _clean_value(field: str, raw: str):
-    raw = raw.strip(" :.-|\t")
+    raw = english(raw).strip(" :.-|\t")
     if not raw:
         return None
     f = domain.FIELD_BY_KEY[field]
@@ -177,6 +201,11 @@ def _clean_value(field: str, raw: str):
     if f.kind == "digits":
         m = re.search(r"[A-Za-z0-9][A-Za-z0-9\-/ ]*[A-Za-z0-9]|\d", raw)
         return m.group(0).strip() if m else None
+    if field.endswith("_name"):
+        # A name has letters, isn't another label, and has no digits.
+        if re.search(r"\d", raw) or not re.search(r"[A-Za-z]{2}", raw) or \
+                re.fullmatch(r"(?i)(nationality|date.*|sex|gender|signature|card.*|id.*|number|no\.?)", raw):
+            return None
     # plain text: keep exactly as read (no case changes or translation)
     return raw[:200]
 
@@ -222,8 +251,6 @@ def _match_labels(lines: list[dict], labels: list[tuple[str, str]], page: int, d
                 break
             used.add(sig)
             note = ""
-            if isinstance(value, str) and domain.has_arabic(value):
-                note = "Arabic text: kept as read. The form needs the English version; not translated."
             if domain.FIELD_BY_KEY[key].kind == "date":
                 note = "Read as day/month/year."
             out.append(_sugg(key, value, conf, page, doc_label, src_line, method, note=note))
@@ -247,7 +274,7 @@ def _strip_next_label(raw: str) -> str:
 MATCH_WEIGHT = {"box": 0.95, "mrz": 0.9, "label": 0.8, "pattern": 0.7}
 MATCH_TEXT = {
     "box": "Found in the {field} box of the tenancy form",
-    "mrz": "Read from the passport's machine-readable lines",
+    "mrz": "Read from the machine-readable lines (the <<< rows) of the passport or ID card",
     "label": "Found next to a “{field}” label",
     "pattern": "Looks like a {field}, found on the page (not next to a label)",
 }
@@ -276,17 +303,81 @@ def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="
     }
 
 
-def _mrz_name(lines: list[dict]) -> tuple[str, float, str] | None:
-    for ln in lines:
-        t = ln["text"].replace(" ", "")
-        if t.startswith("P<") and len(t) >= 30 and "<<" in t:
-            body = t[5:]
-            sur, _, given = body.partition("<<")
-            given = given.split("<<")[0]
-            name = " ".join([given.replace("<", " ").strip(), sur.replace("<", " ").strip()]).strip()
-            if name:
-                return name, ln["conf"], ln["text"]
-    return None
+_ID_NO_LABEL = re.compile(
+    r"(?i)\b(?:passport|document|doc\.?|identity\s*card|id\s*card|card|id|national\s*id|personal)\s*"
+    r"(?:no\.?|number|num\.?|#)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9 \-]{3,24}[A-Z0-9])")
+
+
+def _mrz_suggestions(lines: list[dict], role: str, doc_type: str, pno: int, doc_label: str,
+                     method: str) -> tuple[list[dict], bool]:
+    """Name and ID number from the machine-readable lines of a passport or ID card."""
+    texts = [ln["text"] for ln in lines if ln.get("mrz")] or [ln["text"] for ln in lines]
+    m = mrzlib.find(texts)
+    if not m:
+        return [], False
+    out = []
+    snip = m["raw"].replace("\n", " / ")
+    checked = "The printed check digits match." if m["checks_ok"] else \
+        "Some check digits don't match: compare it with the document carefully."
+    name = mrzlib.full_name(m)
+    if name:
+        out.append(_sugg(f"{role}_name", name, 0.95 if m["checks_ok"] else 0.7, pno, doc_label, snip, method,
+                         match="mrz", note="From the machine-readable lines (capitals, no accents). "
+                                           "Check the spelling against the document."))
+    if role in ("lessor", "tenant"):
+        if doc_type == "emirates_id" and m.get("emirates_id"):
+            s = _sugg(f"{role}_eid", m["emirates_id"], 0.95 if m["checks_ok"] else 0.7, pno, doc_label, snip,
+                      method, match="mrz", note=checked)
+            s["id_type"] = "emirates_id"
+            out.append(s)
+        elif doc_type == "passport" and m["number"]:
+            s = _sugg(f"{role}_eid", m["number"], 0.99 if m["number_ok"] else 0.5, pno, doc_label, snip, method,
+                      match="mrz", note=("The number's check digit matches." if m["number_ok"] else
+                                         "The number's check digit doesn't match: compare it with the document."))
+            s.update({"id_type": "other", "id_doc": m["doc"], "id_country": mrzlib.country(m["issuer"])})
+            out.append(s)
+    return out, True
+
+
+def _surname_given(lines: list[dict], role: str, pno: int, doc_label: str, method: str) -> list[dict]:
+    """Passports without readable machine lines: "Surname" and "Given names" labels."""
+    def after(rx):
+        for i, ln in enumerate(lines):
+            m = re.match(rf"(?i)^\s*(?:{rx})\s*[:/]?\s*(.*)$", english(ln["text"]))
+            if m:
+                val = m.group(1).strip() or (english(lines[i + 1]["text"]) if i + 1 < len(lines) else "")
+                if val and not re.search(r"\d", val) and re.search(r"[A-Za-z]{2}", val):
+                    return val, ln["conf"], ln["text"]
+        return None
+    sur, giv = after(r"surname|last\s*name|family\s*name"), after(r"given\s*names?|first\s*names?")
+    if not sur:
+        return []
+    name = " ".join(x for x in [giv[0] if giv else "", sur[0]] if x)
+    conf = min(sur[1], giv[1] if giv else sur[1])
+    return [_sugg(f"{role}_name", name, conf, pno, doc_label, f"{sur[2]} / {giv[2] if giv else ''}", method,
+                  note="Joined from the Surname and Given names boxes: check the order and spelling.")]
+
+
+def _other_id_number(lines: list[dict], role: str, pno: int, doc_label: str, method: str) -> list[dict]:
+    """Passport / ID number next to a label, for documents without machine-readable lines."""
+    is_passport = any("passport" in ln["text"].lower() for ln in lines)
+    for idx, ln in enumerate(lines):
+        m = _ID_NO_LABEL.search(english(ln["text"]))
+        raw, snip, conf = (m.group(1), ln["text"], ln["conf"]) if m else (None, ln["text"], ln["conf"])
+        if not m and re.search(r"(?i)(passport|document|card|id)\s*(no\.?|number)\s*$", ln["text"]) \
+                and idx + 1 < len(lines):
+            raw, snip = lines[idx + 1]["text"], f"{ln['text']} / {lines[idx + 1]['text']}"
+            conf = min(conf, lines[idx + 1]["conf"]) * 0.9
+        if not raw:
+            continue
+        value = english(raw).strip()
+        if domain.other_id_problem(value):
+            continue
+        s = _sugg(f"{role}_eid", value, conf, pno, doc_label, snip, method,
+                  note="Found next to a number label. Choose the document type and country if needed.")
+        s.update({"id_type": "other", "id_doc": "passport" if is_passport else "national_id"})
+        return [s]
+    return []
 
 
 def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list[dict]:
@@ -300,8 +391,6 @@ def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list
         note = ""
         if domain.FIELD_BY_KEY[key].kind == "date":
             note = "Read as day/month/year."
-        if isinstance(value, str) and domain.has_arabic(value):
-            note = "Arabic text: kept as read. The form needs the English version; not translated."
         if method != "pdf-text":
             note = (note + " " if note else "") + "Read from a photo or scan: check it against the document."
         if value in (None, ""):
@@ -324,21 +413,28 @@ def suggestions_for(doc_type: str, role: str | None, extraction: dict, doc_label
         if doc_type in PARTY_DOCS:
             if role not in ROLES:
                 continue
-            out += _match_labels(lines, _role_labels(role, doc_type), pno, doc_label, method)
-            if doc_type == "emirates_id" and role in ("lessor", "tenant"):
-                for ln in lines:
-                    eid = normalise_eid(ln["text"])
-                    if eid:
-                        out.append(_sugg(f"{role}_eid", eid, ln["conf"], pno, doc_label, ln["text"], method,
-                                         match="pattern"))
-                        break
-            if doc_type == "passport":
-                mrz = _mrz_name(lines)
-                if mrz:
-                    name, conf, snip = mrz
-                    out.append(_sugg(f"{role}_name", name, conf, pno, doc_label, snip, method,
-                                     note="From the passport's machine-readable line (capitals, no accents). "
-                                          "Check spelling against the document.", match="mrz"))
+            out += _match_labels([ln for ln in lines if not ln.get("mrz")], _role_labels(role, doc_type), pno,
+                                 doc_label, method)
+            if doc_type in ("emirates_id", "passport"):
+                found, has_mrz = _mrz_suggestions(lines, role, doc_type, pno, doc_label, method)
+                out += found
+                if doc_type == "emirates_id" and role in ("lessor", "tenant"):
+                    for ln in lines:
+                        if ln.get("mrz"):
+                            continue
+                        eid = normalise_eid(ln["text"])
+                        if eid:
+                            s = _sugg(f"{role}_eid", eid, ln["conf"], pno, doc_label, ln["text"], method,
+                                      match="pattern")
+                            s["id_type"] = "emirates_id"
+                            out.append(s)
+                            break
+                plain = [ln for ln in lines if not ln.get("mrz")]
+                if doc_type == "passport" and not any(x["field"] == f"{role}_name" for x in found):
+                    out += _surname_given(plain, role, pno, doc_label, method)
+                if doc_type == "passport" and role in ("lessor", "tenant") and \
+                        not any(x["field"] == f"{role}_eid" for x in found):
+                    out += _other_id_number(plain, role, pno, doc_label, method)
         elif doc_type == "tenancy_contract" and (boxed := read_page(page)) is not None \
                 and any(not k.startswith("_") for k in boxed["fields"]):
             out += _box_suggestions(boxed, pno, doc_label, method)

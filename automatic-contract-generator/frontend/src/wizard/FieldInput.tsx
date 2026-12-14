@@ -2,14 +2,28 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { errorText, OverwriteList, useConfirm, useToast } from "../components/ui";
 import { formatDate, formatMoneyInput, formatValue, hasArabic, parseMoney } from "../format";
-import { FIELD, type Suggestion } from "../types";
+import { ID_DOC_LABEL, otherIdCheck } from "../components/IdType";
+import { FIELD, type DraftData, type Suggestion } from "../types";
 import { useWizard } from "./ctx";
 
-export function clientCheck(key: string, v: any): string | null {
+/** The ID-number field means a passport / foreign ID when the draft says so. */
+export function isOtherId(d: DraftData, key: string): boolean {
+  const f = FIELD[key];
+  return f?.kind === "eid" && !!f.role && (d.parties as any)[`${f.role}_id_type`] === "other";
+}
+
+export function fieldLabel(d: DraftData, key: string): string {
+  const f = FIELD[key];
+  if (isOtherId(d, key)) return `${f.role === "lessor" ? "Lessor" : "Tenant"}'s passport / ID no.`;
+  return f.label;
+}
+
+export function clientCheck(key: string, v: any, otherId = false): string | null {
   if (v === null || v === undefined || v === "") return null;
   const f = FIELD[key];
   if (typeof v === "string" && hasArabic(v))
     return "Arabic text can't be printed into the form yet. Enter the English version exactly as on the document.";
+  if (f.kind === "eid" && otherId) return otherIdCheck(String(v));
   if (f.kind === "eid" && String(v).replace(/\D/g, "").length !== 15) return "An Emirates ID has 15 digits (784-YYYY-NNNNNNN-N).";
   if (f.kind === "email" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) return "That doesn't look like an email address.";
   if (f.kind === "phone" && !/^[+\d][\d\s\-()]{5,24}$/.test(v)) return "Use digits, spaces and an optional leading +.";
@@ -81,7 +95,7 @@ export function SuggestionCard({ s, conflict }: { s: Suggestion; conflict?: bool
   return (
     <div className={"sugg" + (s.low_confidence ? " low" : "") + (conflict ? " conflict" : "")}>
       <div className="row between small">
-        <strong>{f.label}</strong>
+        <strong>{s.id_type === "other" ? `${f.role === "lessor" ? "Lessor" : "Tenant"}'s passport / ID no.` : f.label}</strong>
         <span className="row" style={{ gap: 4 }}>
           {s.unreadable ? <span className="badge bad">couldn't read</span> : s.low_confidence ? <span className="badge warn">check carefully</span> : null}
           {conflict && <span className="badge bad">conflict</span>}
@@ -92,6 +106,15 @@ export function SuggestionCard({ s, conflict }: { s: Suggestion; conflict?: bool
         {s.where ? `${s.where}. ` : ""}
         {s.source}, page {s.page} · {s.read || (s.method === "pdf-text" ? "digital text" : "photo/scan OCR")}
       </div>
+      {s.id_type === "other" && (
+        <div className="src">
+          <strong>
+            {ID_DOC_LABEL[s.id_doc || "passport"]}
+            {s.id_country ? ` · ${s.id_country}` : ""}
+          </strong>{" "}
+          (using it also sets the ID document to “Passport or ID from another country”)
+        </div>
+      )}
       {s.snippet && <div className="src mono">“{s.snippet}”</div>}
       {s.note && <div className="src">{s.note}</div>}
       {f.kind === "date" ? (
@@ -141,7 +164,7 @@ export default function FieldInput({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [v]);
   const serverErr = server.issues.invalid.find((i) => i.field === fkey && server.data.fields[fkey]?.v === v)?.message;
-  const err = moneyErr ? "Enter an amount like 85,000 or 85000.50" : clientCheck(fkey, v) || serverErr;
+  const err = moneyErr ? "Enter an amount like 85,000 or 85000.50" : clientCheck(fkey, v, isOtherId(draft.data, fkey)) || serverErr;
   const pending = draft.data.suggestions.filter((s) => s.field === fkey && s.status === "pending");
   const values = new Set(pending.map((s) => JSON.stringify(s.value)));
   if (v !== null && v !== "") values.add(JSON.stringify(v));
@@ -179,7 +202,7 @@ export default function FieldInput({
         autoComplete="off"
         disabled={disabled}
         className={err ? "invalid" : ""}
-        placeholder={f.placeholder}
+        placeholder={isOtherId(draft.data, fkey) ? "e.g. N1234567" : f.placeholder}
         value={v ?? ""}
         onChange={(e) => setField(fkey, e.target.value === "" ? null : e.target.value)}
       />
@@ -188,7 +211,7 @@ export default function FieldInput({
   return (
     <div className="field">
       <label className="lbl" htmlFor={id}>
-        {label || f.label}
+        {label || fieldLabel(draft.data, fkey)}
         {conflict && <span className="badge bad">documents disagree</span>}
       </label>
       {input}
