@@ -51,8 +51,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd
       - name: Install Python packages
         run: pip install -r backend/requirements-dev.txt
-      - name: Tests on SQLite
+      - name: Tests on SQLite (and the SQLite -> PostgreSQL copy)
         working-directory: automatic-contract-generator/backend
+        env:
+          TEST_PG_TARGET_URL: postgresql+psycopg://ci:ci-only-password@localhost:5432/contracts_test
         run: python -m pytest -q
       - name: Tests on PostgreSQL 16
         working-directory: automatic-contract-generator/backend
@@ -62,6 +64,33 @@ jobs:
       - name: Blank form template check
         working-directory: automatic-contract-generator/backend
         run: python -m app.cli verify-template
+
+  windows:
+    # The app is hosted on a Windows laptop: run the backend tests natively on Windows too.
+    # (This checks the code on Windows; it isn't a test of that laptop's hardware or settings.)
+    name: Backend on Windows (SQLite)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: automatic-contract-generator/backend/requirements*.txt
+      - name: Install Tesseract (UB Mannheim build)
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          "C:\Program Files\Tesseract-OCR" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install Python packages
+        run: pip install -r backend/requirements-dev.txt
+      - name: Tests
+        working-directory: automatic-contract-generator/backend
+        run: python -m pytest -q
+      - name: OCR check command
+        working-directory: automatic-contract-generator/backend
+        run: python -m app.cli check-ocr
 
   frontend:
     name: Frontend (tests and build)

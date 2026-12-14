@@ -8,6 +8,8 @@
     python -m app.cli verify-template       # SHA-256/page checks of the blank form
     python -m app.cli setup-ocr [--skip-paddle]  # install PaddleOCR (optional) + models, Tesseract Arabic pack
     python -m app.cli check-ocr [--test]    # what's installed, model checksums, optional self-test
+    python -m app.cli backup | verify-backup FILE | restore FILE --into NEW_FOLDER
+    python -m app.cli copy-to-postgres --target URL   # see app/backup.py for details
 """
 from __future__ import annotations
 
@@ -35,6 +37,10 @@ def main(argv: list[str]) -> None:
         probs = config.settings.production_problems()
         print("OK" if not probs else "\n".join(f"- {p}" for p in probs))
         sys.exit(1 if probs else 0)
+    if cmd in ("backup", "verify-backup", "restore", "copy-to-postgres"):
+        from . import backup
+
+        sys.exit(backup.cli(argv))
     if cmd in ("setup-ocr", "check-ocr"):
         from .ocr import setup as ocr_setup
 

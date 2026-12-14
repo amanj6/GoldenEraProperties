@@ -17,3 +17,5 @@ pytesseract==0.3.13
 # Photo editor: edge finding and perspective correction (Apache-2.0 / BSD).
 opencv-python-headless==4.10.0.84
 numpy==2.3.5
+# Encrypted backups (Apache-2.0 / BSD).
+cryptography==51.0.1

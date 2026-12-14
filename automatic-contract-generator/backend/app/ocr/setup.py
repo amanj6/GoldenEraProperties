@@ -124,9 +124,25 @@ def app_tessdata(models: Path | None = None) -> Path:
     return (models or config.settings.ocr_models_dir) / "tessdata"
 
 
+def _ssl_context():
+    """The system's certificates, or the bundle that ships with pip when Python has none
+    (common with the python.org installers)."""
+    import ssl
+
+    ctx = ssl.create_default_context()
+    if ctx.get_ca_certs() or ctx.cert_store_stats().get("x509_ca"):
+        return ctx
+    for mod in ("certifi", "pip._vendor.certifi"):
+        try:
+            return ssl.create_default_context(cafile=__import__(mod, fromlist=["where"]).where())
+        except Exception:
+            continue
+    return ctx
+
+
 def _download(url: str, dest: Path, sha256: str) -> None:
     tmp = dest.with_suffix(".part")
-    with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as fh:  # noqa: S310 (fixed https URL)
+    with urllib.request.urlopen(url, timeout=120, context=_ssl_context()) as r, open(tmp, "wb") as fh:  # noqa: S310
         shutil.copyfileobj(r, fh)
     if _sha(tmp) != sha256:
         tmp.unlink(missing_ok=True)
@@ -149,10 +165,12 @@ def setup_tesseract_arabic(models: Path) -> str:
     return f"Tesseract Arabic pack installed in {dst}."
 
 
-def _run(cmd: list[str], **kw) -> None:
+def _run(cmd: list[str], quiet: bool = False) -> None:
     print("  $ " + " ".join(str(c) for c in cmd), flush=True)
-    r = subprocess.run([str(c) for c in cmd], **kw)
+    r = subprocess.run([str(c) for c in cmd], capture_output=quiet, text=True)
     if r.returncode != 0:
+        if quiet:
+            print("\n".join((r.stdout + r.stderr).splitlines()[-15:]))
         raise SetupError(f"This step failed (exit code {r.returncode}): {' '.join(str(c) for c in cmd[:4])} …")
 
 
@@ -219,7 +237,7 @@ def setup(skip_paddle: bool = False, runtime: str = "onnxruntime") -> int:
             _run([venv_python(v), "-m", "pip", "install", "--disable-pip-version-check", "-q", "paddlepaddle==3.3.1"])
         print(f"\n2. Models (downloaded once) into {models}")
         models.mkdir(parents=True, exist_ok=True)
-        _run([venv_python(v), "-I", Path(__file__).with_name("fetch_models.py"), models, runtime])
+        _run([venv_python(v), "-I", Path(__file__).with_name("fetch_models.py"), models, runtime], quiet=True)
         if runtime == "onnxruntime":
             probs = verify_models(models)
             if probs:
