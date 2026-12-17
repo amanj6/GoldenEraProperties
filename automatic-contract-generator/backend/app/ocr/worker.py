@@ -349,6 +349,55 @@ def _has_image_content(page) -> bool:
     return curvy >= 40
 
 
+SMALL_PICTURE_PT = 60  # a picture at most this tall (points) holds a few lines: a pasted-in value
+
+
+def _small_pictures(page) -> list | None:
+    """The page's pictures as rectangles (points, with a margin, overlapping ones merged) when all
+    of them are small pasted-in values; None when there's a larger picture (a scanned page under
+    digital text, an ID card, a stamp) or text turned into outlines: those are read as a whole page."""
+    import pymupdf
+
+    rects: list = []
+    for info in page.get_image_info():
+        r = pymupdf.Rect(info["bbox"])
+        if r.width < 8 or r.height < 5:  # specks and rules; a short number still counts
+            continue
+        if r.height > SMALL_PICTURE_PT:
+            return None
+        rects.append((r + (-6, -6, 6, 6)) & page.rect)
+    if not rects:
+        return None
+    merged: list = []
+    for r in sorted(rects, key=lambda r: (r.y0, r.x0)):
+        for i, m in enumerate(merged):
+            if m.intersects(r):
+                merged[i] = m | r
+                break
+        else:
+            merged.append(r)
+    return merged
+
+
+def _read_picture(crop) -> tuple[list[dict], list]:
+    """One small picture on its own: its black-and-white version is worked out from the picture
+    alone (so faint grey text stays dark rather than being judged against the whole page), and the
+    best of the passes is chosen for this picture, not for the page."""
+    from PIL import ImageOps
+
+    pad = 24
+    crop = ImageOps.expand(crop, border=pad, fill=255)
+    v = _variants(crop)
+    best = None
+    for im, psm in ((v["contrast"], 6), (v["binary"], 6), (v["contrast"], 7), (v["binary"], 7)):
+        res = _read(im, psm)
+        if best is None or res[2] > best[2]:
+            best = res
+    lines, words, _score, arabic = best
+    ARABIC.extend(arabic)
+    return lines, [[x0 - pad, y0 - pad, x1 - pad, y1 - pad, *rest] for x0, y0, x1, y1, *rest in _with_ink(crop, words)]
+
+
 def _ocr_beyond_text(page, hint: str) -> tuple[list[dict], list]:
     """OCR what the digital text doesn't cover. Returns lines and word boxes in page points;
     words overlapping digital text are dropped."""
@@ -363,7 +412,22 @@ def _ocr_beyond_text(page, hint: str) -> tuple[list[dict], list]:
     draw = ImageDraw.Draw(img)
     for x0, y0, x1, y1 in digital:
         draw.rectangle([x0 * k - 2, y0 * k - 2, x1 * k + 2, y1 * k + 2], fill=255)
-    lines, _rot, words, size = _ocr_image(img, hint)
+    pictures = _small_pictures(page) if ENGINE != "paddle" else None
+    if pictures:
+        # Pasted-in values: each picture is read on its own, so one value's result doesn't depend
+        # on what the rest of the page looks like.
+        import pytesseract
+
+        pytesseract.pytesseract.tesseract_cmd = TESSERACT
+        lines, words = [], []
+        for r in pictures:
+            box = (int(r.x0 * k), int(r.y0 * k), int(r.x1 * k), int(r.y1 * k))
+            pl, pw = _read_picture(img.crop(box))
+            lines += pl
+            words += [[x0 + box[0], y0 + box[1], x1 + box[0], y1 + box[1], *rest] for x0, y0, x1, y1, *rest in pw]
+        size = list(img.size)
+    else:
+        lines, _rot, words, size = _ocr_image(img, hint)
     if not words:
         return [], []
     f = page.rect.width / size[0]

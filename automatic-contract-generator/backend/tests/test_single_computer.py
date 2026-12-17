@@ -62,7 +62,9 @@ def test_sqlite_without_the_explicit_setup_is_still_refused(sc_env, monkeypatch)
     ("PUBLIC_URL", "https://localhost", "localhost"),
     ("ALLOW_REGISTRATION", "true", "ALLOW_REGISTRATION"),
     ("DATABASE_URL", "sqlite:///relative/app.db", "full path"),
-    ("DATABASE_URL", "sqlite:////nonexistent-folder-xyz/app.db", "doesn't exist"),
+    # A full path on this system: Windows needs a drive letter, or the path isn't absolute at all.
+    ("DATABASE_URL", "sqlite:///C:/nonexistent-folder-xyz/app.db" if os.name == "nt"
+     else "sqlite:////nonexistent-folder-xyz/app.db", "doesn't exist"),
 ])
 def test_each_protection_is_checked(sc_env, monkeypatch, key, value, expect):
     monkeypatch.setenv(key, value)
