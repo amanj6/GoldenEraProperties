@@ -4,6 +4,7 @@ import AuthScreen from "./pages/Auth";
 import ContractsPage from "./pages/Contracts";
 import CreatePage from "./pages/Create";
 import RenewPage from "./pages/Renew";
+import StandardAddendumPage from "./pages/StandardAddendum";
 import PeoplePage from "./pages/People";
 import PropertiesPage from "./pages/Properties";
 import SettingsPage from "./pages/Settings";
@@ -84,6 +85,9 @@ export default function App() {
   } else if (path.startsWith("/drafts") || path.startsWith("/contracts")) {
     page = <ContractsPage />;
     active = "#/contracts";
+  } else if (path.startsWith("/standard-addendum")) {
+    page = <StandardAddendumPage />;
+    active = "#/new";
   } else if (path.startsWith("/renew")) {
     page = <RenewPage />;
     active = "#/renew";
