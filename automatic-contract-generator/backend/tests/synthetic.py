@@ -49,3 +49,17 @@ def filled_draft(furnished: bool = True, long_addendum: bool = False) -> dict:
         for i in range(30):
             d["clauses"].append(custom_clause(f"Extra {i}", "Synthetic long clause text for pagination testing. " * 8))
     return d
+
+
+def quick_draft(furnished: bool = True, items: list[str] | None = None, custom: list[str] | None = None) -> dict:
+    """A complete synthetic Quick contract (standard addendum)."""
+    from app import standard_addendum as std
+
+    d = filled_draft(furnished=furnished)
+    d["flow"] = "quick"
+    d["quick"] = std.sanitize_quick({}, {
+        "admin_charge": 75000,
+        "items": (["TV", "Refrigerator", "Double bed", "Mattress"] if items is None else items) if furnished else [],
+        "custom_items": custom or [],
+    })
+    return d

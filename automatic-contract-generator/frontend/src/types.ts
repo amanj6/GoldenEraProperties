@@ -134,7 +134,43 @@ export interface DraftData {
   suggestions: Suggestion[];
   uploads: any[];
   addendum?: { pack: string | null };
+  /** "quick": the 3-step Quick contract. Absent: the flexible workflow. Set by the server only. */
+  flow?: "quick";
+  quick?: QuickData;
+  /** Set by the server on a renewal: the original contract it was copied from. */
+  renewal_of?: string;
+  signoff?: { at?: string; file?: { name: string; sha256: string; size: number; revision: number } };
 }
+
+export interface QuickData {
+  admin_charge: number | null;
+  items: string[];
+  custom_items: string[];
+  items_from_profile: boolean;
+  no_item_list: boolean;
+  address_override: string;
+  wording: { furnished: string[]; unfurnished: string[] };
+  wording_hash: string;
+}
+
+export const QUICK_ITEMS = [
+  "TV", "Gas cooker", "Refrigerator", "Washing machine", "Sofa cum bed", "Sofa", "Centre table",
+  "Dining table and chairs", "Double bed", "Single bed", "Mattress", "Wardrobe", "Curtains", "Microwave",
+  "Oven", "Dishwasher", "Water dispenser", "Air conditioners", "Bedside tables", "Dressing table", "TV unit",
+  "Study desk and chair", "Iron and ironing board", "Vacuum cleaner", "Kitchen utensils", "Lights",
+];
+
+export const RENEW_STEPS = [
+  { key: "renewal", label: "New dates and amounts" },
+  { key: "review", label: "Review and download" },
+] as const;
+
+export const QUICK_STEPS = [
+  { key: "details", label: "Contract details" },
+  { key: "addendum", label: "Addendum" },
+  { key: "review", label: "Review and download" },
+] as const;
+export type QuickStep = (typeof QUICK_STEPS)[number]["key"];
 
 export interface Issues {
   ready: boolean;

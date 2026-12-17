@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
 import { go, type Status } from "../App";
 import { errorText, Modal, useToast } from "../components/ui";
-import { formatDate, timeAgo } from "../format";
-import { FIELD, STEPS, type Draft, type Progress, type StepKey } from "../types";
+import NewValues, { RENEWAL_KEYS } from "../renew/NewValues";
+import { FIELD, QUICK_STEPS, RENEW_STEPS, STEPS, type Draft, type Progress, type QuickStep, type StepKey } from "../types";
+import StepAddendumQuick from "../quick/StepAddendumQuick";
+import StepDetails from "../quick/StepDetails";
+import StepFinal from "../quick/StepFinal";
 import { focusTarget, WizardCtx, type WizardApi } from "./ctx";
 import type { ConflictItem } from "./draftStore";
 import StepAddendum from "./StepAddendum";
@@ -97,6 +99,30 @@ function ConflictChooser({ items, onDone }: { items: ConflictItem[]; onDone: (c:
 
 // ---------- step progress ----------
 
+function renewMarks(d: Draft): Record<string, StepMark> {
+  const iss = d.issues;
+  const n = [...iss.missing, ...iss.invalid].length + iss.conflicts.length + iss.clauses.length;
+  const p: Progress = d.progress;
+  return {
+    renewal: { done: n === 0, note: n ? `${n} to add` : "" },
+    review: { done: p.state === "created", note: p.state === "changed" ? `${p.changed} changed` : p.state === "ready" ? "Ready" : "" },
+  };
+}
+
+function quickMarks(d: Draft): Record<string, StepMark> {
+  const iss = d.issues;
+  let details = iss.conflicts.length;
+  let addendum = iss.clauses.length;
+  for (const x of [...iss.missing, ...iss.invalid]) (x.section === "addendum" ? addendum++ : details++);
+  const p: Progress = d.progress;
+  const mark = (n: number): StepMark => ({ done: n === 0, note: n ? `${n} to add` : "" });
+  return {
+    details: mark(details),
+    addendum: mark(addendum),
+    review: { done: p.state === "created", note: p.state === "changed" ? `${p.changed} changed` : p.state === "ready" ? "Ready" : "" },
+  };
+}
+
 type StepMark = { done: boolean; note: string };
 
 function stepMarks(d: Draft): Record<string, StepMark> {
@@ -149,110 +175,9 @@ function StepRail({ steps, current, marks, onGo }: { steps: typeof STEPS[number]
   );
 }
 
-// ---------- start screen: new, continue, renew ----------
-
-interface Row {
-  id: string;
-  title: string;
-  updated_at: string;
-  progress: Progress;
-}
-
-function progressText(p: Progress) {
-  if (p.state === "created") return `Created ${p.signed_at ? formatDate(p.signed_at.slice(0, 10)) : ""}`;
-  if (p.state === "changed") return `Changed since it was created (${p.changed})`;
-  if (p.state === "ready") return "Ready to review";
-  return p.open_items ? `Needs ${p.open_items} detail${p.open_items === 1 ? "" : "s"}` : "In progress";
-}
-
-function StartScreen(_props: { status: Status }) {
-  const toast = useToast();
-  const [creating, setCreating] = useState(false);
-  const [rows, setRows] = useState<Row[] | null>(null);
-  useEffect(() => {
-    api.get("/api/drafts").then(setRows).catch(() => setRows([]));
-  }, []);
-  const start = async () => {
-    setCreating(true);
-    try {
-      const nd = await api.post("/api/drafts", { doc_type: "tenancy" });
-      go(`/draft/${nd.id}/intake`);
-    } catch (e) {
-      toast({ text: errorText(e), bad: true });
-    } finally {
-      setCreating(false);
-    }
-  };
-  const renew = async (id: string) => {
-    try {
-      const d = await api.post(`/api/drafts/${id}/duplicate`);
-      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it.", info: true });
-      go(`/draft/${d.id}/terms`);
-    } catch (e) {
-      toast({ text: errorText(e), bad: true });
-    }
-  };
-  const open = (rows || []).filter((r) => r.progress.state !== "created").slice(0, 4);
-  const done = (rows || []).filter((r) => r.progress.state === "created").slice(0, 4);
-  return (
-    <div>
-      <h1>Tenancy contracts</h1>
-      <p className="lead muted">Fills the standard Dubai tenancy form and an English addendum, ready to print and sign.</p>
-      <div className="start-grid">
-        <section className="card">
-          <h2>New contract</h2>
-          <div className="stack">
-            <p className="muted" style={{ margin: 0 }}>
-              Add photos of IDs and documents if you have them, or type everything in. It saves as you go, so you can finish on another device.
-            </p>
-            <button className="primary big start-btn" disabled={creating} onClick={() => void start()}>
-              {creating ? "Creating…" : "Start a new contract"}
-            </button>
-          </div>
-        </section>
-        <div className="stack">
-          <section className="card">
-            <h2>Continue a draft</h2>
-            {rows === null && <p className="muted">Loading…</p>}
-            {rows && open.length === 0 && <p className="muted small">No drafts in progress.</p>}
-            {open.map((r) => (
-              <button key={r.id} className="list-button" onClick={() => go(`/draft/${r.id}/parties`)}>
-                <span className="title">{r.title}</span>
-                <span className="small muted">
-                  {progressText(r.progress)} · edited {timeAgo(r.updated_at)}
-                </span>
-              </button>
-            ))}
-            {rows && rows.length > 0 && (
-              <a className="small more-link" href="#/drafts">
-                All drafts →
-              </a>
-            )}
-          </section>
-          <section className="card">
-            <h2>Renew a contract</h2>
-            {rows && done.length === 0 && <p className="muted small">Contracts you create appear here, ready to copy for a renewal.</p>}
-            {done.map((r) => (
-              <div key={r.id} className="list-item">
-                <div className="grow">
-                  <div className="title">{r.title}</div>
-                  <div className="small muted">{progressText(r.progress)}</div>
-                </div>
-                <button className="small" onClick={() => renew(r.id)}>
-                  Renew
-                </button>
-              </div>
-            ))}
-          </section>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ---------- the wizard ----------
 
-export default function Wizard({ draftId, step, status }: { draftId: string | null; step?: StepKey; status: Status }) {
+export default function Wizard({ draftId, step, status }: { draftId: string; step?: StepKey; status: Status }) {
   const d = useDraft(draftId);
   const toast = useToast();
   const [stepErr, setStepErr] = useState<string | null>(null);
@@ -261,9 +186,15 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
   const remote = useRef(0);
 
   const [adding, setAdding] = useState(false);
-  const visible = [...STEPS];
-  const requested: StepKey = step === ("export" as any) ? "review" : step || "parties";
-  const current: StepKey = visible.some((s) => s.key === requested) ? requested : "parties";
+  const quick = d.draft?.data.flow === "quick";
+  const renewing = !!d.draft?.data.renewal_of;
+  const own: { key: string; label: string }[] = quick ? [...QUICK_STEPS] : [...STEPS];
+  const visible: { key: string; label: string }[] = renewing ? [...RENEW_STEPS] : own;
+  const requested = step === ("export" as any) ? "review" : step || (renewing ? "renewal" : quick ? "details" : "parties");
+  // A renewal can still open any of its contract's own steps ("Change another detail").
+  const allowed = renewing ? [...visible, ...own] : visible;
+  const current = (allowed.some((s) => s.key === requested) ? requested : visible[quick || renewing ? 0 : 1].key) as any as StepKey | QuickStep | "renewal";
+  const extra = renewing && !visible.some((s) => s.key === current);
 
   const goStep = useCallback(
     (s: StepKey, target?: string) => {
@@ -292,7 +223,6 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     }
   }, [d.remoteUpdates, toast]);
 
-  if (!draftId) return <StartScreen status={status} />;
   if (d.loadError) return <div className="notice bad">{d.loadError}</div>;
   if (!d.draft || !d.server) return <p className="muted">Loading draft…</p>;
 
@@ -305,7 +235,19 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     action: d.action,
     flush: d.flush,
     goStep,
-    goTarget: (section, target) => goStep((section === "intake" ? "intake" : section) as StepKey, target),
+    goTarget: (section, target) =>
+      goStep(
+        (renewing && RENEWAL_KEYS.includes(target)
+          ? "renewal"
+          : quick
+            ? section === "addendum"
+              ? "addendum"
+              : "details"
+            : section === "intake"
+              ? "intake"
+              : section) as StepKey,
+        target
+      ),
     setField: (key, v) =>
       d.update((data) => {
         data.fields[key] = { v, src: { type: "manual" } };
@@ -313,16 +255,16 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
       }),
   };
 
-  const idx = visible.findIndex((s) => s.key === current);
-  const next = visible[idx + 1];
-  const marks = stepMarks(d.server);
+  const idx = extra ? 0 : visible.findIndex((s) => s.key === current);
+  const next = extra ? visible[visible.length - 1] : visible[idx + 1];
+  const marks = renewing ? renewMarks(d.server) : quick ? quickMarks(d.server) : stepMarks(d.server);
 
   async function saveAndContinue() {
     setBusy(true);
     setStepErr(null);
     try {
       await d.flush();
-      if (next) goStep(next.key);
+      if (next) goStep(next.key as StepKey);
       else toast({ text: "Saved." });
     } catch (e) {
       setStepErr(errorText(e));
@@ -335,11 +277,14 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     <WizardCtx.Provider value={api_}>
       <div className="wizard-head">
         <div style={{ minWidth: 0 }}>
-          <div className="small muted">Tenancy contract</div>
+          <div className="small muted">
+            {renewing ? "Renewal · " : ""}
+            {quick ? "Quick contract" : "Flexible contract"}
+          </div>
           <h1 className="draft-title">{d.draft.title}</h1>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          {current !== "intake" && (
+          {current !== "intake" && !quick && !renewing && (
             <button className="small" onClick={() => setAdding(true)}>
               ＋ Add document
             </button>
@@ -353,15 +298,38 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
           <p className="small muted">Values found appear under their fields on each step, ready to use or dismiss.</p>
         </Modal>
       )}
-      <StepRail steps={visible} current={current} marks={marks} onGo={(s) => goStep(s)} />
-      {current === "intake" && <StepIntake />}
-      {current === "parties" && <StepParties />}
-      {current === "property" && <StepProperty />}
-      {current === "terms" && <StepTerms />}
-      {current === "addendum" && <StepAddendum />}
-      {current === "review" && <StepReview />}
+      <StepRail steps={visible as any} current={current as StepKey} marks={marks} onGo={(s) => goStep(s)} />
+      {extra && (
+        <p className="small" style={{ marginTop: -8 }}>
+          <button className="linklike" onClick={() => goStep("renewal" as StepKey)}>
+            ← Back to the renewal
+          </button>
+        </p>
+      )}
+      {current === "renewal" ? (
+        <NewValues />
+      ) : renewing && current === "review" ? (
+        <StepFinal />
+      ) : quick ? (
+        <>
+          {current === "details" && <StepDetails />}
+          {current === "addendum" && <StepAddendumQuick />}
+          {current === "review" && <StepFinal />}
+        </>
+      ) : (
+        <>
+          {current === "intake" && <StepIntake />}
+          {current === "parties" && <StepParties />}
+          {current === "property" && <StepProperty />}
+          {current === "terms" && <StepTerms />}
+          {current === "addendum" && <StepAddendum />}
+          {current === "review" && <StepReview />}
+        </>
+      )}
       <div className="wizard-foot">
-        <button onClick={() => (idx > 0 ? goStep(visible[idx - 1].key) : go("/new"))}>← {idx > 0 ? "Back" : "Start"}</button>
+        <button onClick={() => (extra ? goStep("renewal" as StepKey) : idx > 0 ? goStep(visible[idx - 1].key as StepKey) : go(renewing ? "/renew" : "/new"))}>
+          ← {extra || idx > 0 ? "Back" : "Start"}
+        </button>
         <span className="spacer" />
         {stepErr && (
           <span className="err" role="alert">

@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from . import config
 from .db import migrate
 from .ocr import hold
-from .routers import auth_routes, drafts, library, scans
+from .routers import auth_routes, contracts, drafts, library, scans
 
 log = logging.getLogger("contracts")
 STATIC_DIR = Path(config.BASE_DIR).parent.parent / "frontend" / "dist"
@@ -95,6 +95,7 @@ app.include_router(auth_routes.router)
 app.include_router(library.router)
 app.include_router(drafts.router)
 app.include_router(scans.router)
+app.include_router(contracts.router)
 
 
 @app.get("/api/health")

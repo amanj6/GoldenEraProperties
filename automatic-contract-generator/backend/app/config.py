@@ -47,6 +47,9 @@ class Settings:
     max_files_per_upload: int = field(default_factory=lambda: _int("MAX_FILES_PER_UPLOAD", 6))
     max_pdf_pages: int = field(default_factory=lambda: _int("MAX_PDF_PAGES", 8))
     max_image_pixels: int = field(default_factory=lambda: _int("MAX_IMAGE_PIXELS", 40_000_000))
+    # An uploaded old contract (kept unchanged; renewed on a copy)
+    max_contract_mb: int = field(default_factory=lambda: _int("MAX_CONTRACT_MB", 25))
+    max_contract_pages: int = field(default_factory=lambda: _int("MAX_CONTRACT_PAGES", 12))
     tesseract_cmd: str = field(default_factory=lambda: os.environ.get("TESSERACT_CMD", "tesseract"))
     ocr_timeout_s: int = field(default_factory=lambda: _int("OCR_TIMEOUT_S", 60))
     # Reading engines. Tesseract is the initial default; PaddleOCR is optional (scripts/setup-ocr) and

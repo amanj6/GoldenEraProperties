@@ -10,15 +10,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import auth, config, domain, review
+from .. import auth, config, contract_files, domain, renewal, review
+from .. import standard_addendum as std
 from ..clauses import PACKS, clause_from_library, custom_clause, pack_clauses
 from ..db import Draft, Person, Property, SavedClause, User, get_db, utcnow
 from ..ocr import parsers
-from ..ocr.extract import UploadRejected, check_upload, ocr_available, run_extraction, safe_display_name
+from ..ocr.extract import UploadRejected, prepare_upload, ocr_available, run_extraction, safe_display_name
 from ..pdf import render as pdf_render
 from ..pdf.docx_export import build_docx
 from ..pdf.template_map import TemplateMismatch
-from .library import _own, get_addendum_standard, get_user_settings
+from .library import _own, get_addendum_standard, get_quick_wording, get_user_settings
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 
@@ -52,6 +53,9 @@ def _out(d: Draft, include_data: bool = True) -> dict:
         out["data"] = d.data
         out["issues"] = domain.issues(d.data)
     out["progress"] = _progress(d.data)
+    out["flow"] = d.data.get("flow") or "full"
+    out["renewal_of"] = d.data.get("renewal_of")
+    out["kept_pdf"] = bool((d.data.get("signoff") or {}).get("file"))
     return out
 
 
@@ -67,6 +71,7 @@ def _save(db: Session, d: Draft, data: dict) -> Draft:
 class NewDraft(BaseModel):
     doc_type: str = "tenancy"
     intake_mode: str | None = None
+    flow: str | None = Field(default=None, pattern="^(quick|full)$")
 
 
 @router.get("")
@@ -88,10 +93,44 @@ def create_draft(body: NewDraft, user: User = Depends(auth.current_user), db: Se
     data["page3"]["mode"] = settings.get("page3_mode_default", "note")
     # Additional terms start unchosen: the user picks a starting set on that step.
     data["clauses"] = pack_clauses("empty")
+    if body.flow == "quick":
+        start_quick(data, get_quick_wording(db, user))
     d = Draft(user_id=user.id, doc_type="tenancy", data=data, title=_title(data))
     db.add(d)
     db.commit()
     return _out(d)
+
+
+def start_quick(data: dict, wording: dict) -> None:
+    """A Quick contract: the standard addendum wording is copied into the draft now, so later
+    edits to the standard never change it unless the user chooses to. Today's date is suggested
+    (visibly labelled) as the date of contract."""
+    data["flow"] = "quick"
+    data["quick"] = std.sanitize_quick({"wording": wording, "wording_hash": domain.h(wording)}, {})
+    data["page3"]["mode"] = "note"
+    if not domain.field_value(data, "contract_date"):
+        data["fields"]["contract_date"] = {"v": date.today().isoformat(),
+                                           "src": {"type": "suggested", "label": "Suggested: today"}}
+
+
+class WordingChoice(BaseModel):
+    revision: int
+
+
+@router.post("/{did}/quick/use-current-wording")
+def use_current_wording(did: str, body: WordingChoice, user: User = Depends(auth.current_user),
+                        db: Session = Depends(get_db)):
+    """The user chose to switch this draft to the current standard addendum wording."""
+    d = _own(db, Draft, did, user)
+    if body.revision != d.revision:
+        raise HTTPException(409, {"message": "This draft changed elsewhere. Reload first.", "revision": d.revision})
+    if d.data.get("flow") != "quick":
+        raise HTTPException(422, "Only Quick contracts use the standard addendum.")
+    data = copy.deepcopy(d.data)
+    w = get_quick_wording(db, user)
+    data["quick"]["wording"] = w
+    data["quick"]["wording_hash"] = domain.h(w)
+    return _out(_save(db, d, data))
 
 
 @router.get("/{did}")
@@ -117,6 +156,31 @@ def save_draft(did: str, body: SaveDraft, user: User = Depends(auth.current_user
     return _out(_save(db, d, data))
 
 
+@router.post("/{did}/renew")
+def renew(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """A renewal: a new contract linked to this one, copied word for word with new dates
+    suggested. This contract and the PDF kept with it are not changed."""
+    d = _own(db, Draft, did, user)
+    if _progress(d.data)["state"] != "created":
+        raise HTTPException(409, "Only a created contract can be renewed. Finish and create this one first.")
+    data = renewal.start(d.data, d.id, d.title)
+    nd = Draft(user_id=user.id, doc_type=d.doc_type, data=data, title=_title(data))
+    db.add(nd)
+    db.commit()
+    return _out(nd)
+
+
+@router.get("/{did}/renewal")
+def renewal_summary(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    d = _own(db, Draft, did, user)
+    if not d.data.get("renewal_of"):
+        raise HTTPException(404, "This contract isn't a renewal.")
+    original = db.get(Draft, d.data["renewal_of"])
+    exists = bool(original and original.user_id == user.id)
+    return {"revision": d.revision, **renewal.summary(d.data),
+            "original": {"id": d.data["renewal_of"], "exists": exists, "title": original.title if exists else None}}
+
+
 @router.post("/{did}/duplicate")
 def duplicate(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
     d = _own(db, Draft, did, user)
@@ -131,6 +195,7 @@ def duplicate(did: str, user: User = Depends(auth.current_user), db: Session = D
 def delete_draft(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
     db.delete(_own(db, Draft, did, user))
     db.commit()
+    contract_files.delete_all(did)
     return {"ok": True}
 
 
@@ -158,8 +223,35 @@ def signoff(did: str, body: SignoffIn, user: User = Depends(auth.current_user), 
         data = review.sign(d.data, body.review_hash, d.revision + 1)
     except ValueError as exc:
         raise HTTPException(409, {"message": str(exc), "revision": d.revision}) from exc
-    out = _out(_save(db, d, data))
+    d = _save(db, d, data)
+    _keep_signed_pdf(db, d)
+    out = _out(d)
     return {**out, "review": {"revision": d.revision, **review.build(d.data)}}
+
+
+def _keep_signed_pdf(db: Session, d: Draft) -> None:
+    """Keep the PDF exactly as created, so the contract can be compared or reopened later even if
+    the app's template or standard wording changes. Recorded in the sign-off (server-owned)."""
+    r = review.build(d.data)
+    content = _render(d, "print", False, _stamp(d, r, True)).pdf
+    meta = contract_files.save(d.id, "contract.pdf", content)
+    data = copy.deepcopy(d.data)
+    data["signoff"]["file"] = {**meta, "revision": d.revision}
+    d.data = data
+    db.commit()
+
+
+@router.get("/{did}/kept/contract.pdf")
+def kept_pdf(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """The PDF stored when the contract was created."""
+    d = _own(db, Draft, did, user)
+    meta = (d.data.get("signoff") or {}).get("file")
+    content = contract_files.read(d.id, "contract.pdf") if meta else None
+    if not content:
+        raise HTTPException(404, "No stored PDF for this contract.")
+    name = pdf_render.safe_filename(d.data, "print")
+    return Response(content, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store", "X-Filename": name})
 
 
 # --- additional terms: starting sets -------------------------------------------------
@@ -290,6 +382,14 @@ def apply_property(did: str, body: ApplyProperty, user: User = Depends(auth.curr
     })
     if pd.get("inventory"):
         data["inventory"]["items"] = [{"id": f"i{i}", **row} for i, row in enumerate(pd["inventory"], start=1)]
+    if data.get("flow") == "quick" and pd.get("inventory"):
+        q = data.setdefault("quick", {})
+        if not (q.get("items") or q.get("custom_items")):
+            known = {i.lower(): i for i in std.ITEMS}
+            names = [str(r.get("item") or "").strip() for r in pd["inventory"]]
+            q["items"] = [known[n.lower()] for n in names if n.lower() in known]
+            q["custom_items"] = [n for n in names if n and n.lower() not in known]
+            q["items_from_profile"] = True
     data = domain.sanitize_incoming(d.data, data)
     out = _out(_save(db, d, data))
     out["applied_fields"] = sorted(changes)
@@ -359,7 +459,7 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         await f.close()
         upload_id = parsers._sid()
         try:
-            kind = check_upload(content, name)
+            kind, content = prepare_upload(content, name)
         except UploadRejected as exc:
             results.append({"id": upload_id, "name": name, "status": "rejected", "message": str(exc)})
             continue
@@ -473,6 +573,68 @@ def accept_suggestion(did: str, sid: str, body: AcceptSuggestion, user: User = D
         data["fields"]["lessor_name"] = copy.deepcopy(data["fields"]["owner_name"])
     data = domain.sanitize_incoming(d.data, data)
     return _out(_save(db, d, data))
+
+
+class AcceptAll(BaseModel):
+    revision: int
+    upload_id: str
+
+
+@router.post("/{did}/suggestions/accept-all")
+def accept_all(did: str, body: AcceptAll, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """Use every value from one document that fills an empty field (or matches what's there).
+    Nothing is overwritten: a value that differs stays as a choice for the user."""
+    d = _own(db, Draft, did, user)
+    if body.revision != d.revision:
+        raise HTTPException(409, {"message": "This draft changed elsewhere. Reload first.", "revision": d.revision})
+    data = copy.deepcopy(d.data)
+    used, left = [], []
+    by_field: dict[str, list] = {}
+    for s in data.get("suggestions", []):
+        if s.get("upload_id") == body.upload_id and s.get("status") == "pending" and s.get("field") in domain.FIELD_BY_KEY:
+            by_field.setdefault(s["field"], []).append(s)
+    for key, cands in by_field.items():
+        values = {repr(c["value"]) for c in cands if c.get("value") not in (None, "")}
+        f = domain.FIELD_BY_KEY[key]
+        if len(values) != 1 or (key == "lessor_name" and data["parties"].get("lessor_same_as_owner") is True):
+            left.append(f.label)
+            continue
+        s = cands[0]
+        value = s["value"]
+        if f.kind == "money":
+            try:
+                value = domain.parse_money_to_fils(value)
+            except ValueError:
+                left.append(f.label)
+                continue
+        if domain.validate_field(key, value, domain.id_type(data, f.role) if f.kind == "eid" else "emirates_id"):
+            left.append(f.label)
+            continue
+        cur = domain.field_value(data, key)
+        if cur not in (None, "") and cur != value:
+            left.append(f.label)  # differs: the user chooses
+            continue
+        others = [x for x in data["suggestions"] if x.get("field") == key and x.get("status") == "pending"
+                  and x.get("upload_id") != body.upload_id and x.get("value") not in (None, "", value)]
+        if others:
+            left.append(f.label)  # another document disagrees: the user chooses
+            continue
+        if f.kind == "eid" and s.get("id_type") in domain.ID_TYPES:
+            data["parties"][f"{f.role}_id_type"] = s["id_type"]
+            if s["id_type"] == "other":
+                data["parties"][f"{f.role}_id_doc"] = s.get("id_doc") or "passport"
+                if s.get("id_country"):
+                    data["parties"][f"{f.role}_id_country"] = s["id_country"]
+        data["fields"][key] = {"v": value, "src": {
+            "type": "document", "label": s["source"], "page": s["page"], "confidence": s["confidence"],
+            "method": s["method"], "where": s.get("where", ""), "read": s.get("read", ""), "edited": False}}
+        for c in cands:
+            c["status"] = "accepted" if c is s else "rejected"
+        used.append(f.label)
+        if key == "owner_name" and data["parties"].get("lessor_same_as_owner") is True:
+            data["fields"]["lessor_name"] = copy.deepcopy(data["fields"]["owner_name"])
+    data = domain.sanitize_incoming(d.data, data)
+    return {**_out(_save(db, d, data)), "used": used, "left": left}
 
 
 # --- preview and export ---------------------------------------------------------------

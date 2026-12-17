@@ -16,8 +16,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import auth, domain
+from .. import standard_addendum as std
 from ..clauses import GROUPS, PACKS, library_public, sanitize_clauses, standard_from_clauses
-from ..db import AuthSession, Draft, Person, Property, SavedClause, User, UserSettings, get_db, utcnow
+from ..db import AuthSession, Draft, KeptContract, Person, Property, SavedClause, User, UserSettings, get_db, utcnow
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -296,6 +297,53 @@ def delete_standard(user: User = Depends(auth.current_user), db: Session = Depen
     return {"standard": None}
 
 
+# --- the Quick contract's standard addendum wording -----------------------------------
+
+def get_quick_wording(db: Session, user: User) -> dict:
+    row = db.get(UserSettings, user.id)
+    w = (row.data or {}).get("quick_wording") if row else None
+    return copy.deepcopy(w) if w else std.default_wording()
+
+
+def _wording_out(w: dict) -> dict:
+    return {"wording": w, "default": std.default_wording(), "is_default": w == std.default_wording(),
+            "hash": domain.h(w), "placeholders": std.PLACEHOLDERS, "items": std.ITEMS,
+            "warnings": std.wording_warnings(w)}
+
+
+class WordingIn(BaseModel):
+    wording: dict
+
+
+@router.get("/standard-addendum")
+def read_quick_wording(user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    return _wording_out(get_quick_wording(db, user))
+
+
+@router.put("/standard-addendum")
+def save_quick_wording(body: WordingIn, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    w = std.sanitize_wording(body.wording)
+    probs = std.wording_problems(w)
+    if probs:
+        raise HTTPException(422, " ".join(probs))
+    row = _settings_row(db, user)
+    data = {k: v for k, v in (row.data or {}).items() if k != "quick_wording"}
+    if w != std.default_wording():
+        data["quick_wording"] = w
+    row.data = data
+    db.commit()
+    return _wording_out(w)
+
+
+@router.post("/standard-addendum/reset")
+def reset_quick_wording(user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    row = db.get(UserSettings, user.id)
+    if row and "quick_wording" in (row.data or {}):
+        row.data = {k: v for k, v in row.data.items() if k != "quick_wording"}
+        db.commit()
+    return _wording_out(std.default_wording())
+
+
 def _clause_out(c: SavedClause) -> dict:
     return {"id": c.id, "title": c.title, "text": c.text, "sensitive": c.sensitive, "updated_at": c.updated_at}
 
@@ -392,6 +440,11 @@ def export_account(user: User = Depends(auth.current_user), db: Session = Depend
                    for d in db.scalars(select(Draft).where(Draft.user_id == user.id))],
         "saved_clauses": [{"id": c.id, "title": c.title, "text": c.text, "sensitive": c.sensitive}
                           for c in db.scalars(select(SavedClause).where(SavedClause.user_id == user.id))],
+        "kept_contracts": [{"id": k.id, "kind": k.kind, "title": k.title, "data": k.data,
+                            "created_at": _iso(k.created_at), "updated_at": _iso(k.updated_at)}
+                           for k in db.scalars(select(KeptContract).where(KeptContract.user_id == user.id))],
+        "files_not_included": ("Uploaded originals, renewed and created contract PDFs are not in this file. "
+                               "The encrypted backup (python -m app.cli backup) includes them."),
     }
     body = json.dumps(payload, indent=1, default=str)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")

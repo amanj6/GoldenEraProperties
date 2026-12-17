@@ -139,6 +139,40 @@ Dubai lawyer. Clauses about money or penalties carry a ⚖ mark.
 If a value is too long for its line on the form, the app tells you which one and roughly how much to
 shorten it. It never squashes or cuts text.
 
+## Renewing an old contract (uploaded)
+
+**Renew a contract → Upload an old contract** takes a PDF, or photos of each page in order (up to 12
+pages and 25 MB). The upload is kept exactly as it is. The renewal is a **copy** of it with new dates
+and amounts: wording, clause order and layout are not rebuilt.
+
+1. **New dates and amounts.** Each row shows what was read from the old contract ("Was: …, page 1")
+   and a New box. Dates are suggested (start = day after the old end, end = one year later less a day);
+   amounts start as last year's. The admin charge is never filled in for you. If an old value wasn't
+   found, type it and the app searches for it. Values read from a scan or photo say "read from a scan:
+   check it" and can be corrected.
+2. **Review.** The pages shown are drawn from the exact file you download.
+   * **What changed:** each value, old → new, and the pages where it was changed. A value is changed
+     on its own only when it sits in the tenancy form's own box, or next to its own wording (for
+     example "Security Deposit"). The same number anywhere else is listed under **Needs your
+     decision**, unticked, and stays as it is unless you tick it.
+   * **Couldn't change / not found** says why. Use **Point to a value** and drag a box around the old
+     value on the page, or change it by hand on the printed copy.
+   * **Signatures removed:** signature pictures, stamps and signature dates in the signature areas.
+     Logos only partly inside an area are kept and listed. **Blank an area** removes anything else
+     (drag a box); **Restore** puts it back.
+   * Press **Apply and remake the copy** after ticking, pointing or blanking.
+3. Tick **I've looked at every page**, then **Create renewal**. Download, Print and Share use that
+   exact file. Any later change needs the confirmation again.
+
+**Scans and photos** are harder. Values are read with OCR, covered with the paper colour and redrawn
+in a plain font, and the page becomes a picture with no hidden text. The patch and font can show,
+especially on phone photos with shadows or creases, and OCR can miss or misread a value: look at every
+changed value on the page, use **Point to a value** for missed ones, and **Blank an area** for black-ink
+signatures outside the tenancy form. If a page is too poor, upload a clearer scan; the app never
+rebuilds the contract from the standard form on its own.
+
+Amounts written in words ("Eighty five thousand") are not searched for. Check them yourself.
+
 ## Good to know
 
 * Signatures, dates of signing and stamps are left blank for wet ink.

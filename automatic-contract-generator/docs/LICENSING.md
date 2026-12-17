@@ -18,9 +18,12 @@ for planning, **not legal advice**. Prices and terms change: check them again be
 | **PyMuPDF** (reading and writing PDFs) | **GNU AGPL-3.0, or a commercial licence from Artifex** | free under AGPL | see below |
 | Docker Desktop (not needed on Windows) | free only for organisations with fewer than 250 staff **and** under US$10M revenue | free or paid | the Windows setup doesn't use Docker |
 
-Not used, on purpose: `pillow-heif` (HEIC photos). Its Windows and Mac packages bundle libde265 and
-libheif (LGPL-3.0) and x265 (GPL-2.0). HEIC is handled in the browser instead (Safari can convert it),
-or with a clear message.
+HEIC/HEIF photos (iPhone) are decoded locally with `pi-heif` 1.4.0: a decode-only build. The wrapper is
+BSD-3-Clause; its bundled libheif and libde265 are LGPL-3.0 shared libraries, used unmodified and
+dynamically loaded. It contains no encoder and no GPL code (unlike `pillow-heif`, which bundles x265,
+GPL-2.0, and is not used). HEVC (the compression inside HEIC) is covered by patents; whether decoding
+needs a patent licence in a given country is a legal question this summary doesn't answer. AVIF and
+WebP are decoded by Pillow itself.
 
 No outside OCR, AI or cloud service is used to read documents.
 

@@ -10,8 +10,9 @@
 
 What a backup contains: the account (email, password hash, recovery-code hash, two-step
 secret, so signing in works after a restore), people, properties, drafts and created contracts'
-data, saved clauses, settings and the saved standard additional terms; plus the non-secret
-app settings (names only for secrets) and counts/checksums.
+data, saved clauses, settings and the saved standard additional terms; the files kept with
+contracts (uploaded originals, renewed and created PDFs, page pictures: DATA_DIR/contract-files);
+plus the non-secret app settings (names only for secrets) and counts/checksums.
 What it leaves out on purpose: sign-in sessions and password-reset links (sign in again after a
 restore), temporary uploads, and secret values from .env (database and email passwords).
 
@@ -209,6 +210,52 @@ def write_tables(url: str, data: dict, *, require_empty: bool = True) -> dict:
     return counts
 
 
+def read_files() -> dict:
+    """{record id: {file name: base64}} of every kept contract file."""
+    from . import contract_files
+
+    out: dict[str, dict[str, str]] = {}
+    root = contract_files.root()
+    for d in sorted(root.iterdir()):
+        if d.is_dir():
+            files = {f.name: base64.b64encode(f.read_bytes()).decode() for f in sorted(d.iterdir())
+                     if f.is_file() and not f.name.endswith(".part")}
+            if files:
+                out[d.name] = files
+    return out
+
+
+def files_digest(files: dict) -> str:
+    h = hashlib.sha256()
+    for rid in sorted(files):
+        for name in sorted(files[rid]):
+            h.update(f"{rid}/{name}\0".encode())
+            h.update(hashlib.sha256(base64.b64decode(files[rid][name])).digest())
+    return h.hexdigest()
+
+
+def write_files(files: dict, into: Path, *, replace: bool = False) -> int:
+    """Put kept files back under into/ (a contract-files folder). Existing folders are left alone
+    unless replace is set."""
+    from . import contract_files
+
+    make_private_dir(into)
+    n = 0
+    for rid, names in files.items():
+        if not contract_files._ID.match(rid):
+            continue
+        d = into / rid
+        if d.exists() and not replace:
+            continue
+        make_private_dir(d)
+        for name, b64 in names.items():
+            if contract_files._NAME.match(name):
+                (d / name).unlink(missing_ok=True)
+                write_private(d / name, base64.b64decode(b64))
+                n += 1
+    return n
+
+
 def _digest(tables: dict) -> str:
     return hashlib.sha256(json.dumps(tables, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -236,6 +283,10 @@ def make_backup(out_dir: Path, pp: str) -> Path:
         "sha256": _digest(data["tables"]),
         "tables": data["tables"],
     }
+    files = read_files()
+    payload["files"] = files
+    payload["files_sha256"] = files_digest(files)
+    payload["counts"]["kept files"] = sum(len(v) for v in files.values())
     make_private_dir(out_dir)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     path = out_dir / f"contracts-backup-{stamp}.gepbak"
@@ -249,6 +300,8 @@ def load_backup(path: Path, pp: str) -> dict:
         raise BackupError("This isn't a full Golden Era contracts backup.")
     if _digest(payload["tables"]) != payload["sha256"]:
         raise BackupError("The backup's contents don't match its checksum: it may be damaged.")
+    if "files" in payload and files_digest(payload["files"]) != payload.get("files_sha256"):
+        raise BackupError("The kept files in the backup don't match their checksum: it may be damaged.")
     return payload
 
 
@@ -261,7 +314,13 @@ def restore_into(payload: dict, into: Path | None = None, database_url: str | No
             raise BackupError(f"{into} already has a database. Choose a new, empty folder.")
         make_private_dir(into)
         target = f"sqlite:///{(into / 'app.db').as_posix()}"
-    return target, write_tables(target, payload)
+    counts = write_tables(target, payload)
+    if payload.get("files"):
+        from . import contract_files
+
+        dest = (into / "contract-files") if into is not None else contract_files.root()
+        counts["kept files"] = write_files(payload["files"], dest)
+    return target, counts
 
 
 def copy_to_postgres(target: str) -> dict:
@@ -330,6 +389,10 @@ def cli(argv: list[str]) -> int:
                 safety = make_backup(default_dir(), passphrase(confirm=False))
                 print(f"Current data backed up first to {safety}")
                 counts = write_tables(s.db_url, pl, require_empty=False)
+                if pl.get("files"):
+                    from . import contract_files
+
+                    counts["kept files"] = write_files(pl["files"], contract_files.root(), replace=True)
                 print("Replaced: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
                 return 0
             if arg("--database-url"):

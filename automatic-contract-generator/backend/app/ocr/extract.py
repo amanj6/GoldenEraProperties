@@ -1,7 +1,9 @@
 """Upload checks and the call into the isolated extraction worker.
 
-* Only PDF, JPEG and PNG are accepted, checked by file signature (not by name
-  or browser-declared type). Size, page count and pixel limits apply.
+* PDF, JPEG and PNG are accepted as they are. AVIF, WebP and HEIC/HEIF photos are
+  accepted too and turned into a lossless PNG first (upright, same pixels). The type is
+  always taken from the file's contents, never from its name or the browser-declared type.
+  Size, page count and pixel limits apply.
 * The upload is written under a random name in a private temp folder, never
   under the user's filename, and deleted as soon as extraction ends,
   successful or not.
@@ -30,38 +32,90 @@ class UploadRejected(Exception):
     pass
 
 
-_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif"}
+_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
+_AVIF_BRANDS = {b"avif", b"avis"}
 
-HEIC_MESSAGE = ("This is an iPhone HEIC photo, which can't be read here. Either: on the iPhone, choose the photo "
+HEIC_MESSAGE = ("This iPhone HEIC photo can't be read on this computer. Either: on the iPhone, choose the photo "
                 "with 'Take photo' or from Photos in this app (it's converted automatically), or set Settings > "
                 "Camera > Formats > Most Compatible; or on Windows, open it in Photos and use Save as / Export "
                 "as JPEG, then upload the JPEG.")
 
 
 def sniff(head: bytes) -> str | None:
+    """The file's real type from its first bytes: pdf, jpeg, png, avif, webp, heic or None."""
     for sig, kind in SIGNATURES.items():
         if head.startswith(sig):
             return kind
-    if head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
-        return "heic"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[4:8] == b"ftyp":
+        if head[8:12] in _AVIF_BRANDS:
+            return "avif"
+        if head[8:12] in _HEIF_BRANDS:
+            return "heic"
     return None
 
 
+def heic_supported() -> bool:
+    try:
+        import pi_heif  # noqa: F401  decode-only HEIF support (LGPL libheif/libde265, no encoder)
+        return True
+    except Exception:
+        return False
+
+
 def check_upload(content: bytes, declared_name: str) -> str:
+    """The real type of an upload, or UploadRejected with a plain message. The name is used
+    only to recognise a HEIC file whose contents couldn't be identified."""
     s = config.settings
     if not content:
         raise UploadRejected("The file is empty.")
     if len(content) > s.max_upload_mb * 1024 * 1024:
         raise UploadRejected(f"The file is larger than {s.max_upload_mb} MB. Use a smaller photo or fewer pages.")
     kind = sniff(content[:16])
-    if kind == "heic" or (kind is None and (declared_name or "").lower().endswith((".heic", ".heif"))):
+    if kind is None and (declared_name or "").lower().endswith((".heic", ".heif")):
+        kind = "heic"
+    if kind == "heic" and not heic_supported():
         raise UploadRejected(HEIC_MESSAGE)
     if kind is None:
-        raise UploadRejected("Only PDF, JPEG and PNG files are accepted. Save the file as PDF or JPEG, or take a "
-                             "photo instead.")
+        raise UploadRejected("Only PDF, JPEG, PNG, WebP, AVIF and HEIC files are accepted. Save the file as PDF "
+                             "or JPEG, or take a photo instead.")
     if kind == "pdf" and b"/JavaScript" in content[:2_000_000] and b"/OpenAction" in content[:2_000_000]:
         raise UploadRejected("This PDF contains active content and was refused. Print it to a new PDF or take a photo.")
     return kind
+
+
+def prepare_upload(content: bytes, declared_name: str) -> tuple[str, bytes]:
+    """check_upload, then turn AVIF, WebP and HEIC photos into a lossless PNG (EXIF
+    orientation applied, no resizing), so everything after this sees pdf, jpeg or png."""
+    kind = check_upload(content, declared_name)
+    if kind in ("pdf", "jpeg", "png"):
+        return kind, content
+    import io
+
+    from PIL import Image, ImageOps
+
+    if kind == "heic":
+        import pi_heif
+
+        pi_heif.register_heif_opener()
+    Image.MAX_IMAGE_PIXELS = config.settings.max_image_pixels
+    try:
+        with Image.open(io.BytesIO(content)) as im:
+            if im.width * im.height > config.settings.max_image_pixels:
+                raise UploadRejected("The photo is too large. Take it at a lower resolution.")
+            im.seek(0)  # the main picture of a sequence
+            up = ImageOps.exif_transpose(im)
+            up = up.convert("RGBA" if up.mode in ("RGBA", "LA", "P") and "A" in up.getbands() else "RGB")
+            buf = io.BytesIO()
+            up.save(buf, "PNG", optimize=False, compress_level=6)
+    except UploadRejected:
+        raise
+    except Exception as exc:  # never echo content
+        if kind == "heic":
+            raise UploadRejected(HEIC_MESSAGE) from exc
+        raise UploadRejected("This photo couldn't be opened. Try another photo or a JPEG/PNG file.") from exc
+    return "png", buf.getvalue()
 
 
 def safe_display_name(name: str) -> str:

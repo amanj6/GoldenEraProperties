@@ -31,6 +31,9 @@ def build_docx(data: dict, draft_watermark: bool = False, stamp: dict | None = N
         r.bold = True
         r.font.color.rgb = RGBColor(0xB0, 0x10, 0x10)
 
+    if blocks.get("quick") is not None or data.get("flow") == "quick":
+        _quick_docx(doc, blocks.get("quick"))
+        return _finish(doc, sec, blocks.get("quick")["header"] if blocks.get("quick") else "", stamp, quick=True)
     h = doc.add_paragraph()
     r = h.add_run("ADDENDUM TO TENANCY CONTRACT")
     r.bold = True
@@ -87,7 +90,43 @@ def build_docx(data: dict, draft_watermark: bool = False, stamp: dict | None = N
         p.add_run("Condition notes").bold = True
         doc.add_paragraph(blocks["condition_notes"])
 
+    return _finish(doc, sec, unit, stamp)
+
+
+def _quick_docx(doc, b: dict | None) -> None:
+    """The Quick contract's addendum, as in the PDF: header, numbered clauses, item list,
+    closing sentence and blank signature lines."""
+    if not b:
+        doc.add_paragraph("No addendum yet: choose furnished or unfurnished in the app.")
+        return
+    h = doc.add_paragraph()
+    r = h.add_run(b["header"])
+    r.bold = True
+    for i, text in enumerate(b["clauses"], start=1):
+        p = doc.add_paragraph(f"{i}.\t{text}")
+        pf = p.paragraph_format
+        pf.left_indent = Pt(18)
+        pf.first_line_indent = Pt(-18)
+        pf.space_after = Pt(3)
+        if i == b["items_after"] and b["item_line"]:
+            q = doc.add_paragraph(b["item_line"])
+            q.paragraph_format.left_indent = Pt(18)
+    doc.add_paragraph(b["closing"])
+    sig = doc.add_paragraph()
+    sig.add_run("TENANT SIGNATURE: ").bold = True
+    sig.add_run("______________________        ")
+    sig.add_run("LANDLORD SIGNATURE: ").bold = True
+    sig.add_run("______________________")
+
+
+def _finish(doc, sec, unit: str, stamp: dict | None, quick: bool = False) -> bytes:
     footer = sec.footer
+    if quick:
+        note = footer.paragraphs[0]
+        note.text = unit
+        for run in note.runs:
+            run.font.size = Pt(7.5)
+        return _save(doc, stamp)
     fp = footer.paragraphs[0]
     fp.text = ("Tenant signature: ____________________  Date: ____________        "
                "Lessor's signature: ____________________  Date: ____________")
@@ -98,6 +137,10 @@ def build_docx(data: dict, draft_watermark: bool = False, stamp: dict | None = N
     for run in note.runs:
         run.font.size = Pt(7.5)
         run.font.color.rgb = RGBColor(0x60, 0x60, 0x66)
+    return _save(doc, stamp)
+
+
+def _save(doc, stamp: dict | None) -> bytes:
     cp = doc.core_properties
     cp.title = "Addendum to tenancy contract"
     cp.author = ""

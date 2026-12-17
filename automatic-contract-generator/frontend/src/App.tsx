@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, setCsrf } from "./api";
 import AuthScreen from "./pages/Auth";
-import DraftsPage from "./pages/Drafts";
+import ContractsPage from "./pages/Contracts";
+import CreatePage from "./pages/Create";
+import RenewPage from "./pages/Renew";
+import KeptContractPage from "./renew/KeptContract";
+import StandardAddendumPage from "./pages/StandardAddendum";
 import PeoplePage from "./pages/People";
 import PropertiesPage from "./pages/Properties";
 import SettingsPage from "./pages/Settings";
@@ -36,11 +40,11 @@ export function go(path: string) {
 }
 
 const NAV = [
-  { href: "#/new", label: "New Tenancy", ico: "＋" },
-  { href: "#/drafts", label: "Saved Drafts", ico: "▤" },
-  { href: "#/people", label: "People", ico: "☺" },
-  { href: "#/properties", label: "Properties", ico: "⌂" },
-  { href: "#/settings", label: "Settings", ico: "⚙" },
+  { href: "#/new", label: "Create a contract", short: "Create", ico: "＋" },
+  { href: "#/renew", label: "Renew a contract", short: "Renew", ico: "↻" },
+  { href: "#/people", label: "Saved people", short: "People", ico: "☺" },
+  { href: "#/properties", label: "Saved properties", short: "Properties", ico: "⌂" },
+  { href: "#/contracts", label: "Contracts", short: "Contracts", ico: "▤" },
 ];
 
 export default function App() {
@@ -75,13 +79,23 @@ export default function App() {
   const path = hash.replace(/^#/, "");
   let page;
   let active = "#/new";
+  let keptMatch: RegExpMatchArray | null = null;
   const draftMatch = path.match(/^\/draft\/([a-f0-9]+)(?:\/(\w+))?/);
   if (draftMatch) {
     page = <Wizard key={draftMatch[1]} draftId={draftMatch[1]} step={draftMatch[2] as any} status={status} />;
-    active = "#/drafts";
-  } else if (path.startsWith("/drafts")) {
-    page = <DraftsPage />;
-    active = "#/drafts";
+    active = "#/contracts";
+  } else if ((keptMatch = path.match(/^\/kept\/([a-f0-9]+)(?:\/(\w+))?/))) {
+    page = <KeptContractPage key={keptMatch[1] + (keptMatch[2] || "")} id={keptMatch[1]} step={keptMatch[2]} />;
+    active = "#/contracts";
+  } else if (path.startsWith("/drafts") || path.startsWith("/contracts")) {
+    page = <ContractsPage />;
+    active = "#/contracts";
+  } else if (path.startsWith("/standard-addendum")) {
+    page = <StandardAddendumPage />;
+    active = "#/new";
+  } else if (path.startsWith("/renew")) {
+    page = <RenewPage />;
+    active = "#/renew";
   } else if (path.startsWith("/people")) {
     page = <PeoplePage />;
     active = "#/people";
@@ -92,7 +106,7 @@ export default function App() {
     page = <SettingsPage email={email} onSignedOut={refresh} status={status} />;
     active = "#/settings";
   } else {
-    page = <Wizard key="new" draftId={null} step="intake" status={status} />;
+    page = <CreatePage />;
   }
 
   return (
@@ -111,19 +125,22 @@ export default function App() {
             </a>
           ))}
         </nav>
+        <a href="#/settings" className={"gear" + (active === "#/settings" ? " active" : "")} aria-label="Settings" title="Settings">
+          ⚙
+        </a>
       </header>
       {status.test_copy && <div className="testbar">TEST COPY · synthetic data only · never enter real tenant details here</div>}
       {!status.secure_origin && !status.production && !status.test_copy && (
         <div className="devbar">Development mode (no HTTPS): fine on this computer; the iPhone camera needs the HTTPS address in the README.</div>
       )}
-      <main className={"main" + (draftMatch || path === "" || path.startsWith("/new") ? " in-wizard" : "")}>{page}</main>
+      <main className={"main" + (draftMatch ? " in-wizard" : "")}>{page}</main>
       <nav className={"bottomnav" + (draftMatch ? " hide-in-wizard" : "")} aria-label="Main">
         {NAV.map((n) => (
           <a key={n.href} href={n.href} className={active === n.href ? "active" : ""}>
             <span className="ico" aria-hidden>
               {n.ico}
             </span>
-            {n.label.replace("Saved ", "").replace("New Tenancy", "New")}
+            {n.short}
           </a>
         ))}
       </nav>

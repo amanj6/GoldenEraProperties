@@ -9,7 +9,7 @@ import FieldInput from "./FieldInput";
 
 type Role = "owner" | "lessor" | "tenant";
 
-function ProfilePicker({ role, people, onPeopleChanged }: { role: Role; people: PersonProfile[]; onPeopleChanged: () => void }) {
+export function ProfilePicker({ role, people, onPeopleChanged }: { role: Role; people: PersonProfile[]; onPeopleChanged: () => void }) {
   const { action, draft } = useWizard();
   const toast = useToast();
   const confirm = useConfirm();
@@ -101,17 +101,19 @@ function SaveAsPerson({ role, onSaved }: { role: Role; onSaved: () => void }) {
   );
 }
 
-export default function StepParties() {
-  const { draft, update } = useWizard();
+export function usePeople() {
   const [people, setPeople] = useState<PersonProfile[]>([]);
   const load = () => api.get("/api/people").then(setPeople).catch(() => {});
   useEffect(() => {
     load();
   }, []);
-  const p = draft.data.parties;
-  const same = p.lessor_same_as_owner;
+  return { people, load };
+}
 
-  const kindChoice = (role: "lessor" | "tenant") => (
+export function KindChoice({ role }: { role: "lessor" | "tenant" }) {
+  const { draft, update } = useWizard();
+  const p = draft.data.parties;
+  return (
     <div style={{ marginBottom: 12 }}>
       <span className="lbl">The {role} is</span>
       <Choice
@@ -130,8 +132,13 @@ export default function StepParties() {
       />
     </div>
   );
+}
 
-  const partyFields = (role: "lessor" | "tenant") => {
+export function PartyFields({ role }: { role: "lessor" | "tenant" }) {
+  const { draft, update } = useWizard();
+  const p = draft.data.parties;
+  const same = p.lessor_same_as_owner;
+  {
     const company = p[`${role}_kind`] === "company";
     return (
       <div className="grid2">
@@ -168,7 +175,38 @@ export default function StepParties() {
         <FieldInput fkey={`${role}_phone`} />
       </div>
     );
-  };
+  }
+}
+
+export function SameAsOwner() {
+  const { draft, update } = useWizard();
+  const same = draft.data.parties.lessor_same_as_owner;
+  return (
+    <>
+      <span className="lbl">Is the lessor the same person or company as the owner?</span>
+      <Choice
+        id="f-lessor_same_as_owner"
+        name="same"
+        label="Is the lessor the same as the owner?"
+        value={same === null ? null : same ? "yes" : "no"}
+        onChange={(v) =>
+          update((d) => {
+            d.parties.lessor_same_as_owner = v === "yes";
+            if (v === "yes") d.fields.lessor_name = { v: d.fields.owner_name.v, src: { type: "manual", label: "Same as owner" } };
+          })
+        }
+        options={[
+          { value: "yes", label: "Yes, same as owner" },
+          { value: "no", label: "No, someone else" },
+        ]}
+      />
+      {same === null && <div className="help">Please choose. The app doesn't assume.</div>}
+    </>
+  );
+}
+
+export default function StepParties() {
+  const { people, load } = usePeople();
 
   return (
     <div>
@@ -180,33 +218,17 @@ export default function StepParties() {
       </div>
       <div className="card">
         <h2>Lessor</h2>
-        <span className="lbl">Is the lessor the same person or company as the owner?</span>
-        <Choice
-          name="same"
-          label="Is the lessor the same as the owner?"
-          value={same === null ? null : same ? "yes" : "no"}
-          onChange={(v) =>
-            update((d) => {
-              d.parties.lessor_same_as_owner = v === "yes";
-              if (v === "yes") d.fields.lessor_name = { v: d.fields.owner_name.v, src: { type: "manual", label: "Same as owner" } };
-            })
-          }
-          options={[
-            { value: "yes", label: "Yes, same as owner" },
-            { value: "no", label: "No, someone else" },
-          ]}
-        />
-        {same === null && <div className="help">Please choose. The app doesn't assume.</div>}
+        <SameAsOwner />
         <hr />
-        {kindChoice("lessor")}
+        <KindChoice role="lessor" />
         <ProfilePicker role="lessor" people={people} onPeopleChanged={load} />
-        {partyFields("lessor")}
+        <PartyFields role="lessor" />
       </div>
       <div className="card">
         <h2>Tenant</h2>
-        {kindChoice("tenant")}
+        <KindChoice role="tenant" />
         <ProfilePicker role="tenant" people={people} onPeopleChanged={load} />
-        {partyFields("tenant")}
+        <PartyFields role="tenant" />
       </div>
     </div>
   );

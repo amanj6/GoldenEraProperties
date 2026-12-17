@@ -91,6 +91,9 @@ jobs:
       - name: OCR check command
         working-directory: automatic-contract-generator/backend
         run: python -m app.cli check-ocr
+      - name: Photo decoders on Windows (AVIF, WebP, HEIC)
+        working-directory: automatic-contract-generator/backend
+        run: python -c "from PIL import features; import pi_heif; assert features.check('avif') and features.check('webp'); print('AVIF, WebP and HEIC decoders present')"
       - name: Windows scripts parse, and the app starts with "serve"
         shell: pwsh
         working-directory: automatic-contract-generator

@@ -43,7 +43,7 @@ def addendum_layout(data: dict) -> tuple[int, list[str]]:
     """Number of addendum pages and the page-3 lines exactly as they'll print."""
     add_pages = 0
     if pdf_render.has_addendum(data):
-        add_pages = pdf_render.AddendumLayout(data, pdf_render.Fonts.print_fonts()).build()
+        add_pages = pdf_render.make_addendum_layout(data, pdf_render.Fonts.print_fonts()).build()
     blocks = pdf_render.addendum_blocks(data)
     return add_pages, pdf_render.page3_lines(data, add_pages, len(blocks["clauses"]))
 
@@ -97,6 +97,11 @@ def items(data: dict, page3: list[str]) -> list[dict]:
                 where = "Printed in the addendum" if pay.get("schedule_in_addendum") else "Not printed (your notes only)"
                 out.append(_item("terms", "payment.schedule", f"Payment schedule ({where.lower()})",
                                  "\n".join(rows), target="schedule", multiline=True))
+    if data.get("flow") == "quick":
+        out += _quick_items(data)
+        out.append(_item("addendum", "page3", "Page 3 “Additional Terms” box",
+                         "\n".join(x for x in page3 if x), target="page3", multiline=True))
+        return out
     n = 0
     for c in data["clauses"]:
         if not c["included"]:
@@ -118,6 +123,32 @@ def items(data: dict, page3: list[str]) -> list[dict]:
                              multiline=True))
     out.append(_item("addendum", "page3", "Page 3 “Additional Terms” box",
                      "\n".join(x for x in page3 if x), target="page3", multiline=True))
+    return out
+
+
+def _quick_items(data: dict) -> list[dict]:
+    """The Quick contract's addendum exactly as it prints: address line, admin charge, each
+    numbered clause, and the item list (all covered by the one sign-off)."""
+    from . import standard_addendum as std
+
+    out = []
+    q = std.quick(data)
+    if std.wording_for(data) is None:
+        return out
+    b = std.build(data)
+    out.append(_item("addendum", "quick.header", "Addendum heading" + (" (address typed in)" if
+                     (q.get("address_override") or "").strip() else ""), b["header"], target="q-address"))
+    out.append(_item("addendum", "quick.admin_charge", "Admin charge at yearly renewal",
+                     domain.format_aed(q["admin_charge"]) if q.get("admin_charge") not in (None, "") else "",
+                     target="q-admin_charge"))
+    for n, text in enumerate(b["clauses"], start=1):
+        out.append(_item("addendum", f"quick.clause.{n}", f"Clause {n}", text, target="q-wording", multiline=True))
+        if n == b["items_after"]:
+            items = std.item_list(data)
+            value = ", ".join(items) if items else ("Left blank, to write by hand" if q.get("no_item_list") else "")
+            src = "From the saved property: check it's still right" if q.get("items_from_profile") and items else None
+            out.append(_item("addendum", "quick.items", "Items handed over", value, target="q-items",
+                             source={"label": src} if src else None))
     return out
 
 
@@ -156,7 +187,7 @@ def blockers(data: dict, fit: list[dict]) -> list[dict]:
         out.append({"kind": "invalid", "section": m["section"], "target": m["field"],
                     "message": f"{m['label']}: {m['message']}"})
     for c in iss["clauses"]:
-        tgt = "inventory" if c["clause"] == "inventory" else f"clause:{c['clause']}"
+        tgt = c.get("target") or ("inventory" if c["clause"] == "inventory" else f"clause:{c['clause']}")
         out.append({"kind": "clause", "section": "addendum", "target": tgt, "message": f"{c['title']}: {c['message']}"})
     for c in iss["conflicts"]:
         out.append({"kind": "conflict", "section": domain.FIELD_BY_KEY[c["field"]].section, "target": c["field"],
