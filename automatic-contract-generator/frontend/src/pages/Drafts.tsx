@@ -33,7 +33,7 @@ export default function DraftsPage() {
   async function duplicate(id: string) {
     try {
       const d = await api.post(`/api/drafts/${id}/duplicate`);
-      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it." });
+      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it.", info: true });
       go(`/draft/${d.id}/terms`);
     } catch (e) {
       toast({ text: errorText(e), bad: true });

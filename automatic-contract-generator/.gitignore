@@ -11,3 +11,4 @@ backups/
 *.tsbuildinfo
 .claude/
 .DS_Store
+.ocr-venv/

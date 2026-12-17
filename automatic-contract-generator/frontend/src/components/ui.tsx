@@ -4,8 +4,22 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, u
 interface Toast {
   id: number;
   text: string;
+  /** An error or failed save: stays until the user closes it. */
   bad?: boolean;
+  /** Needs the user to act or read carefully (e.g. a conflict): stays until closed. */
+  sticky?: boolean;
+  /** Longer guidance worth reading (not an error): about 6 seconds. */
+  info?: boolean;
   action?: { label: string; fn: () => void };
+}
+
+/** How long a message stays. Routine success: 2.5 s. Undo offers: 8 s. Guidance: 6 s.
+ * Errors and anything needing action: until closed (null). */
+export function toastDuration(t: Pick<Toast, "bad" | "sticky" | "info" | "action">): number | null {
+  if (t.bad || t.sticky) return null;
+  if (t.action) return 8000;
+  if (t.info) return 6000;
+  return 2500;
 }
 const ToastCtx = createContext<(t: Omit<Toast, "id">) => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
@@ -28,7 +42,8 @@ export function Providers({ children }: { children: ReactNode }) {
   const push = useCallback((t: Omit<Toast, "id">) => {
     const id = ++seq.current;
     setToasts((xs) => [...xs, { ...t, id }]);
-    setTimeout(() => setToasts((xs) => xs.filter((x) => x.id !== id)), t.action ? 9000 : 4500);
+    const ms = toastDuration(t);
+    if (ms !== null) setTimeout(() => setToasts((xs) => xs.filter((x) => x.id !== id)), ms);
   }, []);
   const ask = useCallback(
     (o: DialogOpts) => new Promise<boolean>((resolve) => setDialog({ ...o, resolve })),
@@ -44,7 +59,7 @@ export function Providers({ children }: { children: ReactNode }) {
         {children}
         <div className="toast-wrap" aria-live="polite">
           {toasts.map((t) => (
-            <div key={t.id} className={"toast" + (t.bad ? " bad" : "")} role="status">
+            <div key={t.id} className={"toast" + (t.bad ? " bad" : "") + (t.sticky && !t.bad ? " sticky" : "")} role={t.bad ? "alert" : "status"}>
               <span className="spacer">{t.text}</span>
               {t.action && (
                 <button
@@ -56,6 +71,9 @@ export function Providers({ children }: { children: ReactNode }) {
                   {t.action.label}
                 </button>
               )}
+              <button className="toast-close" aria-label="Close message" onClick={() => setToasts((xs) => xs.filter((x) => x.id !== t.id))}>
+                ✕
+              </button>
             </div>
           ))}
         </div>

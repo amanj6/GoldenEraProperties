@@ -346,12 +346,13 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         raise HTTPException(422, "Choose whose document this is (owner, lessor or tenant).")
     if len(files) > config.settings.max_files_per_upload:
         raise HTTPException(422, f"Upload at most {config.settings.max_files_per_upload} files at a time.")
-    if not ocr_available():
-        raise HTTPException(503, "Text recognition (Tesseract) isn't installed on the server. You can still type "
-                                 "everything in manually.")
+    from ..ocr import engines
+
+    engine, note = engines.choose(get_user_settings(db, user).get("ocr_engine", "auto"))
+    if engine is None:
+        raise HTTPException(503, note)
     results = []
-    new_suggestions = []
-    new_uploads = []
+    batch: list[tuple[dict, list]] = []
     for f in files:
         name = safe_display_name(f.filename or "document")
         content = await f.read(config.settings.max_upload_mb * 1024 * 1024 + 1)
@@ -362,35 +363,61 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         except UploadRejected as exc:
             results.append({"id": upload_id, "name": name, "status": "rejected", "message": str(exc)})
             continue
-        extraction = run_extraction(content, kind, "id" if doc_type in ("emirates_id", "passport") else "")
+        res, meta, sugg = read_document(content, kind, name, doc_type, role, upload_id, engine=engine)
+        if note:
+            res["engine_note"] = (res.get("engine_note", "") + " " + note).strip()
         del content
-        if "error" in extraction:
-            results.append({"id": upload_id, "name": name, "status": "failed", "message": extraction["error"]})
-            continue
-        label = f"{parsers.DOC_TYPES[doc_type]}" + (f" ({role})" if role else "") + f" – {name}"
-        sugg = parsers.suggestions_for(doc_type, role or None, extraction, label)
-        for s in sugg:
-            s["upload_id"] = upload_id
-        pages = extraction["pages"]
-        meta = {
-            "id": upload_id, "name": name, "doc_type": doc_type, "role": role or None,
-            "pages": len(pages), "methods": sorted({p["method"] for p in pages}),
-            "status": "done", "uploaded_at": utcnow().isoformat(),
-            "found": len([s for s in sugg if s["value"] not in (None, "")]),
-        }
-        new_uploads.append(meta)
-        new_suggestions += sugg
-        # Extracted text goes back to the browser for review only; it is not stored or logged.
-        results.append({**meta, "text": [{"page": p["page"], "method": p["method"],
-                                          "lines": p["lines"][:400]} for p in pages]})
+        results.append(res)
+        if meta:
+            batch.append((meta, sugg))
+    add_read_results(db, d, batch)
+    return {"results": results, "draft": _out(d)}
+
+
+def read_document(content: bytes, kind: str, name: str, doc_type: str, role: str, upload_id: str, *,
+                  lang: str = "en", engine: str = "tesseract", source_note: str = "") -> tuple[dict, dict | None, list]:
+    """Read one file and turn it into suggestions. Returns (result for the browser, upload record or
+    None on failure, suggestions)."""
+    extraction = run_extraction(content, kind, "id" if doc_type in ("emirates_id", "passport") else "",
+                                lang=lang, engine=engine)
+    if "error" in extraction:
+        return {"id": upload_id, "name": name, "status": "failed", "message": extraction["error"]}, None, []
+    label = f"{parsers.DOC_TYPES[doc_type]}" + (f" ({role})" if role else "") + f" – {name}"
+    sugg = parsers.suggestions_for(doc_type, role or None, extraction, label)
+    for s in sugg:
+        s["upload_id"] = upload_id
+    pages = extraction["pages"]
+    meta = {
+        "id": upload_id, "name": name, "doc_type": doc_type, "role": role or None,
+        "pages": len(pages), "methods": sorted({p["method"] for p in pages}),
+        "status": "done", "uploaded_at": utcnow().isoformat(),
+        "found": len([s for s in sugg if s["value"] not in (None, "")]),
+        "language": lang, "engine": extraction.get("engine", engine),
+    }
+    if source_note:
+        meta["note"] = source_note
+    # Extracted text goes back to the browser for review only; it is not stored or logged.
+    res = {**meta, "text": [{"page": p["page"], "method": p["method"], "lines": p["lines"][:400]} for p in pages],
+           "arabic": extraction.get("arabic", []), "engine_note": extraction.get("engine_note", "")}
+    return res, meta, sugg
+
+
+def add_read_results(db: Session, d: Draft, batch: list[tuple[dict, list]], replace_upload: str | None = None) -> None:
+    """Store suggestions from read documents in the draft. A retry (replace_upload) first removes the
+    earlier read's still-open suggestions for that document; ones already used stay."""
     data = copy.deepcopy(d.data)
-    data["suggestions"] = data.get("suggestions", []) + new_suggestions
-    data["uploads"] = data.get("uploads", []) + new_uploads
-    if data.get("intake_mode") is None:
-        data["intake_mode"] = "upload"
+    sugg = data.get("suggestions", [])
+    uploads = data.get("uploads", [])
+    if replace_upload:
+        sugg = [x for x in sugg if not (x.get("upload_id") == replace_upload and x.get("status") == "pending")]
+        uploads = [u for u in uploads if u.get("id") != replace_upload]
+    for meta, new in batch:
+        uploads.append(meta)
+        sugg += new
+    data["suggestions"] = sugg
+    data["uploads"] = uploads
     d.data = data
     _save(db, d, data)
-    return {"results": results, "draft": _out(d)}
 
 
 class AcceptSuggestion(BaseModel):

@@ -16,6 +16,8 @@ caller falls back to the label parser. Nothing is ever guessed for an empty box.
 """
 from __future__ import annotations
 
+import itertools
+import random
 import re
 import statistics
 from functools import lru_cache
@@ -24,8 +26,11 @@ from ..pdf.template_map import CURRENT, TemplateMap, template_bytes
 
 _NORM = re.compile(r"[^0-9a-z]+")
 MIN_ANCHORS = 10
+# Ink darkness (0 black .. 255 white) of OCR words, see worker._with_ink.
+DARK_INK, PALE_INK, INK_GAP = 120, 150, 70
+FAINT_INK = 150  # every word in the box at least this pale: show the value for careful review
 # A fit is accepted when the matched labels land within this many points of the template.
-MAX_RESIDUAL = {"pdf-text": 2.0, "ocr": 6.0}
+MAX_RESIDUAL = {"pdf-text": 2.0, "pdf-text+ocr": 4.0, "ocr": 6.0}
 
 
 def _norm(t: str) -> str:
@@ -122,6 +127,26 @@ def align(words: list, tpl_words: list[tuple], method: str) -> dict | None:
             out.append(((x - u[0]) ** 2 + (y - u[1]) ** 2) ** 0.5 / fit.scale)
         return out
 
+    # Start from the largest group of labels that agree with one another: fits from three labels
+    # at a time, keeping the one most labels land close to. A few wrongly paired words (a label
+    # OCR read only once, a misread) then can't pull the whole fit off and reject a real form.
+    tol = 2 * MAX_RESIDUAL.get(method, 6.0)
+    trials = list(itertools.combinations(range(len(keep)), 3))
+    if len(trials) > 600:
+        trials = random.Random(0).sample(trials, 600)
+    best: list = []
+    for tri in trials:
+        try:
+            f3 = Affine([keep[i] for i in tri])
+        except ZeroDivisionError:
+            continue
+        if f3.det <= 0:
+            continue
+        inl = [p for p, r in zip(keep, errors(f3)) if r <= tol]
+        if len(inl) > len(best):
+            best = inl
+    if len(best) >= MIN_ANCHORS:
+        keep = best
     try:
         for _ in range(4):  # refit without outliers (an OCR misread, a repeated word)
             fit = Affine(keep)
@@ -189,12 +214,27 @@ def _print_coverage(x0: float, y0: float, x1: float, y1: float, glyphs: list[tup
     return covered / (x1 - x0)
 
 
+def _ink(w) -> int:
+    return w[6] if len(w) > 6 else 0  # digital text carries no measurement and counts as dark
+
+
+def drop_pale_background(words: list) -> list:
+    """Words of one value box, minus pale words sitting next to clearly darker ones (a watermark
+    behind the value). If nothing in the box is dark, everything is kept: a faint value is
+    flagged for review by the caller, never removed."""
+    if not words or min(_ink(w) for w in words) > DARK_INK:
+        return list(words)
+    darkest = min(_ink(w) for w in words)
+    return [w for w in words if not (_ink(w) >= PALE_INK and _ink(w) - darkest >= INK_GAP)]
+
+
 def _value_words(words, printed, glyphs, fit: Affine, box, method) -> list:
     """Upload words on one value line, minus the template's own printed words."""
-    ocr = method != "pdf-text"
-    tol = 3.0 if not ocr else 8.0
     out = []
     for w in words:
+        # Digital words have conf 1.0; on a mixed page the OCR'd ones are below that.
+        ocr = method != "pdf-text" and (method != "pdf-text+ocr" or float(w[5]) < 1.0)
+        tol = 3.0 if not ocr else 8.0
         x, y = fit.inv(*_centre(w))
         if not (box.x0 - 3 <= x <= box.x1 + 3 and box.line_y - 14 <= y <= box.line_y + 4):
             continue
@@ -225,6 +265,11 @@ def _value_words(words, printed, glyphs, fit: Affine, box, method) -> list:
         if ocr and float(w[5]) < 0.3:  # specks and smudges
             continue
         out.append((y, x, w))
+    # A pale word next to clearly darker ones in the same box is background print (a watermark
+    # such as "LEASE MANAGEMENT SOLUTIONS"), not part of the value. Measured per box, so uneven
+    # light in a photo doesn't matter; a value that is faint all over is kept (and flagged).
+    keep = drop_pale_background([r[2] for r in out])
+    out = [r for r in out if any(r[2] is k for k in keep)]
     # Reading order: group into lines (centres within 4 points), then left to right.
     out.sort(key=lambda r: r[0])
     lines: list[list] = []
@@ -261,7 +306,13 @@ def read_page(page: dict, tmap: TemplateMap = CURRENT) -> dict | None:
             continue
         vw = _value_words(words, printed, glyphs, fit, box, method)
         if vw:
-            fields[key] = {"text": " ".join(w[4] for w in vw), "conf": min(float(w[5]) for w in vw)}
+            faint = all(len(w) > 6 and w[6] >= FAINT_INK for w in vw)
+            # Dark and pale print joined into one word, or a faint value read together with
+            # paler print: can't be separated safely, so it is shown for review, not trimmed.
+            mixed = any(len(w) > 7 and w[7] for w in vw)
+            conf = min(float(w[5]) for w in vw)
+            fields[key] = {"text": " ".join(w[4] for w in vw), "conf": min(conf, 0.45) if faint or mixed else conf,
+                           **({"faint": True} if faint else {}), **({"mixed": True} if mixed else {})}
     if ti == 2:
         lines = []
         for i, box in enumerate(tmap.additional_terms):

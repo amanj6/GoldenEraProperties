@@ -157,6 +157,10 @@ The backend suite (49 tests) covers the acceptance list in the brief, all with s
 
 The iPhone needs an **HTTPS** address that it can reach. Pick one option.
 
+**Hosting on a Windows laptop without Docker** (the current plan): see [docs/WINDOWS.md](docs/WINDOWS.md).
+It uses same-Wi-Fi HTTPS with Caddy; no outside service is involved. Costs and licence terms of every
+option are in [docs/LICENSING.md](docs/LICENSING.md).
+
 ### Option A (free, private): Tailscale Serve
 
 Good if one computer that stays on can run the app. It fits with the Tailscale setup already used for
@@ -180,7 +184,9 @@ the poster app's phone away mode.
 
 5. Open the `https://…ts.net` address on the laptop and the iPhone (with Tailscale on).
 
-Cost: free on Tailscale's personal plan. Limitation: if the host computer is off or asleep, the app is
+Cost: Tailscale's free Personal plan is for **non-commercial use only**, so for Golden Era use a paid
+plan (about US$6–8 per user a month; check Tailscale's pricing page) or another option in
+[docs/LICENSING.md](docs/LICENSING.md#phone-access-options). Limitation: if the host computer is off or asleep, the app is
 unavailable from both devices.
 
 ### Option B (always on): a small cloud server and a domain
@@ -206,7 +212,14 @@ unavailable from both devices.
 ### Production safety checks
 
 With `APP_ENV=production`, the app **refuses to start** unless `PUBLIC_URL` is `https://…` and not
-localhost, the database is PostgreSQL, and open registration is off. Check the configuration without
+localhost, open registration is off, and the database is PostgreSQL. The one exception is the secured
+one-computer setup (`DEPLOYMENT=single-computer`, [docs/WINDOWS.md](docs/WINDOWS.md)). It allows SQLite,
+with its own extra checks:
+* an explicit full path;
+* the database folder private to the account and on the computer's own disk;
+* the app listening on 127.0.0.1 behind the local HTTPS proxy;
+* safe writes (WAL, `synchronous=FULL`);
+* an integrity check at every start. Check the configuration without
 starting the app:
 
 ```bash
@@ -246,7 +259,11 @@ docker compose run --rm app python -m app.cli verify-template
 
 ## 7. Backups, restore and deletion
 
-* **From the app:** Settings → *Download backup* saves one JSON file with all people, properties, drafts,
+* **Encrypted backup of the whole app (Windows, Mac, Linux):** `python -m app.cli backup`, then
+  `verify-backup`, and `restore FILE --into NEW_FOLDER` to restore into a separate copy without touching the
+  original. Also `copy-to-postgres` to move from SQLite to PostgreSQL. What's inside, what's left out, and
+  how to move to another host: [docs/MOVING_HOSTS.md](docs/MOVING_HOSTS.md).
+* **From the app:** Settings → *Download backup* saves one **unencrypted** JSON file with all people, properties, drafts,
   saved clauses and settings. *Restore from backup* adds them back; restored drafts need a new sign-off.
   Settings → *Delete all saved data* or *Delete account* (password required) removes everything permanently.
 * **Whole server (Docker):**
@@ -359,9 +376,12 @@ treated as the current form. Two documents are indicative, not proof across typi
   certificates have varied layouts and were tested only with synthetic versions, so expect some values
   to come back unreadable or marked "check carefully"; real phone photos of the form were simulated,
   not taken;
-  manual entry always works. Arabic OCR isn't installed (English only).
-* **Arabic printing in fields** isn't supported (see section 9). HEIC photos aren't accepted: the in-app
-  camera sends JPEG, and the error message explains the iPhone setting for library photos.
+  manual entry always works. "Arabic and English" reading is optional (Tesseract's Arabic pack or
+  PaddleOCR); Arabic text is shown for reference only and never put into fields. Measured results:
+  [docs/OCR_COMPARISON.md](docs/OCR_COMPARISON.md).
+* **Arabic printing in fields** isn't supported (see section 9). HEIC photos aren't accepted by the server:
+  the browser converts them to JPEG when it can (Safari can), otherwise a message explains how to save
+  as JPEG. Not tested on a real iPhone.
 * **The form itself:** the bundled blank form is the one supplied. Check it's the current DLD version before
   use (<https://dubailand.gov.ae/en/eservices/ejari-templates/>).
 

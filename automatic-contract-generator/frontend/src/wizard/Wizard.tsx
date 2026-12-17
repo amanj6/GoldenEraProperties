@@ -7,7 +7,8 @@ import { FIELD, STEPS, type Draft, type Progress, type StepKey } from "../types"
 import { focusTarget, WizardCtx, type WizardApi } from "./ctx";
 import type { ConflictItem } from "./draftStore";
 import StepAddendum from "./StepAddendum";
-import StepIntake, { IntakeChoice } from "./StepIntake";
+import AddDocument from "../components/AddDocument";
+import StepIntake from "./StepIntake";
 import StepParties from "./StepParties";
 import StepProperty from "./StepProperty";
 import StepReview from "./StepReview";
@@ -164,18 +165,18 @@ function progressText(p: Progress) {
   return p.open_items ? `Needs ${p.open_items} detail${p.open_items === 1 ? "" : "s"}` : "In progress";
 }
 
-function StartScreen({ status }: { status: Status }) {
+function StartScreen(_props: { status: Status }) {
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [rows, setRows] = useState<Row[] | null>(null);
   useEffect(() => {
     api.get("/api/drafts").then(setRows).catch(() => setRows([]));
   }, []);
-  const start = async (mode: "manual" | "upload" | "both") => {
+  const start = async () => {
     setCreating(true);
     try {
-      const nd = await api.post("/api/drafts", { doc_type: "tenancy", intake_mode: mode });
-      go(`/draft/${nd.id}/${mode === "manual" ? "parties" : "intake"}`);
+      const nd = await api.post("/api/drafts", { doc_type: "tenancy" });
+      go(`/draft/${nd.id}/intake`);
     } catch (e) {
       toast({ text: errorText(e), bad: true });
     } finally {
@@ -185,7 +186,7 @@ function StartScreen({ status }: { status: Status }) {
   const renew = async (id: string) => {
     try {
       const d = await api.post(`/api/drafts/${id}/duplicate`);
-      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it." });
+      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it.", info: true });
       go(`/draft/${d.id}/terms`);
     } catch (e) {
       toast({ text: errorText(e), bad: true });
@@ -200,7 +201,14 @@ function StartScreen({ status }: { status: Status }) {
       <div className="start-grid">
         <section className="card">
           <h2>New contract</h2>
-          <IntakeChoice onStart={start} busy={creating} ocr={status.ocr_available} />
+          <div className="stack">
+            <p className="muted" style={{ margin: 0 }}>
+              Add photos of IDs and documents if you have them, or type everything in. It saves as you go, so you can finish on another device.
+            </p>
+            <button className="primary big start-btn" disabled={creating} onClick={() => void start()}>
+              {creating ? "Creating…" : "Start a new contract"}
+            </button>
+          </div>
         </section>
         <div className="stack">
           <section className="card">
@@ -216,7 +224,7 @@ function StartScreen({ status }: { status: Status }) {
               </button>
             ))}
             {rows && rows.length > 0 && (
-              <a className="small" href="#/drafts">
+              <a className="small more-link" href="#/drafts">
                 All drafts →
               </a>
             )}
@@ -252,7 +260,8 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
   const pendingTarget = useRef<string | null>(null);
   const remote = useRef(0);
 
-  const visible = STEPS.filter((s) => s.key !== "intake" || (d.draft && d.draft.data.intake_mode && d.draft.data.intake_mode !== "manual"));
+  const [adding, setAdding] = useState(false);
+  const visible = [...STEPS];
   const requested: StepKey = step === ("export" as any) ? "review" : step || "parties";
   const current: StepKey = visible.some((s) => s.key === requested) ? requested : "parties";
 
@@ -278,7 +287,7 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
 
   useEffect(() => {
     if (d.remoteUpdates > remote.current) {
-      if (remote.current > 0 || d.remoteUpdates > 0) toast({ text: "Updated with changes made on another device." });
+      if (remote.current > 0 || d.remoteUpdates > 0) toast({ text: "Updated with changes made on another device.", info: true });
       remote.current = d.remoteUpdates;
     }
   }, [d.remoteUpdates, toast]);
@@ -329,8 +338,21 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
           <div className="small muted">Tenancy contract</div>
           <h1 className="draft-title">{d.draft.title}</h1>
         </div>
-        <SaveStatus state={d.saveState} error={d.error} onRetry={() => void d.retry()} />
+        <div className="row" style={{ gap: 8 }}>
+          {current !== "intake" && (
+            <button className="small" onClick={() => setAdding(true)}>
+              ＋ Add document
+            </button>
+          )}
+          <SaveStatus state={d.saveState} error={d.error} onRetry={() => void d.retry()} />
+        </div>
       </div>
+      {adding && (
+        <Modal title="Add a document" onClose={() => setAdding(false)}>
+          <AddDocument onDone={() => setAdding(false)} />
+          <p className="small muted">Values found appear under their fields on each step, ready to use or dismiss.</p>
+        </Modal>
+      )}
       <StepRail steps={visible} current={current} marks={marks} onGo={(s) => goStep(s)} />
       {current === "intake" && <StepIntake />}
       {current === "parties" && <StepParties />}

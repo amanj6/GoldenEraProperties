@@ -12,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config
 from .db import migrate
-from .routers import auth_routes, drafts, library
+from .ocr import hold
+from .routers import auth_routes, drafts, library, scans
 
 log = logging.getLogger("contracts")
 STATIC_DIR = Path(config.BASE_DIR).parent.parent / "frontend" / "dist"
@@ -25,14 +26,26 @@ async def lifespan(_app: FastAPI):
         for p in problems:
             log.error("Production configuration problem: %s", p)
         raise RuntimeError("Refusing to start in production: " + " | ".join(problems))
+    from .db import sqlite_integrity_problem
+
+    bad = sqlite_integrity_problem()
+    if bad:
+        log.error("Database integrity check failed: %s", bad)
+        raise RuntimeError("Refusing to start: the database file failed its integrity check. Restore the latest "
+                           "backup into a new folder (docs/MOVING_HOSTS.md); don't keep writing to this file.")
     migrate()
     # Leftover temp uploads (e.g. after a crash) are removed at start-up.
-    for f in [*config.settings.tmp_dir.glob("up-*"), *config.settings.tmp_dir.glob("tess_*")]:
+    tmp = config.settings.tmp_dir
+    for f in [*tmp.glob("up-*"), *tmp.glob("tess_*"), *tmp.glob("pp-*")]:
         try:
             f.unlink()
         except OSError:
             pass
+    hold.sweep(0)  # originals held for editing/retry never outlive a restart
     yield
+    from .ocr import paddle_client
+
+    paddle_client.stop()
 
 
 app = FastAPI(title="Golden Era tenancy contracts", lifespan=lifespan, docs_url=None, redoc_url=None,
@@ -81,6 +94,7 @@ def _origin(url: str) -> str:
 app.include_router(auth_routes.router)
 app.include_router(library.router)
 app.include_router(drafts.router)
+app.include_router(scans.router)
 
 
 @app.get("/api/health")

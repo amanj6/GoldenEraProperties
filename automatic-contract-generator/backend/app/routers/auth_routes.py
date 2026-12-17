@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from .. import auth, config
 from ..db import AuthSession, PasswordReset, User, get_db, utcnow
+from ..ocr import engines
 from ..ocr.extract import ocr_available
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -64,7 +65,8 @@ def status(request: Request, db: Session = Depends(get_db)):
         "signed_in": signed_in,
         "mfa_pending": bool(s and s.kind == "mfa_pending"),
         "csrf_token": s.csrf_token if s else None,
-        "ocr_available": ocr_available(),
+        "ocr_available": engines.choose("auto")[0] is not None,
+        "ocr": engines.summary(),
         "secure_origin": config.settings.secure_cookies,
         "production": config.settings.is_production,
         "test_copy": config.settings.test_copy and not config.settings.is_production,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exitWorksText, joinList, keysText, setUtilities, tenantBillsText } from "./addendumHelpers";
+import { exitWorksText, joinList, keysText, orderUtilities, setUtilities, tenantBillsText } from "./addendumHelpers";
 
 const clause = (vars: Record<string, any> = {}) => ({
   id: "c1",
@@ -47,5 +47,18 @@ describe("addendum helpers", () => {
     expect(exitWorksText(["pest control", "repainting"])).toBe("repainting and pest control");
     expect(exitWorksText([])).toBe("");
     expect(keysText([{ item: "Main door key", qty: "2" }, { item: "", qty: "1" }, { item: "Parking remote", qty: "" }])).toBe("2 × main door key and parking remote");
+  });
+});
+
+describe("orderUtilities", () => {
+  it("keeps the standard services in a fixed order, whichever was answered first", () => {
+    const rows = [
+      { service: "Internet/TV", provider: "", responsible: "tenant" },
+      { service: "Water tanker", provider: "", responsible: "tenant" },
+      { service: "Electricity and water", provider: "", responsible: "tenant" },
+      { service: "Gas", provider: "", responsible: "" },
+      { service: "District cooling (chiller)", provider: "", responsible: "" },
+    ];
+    expect(orderUtilities(rows).map((r) => r.service)).toEqual(["Electricity and water", "District cooling (chiller)", "Gas", "Internet/TV", "Water tanker"]);
   });
 });

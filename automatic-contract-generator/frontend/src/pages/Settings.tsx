@@ -64,7 +64,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
       const json = JSON.parse(await file.text());
       const r = await api.post("/api/account/import", json);
       const c = r.restored;
-      toast({ text: `Restored ${c.people} people, ${c.properties} properties, ${c.drafts} drafts, ${c.saved_clauses} clauses.` });
+      toast({ text: `Restored ${c.people} people, ${c.properties} properties, ${c.drafts} drafts, ${c.saved_clauses} clauses.`, info: true });
     } catch (e) {
       toast({ text: e instanceof SyntaxError ? "That file isn't a backup file." : errorText(e), bad: true });
     }
@@ -258,11 +258,40 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
         </div>
       )}
 
+      {prefs && (
+        <details className="card">
+          <summary>
+            <strong>Advanced: reading engine</strong>
+          </summary>
+          <div className="stack" style={{ marginTop: 10 }}>
+            <p className="small muted" style={{ margin: 0 }}>
+              Which program reads photos and scans on this computer. Only one runs for each document. Digital PDFs are read directly either way.
+            </p>
+            <Choice
+              name="eng"
+              label="Reading engine"
+              value={prefs.ocr_engine || "auto"}
+              onChange={(v) => savePrefs({ ...prefs, ocr_engine: v })}
+              options={[
+                { value: "auto", label: `Automatic (this computer's default: ${status?.ocr?.default === "paddle" ? "PaddleOCR" : "Tesseract"})` },
+                { value: "tesseract", label: `Tesseract${status?.ocr?.tesseract === false ? " (not installed)" : ""}` },
+                { value: "paddle", label: `PaddleOCR${status?.ocr && !status.ocr.paddle ? " (not available here)" : ""}` },
+              ]}
+            />
+            {status?.ocr && !status.ocr.paddle && prefs.ocr_engine === "paddle" && (
+              <div className="notice warn small">{status.ocr.paddle_note} Documents will be read with Tesseract until it's set up.</div>
+            )}
+          </div>
+        </details>
+      )}
+
       <div className="card stack">
         <h2>Your data</h2>
         <p className="small">
           Download a backup of everything (people, properties, drafts, saved clauses, settings) as a file. It contains personal
-          details: store it somewhere private. Restoring adds the items back; restored drafts need reviewing again.
+          details and <strong>isn't encrypted</strong>: anyone who gets the file can read it, so store it somewhere private (for
+          an encrypted backup of the whole app, see the setup guide). Restoring adds the items back; restored drafts need
+          reviewing again.
         </p>
         <div className="row">
           <button onClick={exportData}>Download backup</button>
@@ -300,7 +329,7 @@ export default function SettingsPage({ email, onSignedOut, status }: { email: st
         <ul style={{ paddingLeft: 18, lineHeight: 1.6, margin: 0 }}>
           <li>
             Uploaded photos and PDFs are read by text recognition <strong>on this app's own server</strong>
-            {status.ocr_available ? "" : " (not installed on this server right now)"}. They are not sent to any outside OCR or AI
+            {status.ocr_available ? "" : " (not installed on this server right now)"}. They are not sent to any outside text-reading or AI
             service, and the files are deleted as soon as reading finishes. Only the details you accept are saved.
           </li>
           <li>Generated PDFs are created when you download them and aren't stored on the server.</li>

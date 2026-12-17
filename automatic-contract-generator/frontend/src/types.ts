@@ -83,7 +83,7 @@ export interface Suggestion {
   method: string;
   /** How the value was matched, e.g. "Found in the Tenant name box of the tenancy form". */
   where?: string;
-  /** How the text was read: "digital text" or "photo/scan, OCR 84%". */
+  /** How the text was read, in words: "digital text", "photo or scan" or "picture inside the PDF". */
   read?: string;
   match?: "box" | "label" | "pattern" | "mrz";
   snippet: string;

@@ -11,6 +11,7 @@ are mapped by those labels, so an owner's ID can never land in a tenant field.
 from __future__ import annotations
 
 import re
+import statistics
 import uuid
 from datetime import date
 
@@ -77,8 +78,16 @@ _DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "I": "1", "l
                             "s": "5", "B": "8", "Z": "2", "G": "6"})
 
 
+# Tesseract sometimes lays a run of digits and dashes out right to left, as it would Arabic:
+# "784-1990-1234567-1" comes back as "1-1234567-1990-784". Only that exact reversed shape (groups
+# of 1, 7, 4 and 3 digits ending in 784) is put back in order; no digit is changed.
+_EID_REVERSED = re.compile(r"(?<![\d-])(\d)\s?-\s?(\d{7})\s?-\s?(\d{4})\s?-\s?(784)(?![\d-])")
+
+
 def normalise_eid(text: str) -> str | None:
     m = EID_RE.search(text)
+    if not m and (r := _EID_REVERSED.search(text)):
+        return f"{r.group(4)}-{r.group(3)}-{r.group(2)}-{r.group(1)}"
     if not m:
         # Separators misread or a stray space inside a group: take the 15 digits that follow 784.
         run = re.search(r"7\s?[8B]\s?[4A](?:[\s\-.]*[\dOoQDIl|SsBZG]){12}", text)
@@ -174,9 +183,20 @@ def english(text: str) -> str:
     return re.sub(r"\s{2,}", " ", re.sub(r"[^\x00-\u024F\u2010-\u2027]", " ", text or "")).strip()
 
 
+_LABELISH = {"type", "usage", "size", "no", "number", "name", "premises", "dewa", "property", "plot", "building",
+             "area", "location", "unit", "owner", "owners", "tenant", "lessor", "landlord", "makani", "s", "date",
+             "contract", "value", "rent", "annual", "security", "deposit", "nationality", "community", "floor"}
+
+
+def _label_list(raw: str) -> bool:
+    """A row of column headings ("No.(s) / Type / Usage / Size / DEWA Premises No.") is not a value."""
+    words = re.findall(r"[A-Za-z]+", raw)
+    return "/" in raw and len(words) >= 2 and sum(w.lower() in _LABELISH for w in words) >= 0.5 * len(words)
+
+
 def _clean_value(field: str, raw: str):
-    raw = english(raw).strip(" :.-|\t")
-    if not raw:
+    raw = english(raw).strip(" :.-|_/\t")
+    if not raw or _label_list(raw):
         return None
     f = domain.FIELD_BY_KEY[field]
     if f.kind == "money":
@@ -200,8 +220,8 @@ def _clean_value(field: str, raw: str):
         return m.group(0).strip() if m else None
     if f.kind == "digits":
         m = re.search(r"[A-Za-z0-9][A-Za-z0-9\-/ ]*[A-Za-z0-9]|\d", raw)
-        return m.group(0).strip() if m else None
-    if field.endswith("_name"):
+        return m.group(0).strip() if m and re.search(r"\d", m.group(0)) else None
+    if field in ("owner_name", "lessor_name", "tenant_name"):
         # A name has letters, isn't another label, and has no digits.
         if re.search(r"\d", raw) or not re.search(r"[A-Za-z]{2}", raw) or \
                 re.fullmatch(r"(?i)(nationality|date.*|sex|gender|signature|card.*|id.*|number|no\.?)", raw):
@@ -237,8 +257,10 @@ def _match_labels(lines: list[dict], labels: list[tuple[str, str]], page: int, d
             src_line = text
             conf = line["conf"]
             # Value may be on the next line when the label stands alone.
-            if not raw.strip() and idx + 1 < len(lines):
-                raw = lines[idx + 1]["text"]
+            nxt = lines[idx + 1]["text"] if idx + 1 < len(lines) else ""
+            if not raw.strip() and nxt and not nxt.rstrip().endswith(":") \
+                    and not any(r2.match(nxt) for r2, _ in compiled):
+                raw = nxt
                 src_line = f"{text} / {raw}"
                 conf = min(conf, lines[idx + 1]["conf"]) * 0.9
             value = _clean_value(key, _strip_next_label(raw))
@@ -258,26 +280,187 @@ def _match_labels(lines: list[dict], labels: list[tuple[str, str]], page: int, d
     return out
 
 
-_ALL_LABEL_WORDS = re.compile(
-    r"\s+(?:lessor|tenant|owner|plot|makani|building|property|premises|contract|annual|security|mode|"
-    r"licen[cs]e|licensing|location|e-?mail|phone)\b.*$", re.I)
+def _match_rows(words: list, labels: list[tuple[str, str]], page: int, doc_label: str, method: str) -> list[dict]:
+    """Pair labels with values by position on the page: certificates and title deeds are tables
+    (a label at the left of a row, its value further right), and text order often lists the values
+    in a different order from the labels. A value that wraps onto lines just above and below its
+    label's row (long names) is taken whole. Returns only the fields it could pair."""
+    ocr = method != "pdf-text"
+
+    def junk(w) -> bool:
+        # OCR turns other-script print (Arabic labels beside the English ones) into short, unsure
+        # Latin "words"; they aren't part of a value. Digital text is never dropped here.
+        if not ocr or float(w[5]) >= 1.0:
+            return False
+        t = re.sub(r"[^A-Za-z0-9]", "", english(str(w[4])))
+        # Only very unsure words, or short unsure all-lowercase ones ("aa", "aaa"): a short real
+        # word in a value ("New", "B2") is capitalised or has digits, and is kept.
+        return float(w[5]) < 0.5 or (len(t) <= 3 and t.islower() and float(w[5]) < 0.75)
+
+    ws = [w for w in words if english(str(w[4])) and not junk(w)]
+    dropped = [w for w in words if english(str(w[4])) and junk(w)]
+    if len(ws) < 4:
+        return []
+    h = statistics.median(w[3] - w[1] for w in ws) or 1.0
+    yc = lambda w: (w[1] + w[3]) / 2  # noqa: E731
+    def same_line(w, line):
+        y = statistics.median(yc(x) for x in line)
+        lh = statistics.median(x[3] - x[1] for x in line)
+        return abs(yc(w) - y) <= 0.5 * max(min(w[3] - w[1], 3 * h), min(lh, 3 * h), h)
+
+    rows: list[list] = []
+    for w in sorted(ws, key=yc):
+        if rows and same_line(w, rows[-1]):
+            rows[-1].append(w)
+        else:
+            rows.append([w])
+    rows = [sorted(r, key=lambda w: w[0]) for r in rows]
+    compiled = [(re.compile(rf"^(?:{pat})(?:\s*/\s*[a-z]{{1,8}}\.?)?\s*:?$", re.I), key) for pat, key in labels]
+    found = []  # (key, x1, y, ids of label words)
+    for row in rows:
+        i = 0
+        while i < len(row):
+            # A label starts a row, or follows a clear gap (second column).
+            if i and row[i][0] - row[i - 1][2] < 1.5 * h:
+                i += 1
+                continue
+            best = None
+            for j in range(i, min(i + 6, len(row))):
+                if j > i and row[j][0] - row[j - 1][2] > 1.5 * h:
+                    break
+                text = english(" ".join(str(w[4]) for w in row[i:j + 1]))
+                # The label must be complete. A label of two or more words counts as it is; a one-word
+                # label ("Owners", "Location") needs its colon or the form's ____ leader, because
+                # "Owners" alone is also the start of "Owners numbers and their shares".
+                nxt = str(row[j + 1][4]) if j + 1 < len(row) else ""
+                ends = (text.endswith(":") or len(re.findall(r"[A-Z][a-z]+|[a-z]{2,}|[A-Z]{2,}", text)) >= 2
+                        or nxt.startswith("_"))  # the form's ____ leader
+                for rx, key in compiled:
+                    if ends and rx.match(text):
+                        best = (j, key)
+            if best:
+                j, key = best
+                found.append((key, row[j][2], statistics.mean(yc(w) for w in row[i:j + 1]),
+                              {id(w) for w in row[i:j + 1]}))
+                i = j + 1
+            else:
+                i += 1
+    if not found:
+        return []
+    label_ids = set().union(*(f[3] for f in found))
+    by_id = {id(w): w for w in ws}
+    free = sorted((w for w in ws if id(w) not in label_ids), key=lambda w: w[0])
+    # Follow each label's own line word by word, so a tilted line (an unstraightened photo) is
+    # taken whole even where it has drifted a line height away from the label.
+    chains = []
+    for _, x1, _, ids in found:
+        last = max((by_id[i] for i in ids), key=lambda w: w[2])
+        chain = set()
+        for w in free:
+            if w[0] < x1 - 1:
+                continue
+            if abs(yc(w) - yc(last)) <= 0.5 * h and (not chain or w[0] - last[2] <= 4 * h):
+                chain.add(id(w))
+                last = w
+        chains.append(chain)
+    taken: dict[int, list] = {}
+    for w in free:
+        cands = [(0 if id(w) in chains[n] else round(abs(yc(w) - y) / (0.5 * h)), w[0] - x1, n)
+                 for n, (_, x1, y, _) in enumerate(found)
+                 if w[0] >= x1 - 1 and (id(w) in chains[n] or abs(yc(w) - y) <= 0.9 * h)]
+        if cands:
+            taken.setdefault(min(cands)[2], []).append(w)
+    out, seen = [], set()
+    for n, (key, x1, y, _) in enumerate(found):
+        vw = taken.get(n)
+        if not vw or key in seen:
+            continue
+        # Per line of the value: left to right, stopping at a wide gap (the next, unknown column).
+        own = [w for w in vw if id(w) in chains[n]]
+        lines: list[list] = []
+        for w in sorted((w for w in vw if id(w) not in chains[n]), key=yc):
+            if lines and same_line(w, lines[-1]):
+                lines[-1].append(w)
+            else:
+                lines.append([w])
+        if own:  # the label's own line, in its place among any wrapped lines above and below
+            y_own = statistics.median(yc(w) for w in own)
+            lines = [ln for ln in lines if yc(ln[0]) < y_own] + [own] + [ln for ln in lines if yc(ln[0]) >= y_own]
+        parts = []
+        for ln in lines:
+            ln.sort(key=lambda w: w[0])
+            keep = [ln[0]]
+            for a, b in zip(ln, ln[1:]):
+                if b[0] - a[2] > 4 * h:
+                    break
+                keep.append(b)
+            parts.append(keep)
+        raw = " ".join(english(str(w[4])) for part in parts for w in part)
+        value = _clean_value(key, _strip_next_label(raw))
+        if value in (None, ""):
+            continue
+        seen.add(key)
+        conf = min(float(w[5]) for part in parts for w in part)
+        note = "Read as day/month/year." if domain.FIELD_BY_KEY[key].kind == "date" else ""
+        if len(parts) > 1:
+            note = (note + " " if note else "") + f"Written over {len(parts)} lines on the document: check it's complete."
+        # Unclear marks left out right beside or inside the value: it may be incomplete, so it
+        # is flagged for review rather than shown as if whole.
+        allv = [w for part in parts for w in part]
+        # Up to where the next label on this line starts (or the page edge).
+        x_end = min([min(by_id[i][0] for i in ids2) for m, (_, _, y2, ids2) in enumerate(found)
+                     if m != n and abs(y2 - y) <= 0.5 * h and min(by_id[i][0] for i in ids2) > x1] or [float("inf")])
+        if any(min(abs(yc(d) - yc(v)) for v in allv) <= 0.5 * h and x1 - 1 <= d[0] < x_end for d in dropped):
+            conf = min(conf, 0.45)
+            note = (note + " " if note else "") + "Unclear marks next to this value were left out: check it's complete."
+        out.append(_sugg(key, value, conf, page, doc_label, raw, method, note=note, match="row"))
+    return out
+
+
+# Where a second label starts on the same line (two-column layouts), the value ends. Only a real
+# label counts: a known label PHRASE ("Owner Name", "Building Name", "Annual Rent"), or a known label
+# word followed by a colon ("Location:", "Nationality:"). A single word such as "Tenant", "Owner" or
+# "Property" inside a value ("Owner Properties LLC", "Dummy O'Neil Tenant") never cuts it.
+_LABEL_PHRASES = (
+    r"(?:owner|lessor|landlord|tenant)'?s?\s+(?:name|emirates\s+id|e-?mail|phone|number)",
+    r"(?:plot|makani|property|unit|premises|licen[cs]e)\s+no\b\.?", r"(?:plot|makani|property|unit)\s+number",
+    r"building\s+name", r"property\s+(?:type|area|size|usage)", r"premises\s+no", r"contract\s+(?:value|period|amount)",
+    r"annual\s+(?:rent|amount)", r"security\s+deposit", r"mode\s+of\s+payment", r"licensing\s+authority",
+    r"(?:contract\s+)?(?:start|end)\s+date", r"area\s+in\s+sq", r"owners\s+and\s+their\s+shares",
+)
+_LABEL_WORDS = (r"owners?|lessor|landlord|tenant|plot|makani|building|property|premises|contract|annual|security|"
+                r"location|community|e-?mail|phone|mobile|nationality|usage|unit|area|date|sex|gender")
+_NEXT_LABEL = re.compile(r"(?:\s*[|\u2502]\s*|\s+)(?:(?:" + "|".join(_LABEL_PHRASES) + r")\b|(?:" + _LABEL_WORDS
+                         + r")(?:'?s)?\s*(?::|_{2,}|\s_))", re.I)  # "Location:" or "Location ____" (a form's leader)
 
 
 def _strip_next_label(raw: str) -> str:
-    """Two-column layouts put a second label on the same line; cut the value there."""
-    return _ALL_LABEL_WORDS.sub("", raw) if len(raw) > 3 else raw
+    """Two-column layouts put a second label on the same line; cut the value where it starts."""
+    if len(raw) <= 3:
+        return raw
+    m = _NEXT_LABEL.search(raw)
+    return raw[:m.start()].rstrip(" |\u2502:-") if m else raw
 
 
 # How a value was matched to a field. The read quality (digital text or OCR confidence) is
 # multiplied by this, so a loose match is never reported as high confidence even when the
 # text itself was read perfectly.
-MATCH_WEIGHT = {"box": 0.95, "mrz": 0.9, "label": 0.8, "pattern": 0.7}
+MATCH_WEIGHT = {"box": 0.95, "mrz": 0.9, "label": 0.8, "row": 0.8, "pattern": 0.7}
 MATCH_TEXT = {
     "box": "Found in the {field} box of the tenancy form",
     "mrz": "Read from the machine-readable lines (the <<< rows) of the passport or ID card",
     "label": "Found next to a “{field}” label",
+    "row": "Found in the same row as a “{field}” label",
     "pattern": "Looks like a {field}, found on the page (not next to a label)",
 }
+
+
+def _read_text(method: str, read: float) -> str:
+    if method == "pdf-text" or (method == "pdf-text+ocr" and read >= 1.0):
+        return "digital text"
+    if method == "pdf-text+ocr":
+        return "picture inside the PDF"
+    return "photo or scan"
 
 
 def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="label"):
@@ -289,7 +472,9 @@ def _sugg(field, value, conf, page, doc_label, snippet, method, note="", match="
         "field": field,
         "value": value,
         "confidence": round(conf, 2),
-        "read": "digital text" if method == "pdf-text" else f"photo/scan, OCR {round(read * 100)}%",
+        # How it was read, in words. No percentage: a reading score says nothing about whether
+        # the right text went to the right field.
+        "read": _read_text(method, read),
         "match": match,
         "where": MATCH_TEXT.get(match, "").format(field=label),
         "low_confidence": value is None or conf < LOW_CONFIDENCE,
@@ -391,10 +576,16 @@ def _box_suggestions(boxed: dict, pno: int, doc_label: str, method: str) -> list
         note = ""
         if domain.FIELD_BY_KEY[key].kind == "date":
             note = "Read as day/month/year."
-        if method != "pdf-text":
+        ocr = method != "pdf-text" and (method != "pdf-text+ocr" or v["conf"] < 1.0)
+        if ocr:
             note = (note + " " if note else "") + "Read from a photo or scan: check it against the document."
+        if v.get("faint"):
+            note = (note + " " if note else "") + "Printed faintly: check every character against the document."
+        if v.get("mixed"):
+            note = (note + " " if note else "") + ("Part of this may be faint background print (such as a watermark)"
+                                                   " read together with the value: check where the value ends.")
         if value in (None, ""):
-            if method != "pdf-text" and v["conf"] < 0.6:
+            if ocr and v["conf"] < 0.6 and not v.get("faint"):
                 continue  # OCR noise in an empty box, not a value
             out.append(_sugg(key, None, 0.0, pno, doc_label, v["text"], method, match="box",
                              note="Something is written in this box but it couldn't be read as this field."))
@@ -439,7 +630,11 @@ def suggestions_for(doc_type: str, role: str | None, extraction: dict, doc_label
                 and any(not k.startswith("_") for k in boxed["fields"]):
             out += _box_suggestions(boxed, pno, doc_label, method)
         elif doc_type in LABELS:
-            out += _match_labels(lines, LABELS[doc_type], pno, doc_label, method)
+            # Pairing by position first; reading order only for the fields that didn't pair.
+            by_row = _match_rows(page.get("words") or [], LABELS[doc_type], pno, doc_label, method)
+            paired = {x["field"] for x in by_row}
+            out += by_row + [x for x in _match_labels(lines, LABELS[doc_type], pno, doc_label, method)
+                             if x["field"] not in paired]
             if doc_type in ("tenancy_contract",):
                 # Contract period "From .. To .." on one line
                 for ln in lines:
