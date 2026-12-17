@@ -171,7 +171,8 @@ def _remake(c: KeptContract, data: dict) -> dict:
         raise HTTPException(409, "The original contract's file is no longer kept, so this renewal can't be remade.")
     try:
         rep, work = dr.run("renew", inp=source, changes=dr.changes(data["rows"]),
-                           decisions=data.get("decisions") or {}, areas=data.get("areas") or {})
+                           decisions=data.get("decisions") or {}, areas=data.get("areas") or {},
+                           manual=data.get("manual") or [], blank=data.get("blank") or [])
         try:
             out = (work / "out.pdf").read_bytes()
         finally:
@@ -215,10 +216,32 @@ def start_renewal(cid: str, user: User = Depends(auth.current_user), db: Session
     return _out(c)
 
 
+class Box(BaseModel):
+    page: int = Field(ge=1, le=200)
+    rect: tuple[float, float, float, float]
+    key: str | None = None  # a value pointed to; none for an area to blank
+
+
 class RenewIn(BaseModel):
     revision: int
     rows: dict[str, dict] = Field(default_factory=dict)  # key -> {"new": ..., "old": ... (only if not found)}
     decisions: dict[str, str] = Field(default_factory=dict)
+    manual: list[Box] | None = None  # replaces the list when given
+    blank: list[Box] | None = None
+
+
+def _boxes(items: list[Box], pages: int, with_key: bool, rows: dict) -> list[dict]:
+    if len(items) > 60:
+        raise HTTPException(422, "Too many boxes.")
+    out = []
+    for b in items:
+        x0, y0, x1, y1 = b.rect
+        if b.page > pages or not (0 <= x0 < x1 <= 5000 and 0 <= y0 < y1 <= 5000) or (x1 - x0) < 3 or (y1 - y0) < 3:
+            raise HTTPException(422, "That box isn't on the page. Draw it again.")
+        if with_key and b.key not in rows:
+            raise HTTPException(422, "Choose which value you are pointing to.")
+        out.append({"page": b.page, "rect": [round(v, 2) for v in b.rect], **({"key": b.key} if with_key else {})})
+    return out
 
 
 @router.put("/{cid}")
@@ -237,7 +260,7 @@ def save_renewal(cid: str, body: RenewIn, user: User = Depends(auth.current_user
             if "new" in v:
                 rows[k]["new"] = dr.parse_row_value(rows[k]["kind"], v["new"])
                 rows[k]["src"] = None
-            if "old" in v and rows[k].get("old_text") is None:  # typed because it wasn't read
+            if "old" in v and (rows[k].get("old_text") is None or rows[k].get("old_ocr")):  # not read, or read by OCR
                 rows[k]["old"] = dr.parse_row_value(rows[k]["kind"], v["old"])
                 rows[k]["old_typed"] = rows[k]["old"] is not None
         except ValueError as exc:
@@ -246,6 +269,11 @@ def save_renewal(cid: str, body: RenewIn, user: User = Depends(auth.current_user
         raise HTTPException(422, "Bad decision.")
     data["rows"] = rows
     data["decisions"] = {k: v for k, v in body.decisions.items() if len(k) < 120}
+    pages = len((data.get("preview") or {}).get("page_images") or []) or 200
+    if body.manual is not None:
+        data["manual"] = _boxes(body.manual, pages, True, rows)
+    if body.blank is not None:
+        data["blank"] = _boxes(body.blank, pages, False, rows)
     data = _remake(c, data)
     return _out(_save(db, c, data))
 

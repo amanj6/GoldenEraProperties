@@ -12,6 +12,7 @@ export interface KeptRow {
   old: string | number | null;
   old_text: string | null;
   old_typed?: boolean;
+  old_ocr?: boolean;
   page: number | null;
   new: string | number | null;
   src: string | null;
@@ -32,6 +33,8 @@ interface Summary {
   changed: { key: string; label: string; old: any; new: any; kind: string; places: Place[] }[];
   decide: Place[];
   failed: Place[];
+  check: Place[];
+  scan_pages: number[];
   not_found: { key: string; label: string }[];
   signatures: { page: number; what: string }[];
   kept: { page: number; what: string; why: string }[];
@@ -88,32 +91,96 @@ export default function KeptContractPage({ id, step }: { id: string; step?: stri
   return <Renewal rec={rec} setRec={setRec} step={step === "review" || rec.confirmed_at ? "review" : "values"} />;
 }
 
-function PageImages({ id, imgs, v, marks, label }: { id: string; imgs: PageImg[]; v: string; marks?: Place[]; label: string }) {
+export interface DrawnBox {
+  page: number;
+  rect: number[];
+  key?: string;
+}
+const PX = 110 / 72; // page pictures are drawn at 110 dpi
+
+function PageImages({
+  id,
+  imgs,
+  v,
+  marks,
+  label,
+  boxes,
+  drawing,
+  onBox,
+}: {
+  id: string;
+  imgs: PageImg[];
+  v: string;
+  marks?: Place[];
+  label: string;
+  boxes?: (DrawnBox & { kind: "point" | "blank" })[];
+  drawing?: boolean;
+  onBox?: (b: DrawnBox) => void;
+}) {
+  const [drag, setDrag] = useState<{ page: number; x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const pos = (e: React.PointerEvent, el: HTMLElement, p: PageImg) => {
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(p.width, ((e.clientX - r.left) / r.width) * p.width)) / PX,
+      y: Math.max(0, Math.min(p.height, ((e.clientY - r.top) / r.height) * p.height)) / PX,
+    };
+  };
+  const pct = (p: PageImg, r: number[], pad = 0) => ({
+    left: `${((r[0] * PX - pad) / p.width) * 100}%`,
+    top: `${((r[1] * PX - pad) / p.height) * 100}%`,
+    width: `${(((r[2] - r[0]) * PX + 2 * pad) / p.width) * 100}%`,
+    height: `${(((r[3] - r[1]) * PX + 2 * pad) / p.height) * 100}%`,
+  });
   return (
     <div className="preview-pages big-pages">
       {imgs.map((p, i) => (
         <figure key={p.name} style={{ position: "relative" }}>
-          <div style={{ position: "relative" }}>
-            <img src={`/api/contracts/${id}/files/${p.name}?v=${v}`} alt={`${label}, page ${i + 1}`} loading="lazy" />
+          <div
+            className={drawing ? "drawable" : ""}
+            style={{ position: "relative" }}
+            onPointerDown={
+              drawing
+                ? (e) => {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                    const q = pos(e, e.currentTarget as HTMLElement, p);
+                    setDrag({ page: i + 1, x0: q.x, y0: q.y, x1: q.x, y1: q.y });
+                  }
+                : undefined
+            }
+            onPointerMove={
+              drawing && drag?.page === i + 1
+                ? (e) => {
+                    const q = pos(e, e.currentTarget as HTMLElement, p);
+                    setDrag((d) => d && { ...d, x1: q.x, y1: q.y });
+                  }
+                : undefined
+            }
+            onPointerUp={
+              drawing && drag?.page === i + 1
+                ? (e) => {
+                    const q = pos(e, e.currentTarget as HTMLElement, p); // where the drag ended
+                    const r = [Math.min(drag.x0, q.x), Math.min(drag.y0, q.y), Math.max(drag.x0, q.x), Math.max(drag.y0, q.y)];
+                    setDrag(null);
+                    if (r[2] - r[0] >= 4 && r[3] - r[1] >= 4) onBox?.({ page: i + 1, rect: r.map((x) => Math.round(x * 10) / 10) });
+                  }
+                : undefined
+            }
+          >
+            <img src={`/api/contracts/${id}/files/${p.name}?v=${v}`} alt={`${label}, page ${i + 1}`} loading="lazy" draggable={false} />
             {(marks || [])
               .filter((m) => m.page === i + 1 && m.rect)
-              .map((m) => {
-                const k = 110 / 72;
-                const [x0, y0, x1, y1] = m.rect as number[];
-                return (
-                  <span
-                    key={m.id}
-                    className="change-mark"
-                    aria-hidden
-                    style={{
-                      left: `${((x0 * k - 3) / p.width) * 100}%`,
-                      top: `${((y0 * k - 3) / p.height) * 100}%`,
-                      width: `${(((x1 - x0) * k + 30) / p.width) * 100}%`,
-                      height: `${(((y1 - y0) * k + 6) / p.height) * 100}%`,
-                    }}
-                  />
-                );
-              })}
+              .map((m) => (
+                <span key={m.id} className="change-mark" aria-hidden style={pct(p, [m.rect![0], m.rect![1], m.rect![2] + 18, m.rect![3]], 2)} />
+              ))}
+            {(boxes || [])
+              .filter((b) => b.page === i + 1)
+              .map((b, j) => (
+                <span key={j} className={b.kind === "blank" ? "blank-mark" : "point-mark"} aria-hidden style={pct(p, b.rect)} />
+              ))}
+            {drag && drag.page === i + 1 && (
+              <span className="draw-mark" aria-hidden style={pct(p, [Math.min(drag.x0, drag.x1), Math.min(drag.y0, drag.y1), Math.max(drag.x0, drag.x1), Math.max(drag.y0, drag.y1)])} />
+            )}
           </div>
           <figcaption>Page {i + 1}</figcaption>
         </figure>
@@ -294,8 +361,8 @@ function Values({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
     <section className="card stack">
       {scans.length > 0 && (
         <div className="notice">
-          {pagesText(scans).replace(/^p/, "P")} {scans.length === 1 ? "is a scan or photo" : "are scans or photos"}. Values on {scans.length === 1 ? "it" : "them"} are not
-          changed here, so check {scans.length === 1 ? "that page" : "those pages"} in the review.
+          {pagesText(scans).replace(/^p/, "P")} {scans.length === 1 ? "is a scan or photo" : "are scans or photos"}: values there are read with OCR and redrawn in the
+          picture. If an old value below wasn't found, type it; you can also point to it on the page in the next step.
         </div>
       )}
       {Object.entries(rows).map(([k, r]) => {
@@ -307,11 +374,11 @@ function Values({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
               <div className="small muted">
                 {notFound && !r.old_typed
                   ? "Was: not found in the original."
-                  : `Was: ${r.old_text || show(r.kind, r.old)}${r.page ? ` (page ${r.page})` : ""}`}
+                  : `Was: ${r.old_text || show(r.kind, r.old)}${r.page ? ` (page ${r.page})` : ""}${r.old_ocr ? " · read from a scan: check it" : ""}`}
               </div>
-              {notFound && (
+              {(notFound || r.old_ocr) && (
                 <label className="field small" style={{ marginTop: 6 }}>
-                  <span className="lbl">Old value, if it is in the contract (it will be searched for)</span>
+                  <span className="lbl">{r.old_ocr ? "Old value (correct it if it was misread)" : "Old value, if it is in the contract (it will be searched for)"}</span>
                   <DateOrMoney kind={r.kind} value={r.old} label={`Old ${r.label}`} onChange={(v) => set(k, "old", v)} />
                 </label>
               )}
@@ -347,8 +414,16 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
   const [compare, setCompare] = useState(false);
   const [looked, setLooked] = useState(false);
   const [original, setOriginal] = useState<Kept | null>(null);
+  const [manual, setManual] = useState<DrawnBox[]>(rec.data.manual || []);
+  const [blank, setBlank] = useState<DrawnBox[]>(rec.data.blank || []);
+  const [tool, setTool] = useState<{ kind: "point"; key: string } | { kind: "blank" } | null>(null);
   const prev = rec.data.preview || {};
-  const dirty = JSON.stringify(decisions) !== JSON.stringify(rec.data.decisions || {});
+  const rows: Record<string, KeptRow> = rec.data.rows;
+  const changing = Object.entries(rows).filter(([, r]) => r.new !== null && r.new !== undefined && r.new !== r.old);
+  const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
+  const decisionsDirty = !same(decisions, rec.data.decisions || {});
+  const boxesDirty = !same(manual, rec.data.manual || []) || !same(blank, rec.data.blank || []);
+  const dirty = decisionsDirty || boxesDirty;
   const allPlaces = useMemo(() => s.changed.flatMap((g) => g.places), [s]);
   const sigPages = s.signatures.map((x) => x.page);
 
@@ -359,8 +434,9 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
   async function applyDecisions() {
     setBusy("apply");
     try {
-      setRec(await api.put(`/api/contracts/${rec.id}`, { revision: rec.revision, decisions }));
+      setRec(await api.put(`/api/contracts/${rec.id}`, { revision: rec.revision, decisions, manual, blank }));
       setLooked(false);
+      setTool(null);
     } catch (e) {
       toast({ text: errorText(e), bad: true });
     } finally {
@@ -394,6 +470,18 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
             ))}
           </ul>
         )}
+        {(s.check || []).length > 0 && (
+          <div className="notice">
+            <strong>Look at these on the page:</strong> they were redrawn on a scan or photo, but reading them back didn't confirm them.
+            <ul className="changes">
+              {s.check.map((p) => (
+                <li key={p.id}>
+                  {p.label} on page {p.page}: {p.new_text}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {s.decide.length > 0 && (
           <div className="stack">
             <h3>Needs your decision</h3>
@@ -416,7 +504,7 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
             ))}
           </div>
         )}
-        {dirty && (
+        {decisionsDirty && (
           <div className="row">
             <button className="primary" disabled={!!busy} onClick={applyDecisions}>
               {busy === "apply" ? "Remaking the copy…" : "Apply and remake the copy"}
@@ -429,13 +517,14 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
             <ul className="changes">
               {s.failed.map((p) => (
                 <li key={p.id}>
-                  <strong>{p.label}</strong> on page {p.page} (“{p.found}”): {p.reason} Change it by hand on the printed copy, or upload a clearer file.
+                  <strong>{p.label}</strong> on page {p.page}
+                  {p.found ? ` (“${p.found}”)` : ""}: {p.reason} Point to it again with a box drawn more closely, change it by hand on the printed copy, or upload a clearer file.
                 </li>
               ))}
               {s.not_found.map((n) => (
                 <li key={n.key}>
                   <strong>{n.label}</strong>: the old value wasn't found anywhere in the contract.{" "}
-                  <a href={`#/kept/${rec.id}/values`}>Check the old value</a>
+                  <a href={`#/kept/${rec.id}/values`}>Check the old value</a>, or point to it on the page below.
                 </li>
               ))}
             </ul>
@@ -445,14 +534,87 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
           {s.signatures.length > 0
             ? `Signatures removed: ${s.signatures.length} item${s.signatures.length === 1 ? "" : "s"} (signatures, stamps and signature dates) on ${pagesText(sigPages)}.`
             : "No signatures or stamps were found in the signature areas."}
-          {s.kept.length > 0 && ` ${s.kept.length} picture${s.kept.length === 1 ? "" : "s"} only partly inside a signature area (for example a logo) ${s.kept.length === 1 ? "was" : "were"} kept: check the preview.`}
         </p>
+        {s.kept.length > 0 && (
+          <ul className="changes small">
+            {s.kept.map((k, i) => (
+              <li key={i}>
+                Kept on page {k.page}: {k.what}. {k.why}
+              </li>
+            ))}
+          </ul>
+        )}
         {(rec.data.scan_pages || []).length > 0 && (
           <div className="notice">
-            {pagesText(rec.data.scan_pages).replace(/^p/, "P")}: scans or photos, not changed here. Look at them in the preview.
+            {pagesText(rec.data.scan_pages).replace(/^p/, "P")}: scans or photos. Changes there are redrawn in the picture, so look at each one below; on photos the
+            patch can show. Black-ink signatures away from the tenancy form aren't removed automatically: use “Blank an area”.
           </div>
         )}
       </section>
+
+      {!rec.confirmed_at && (
+        <section className="card stack tools-card">
+          <h3 style={{ margin: 0 }}>Something missed?</h3>
+          <p className="small muted" style={{ margin: 0 }}>
+            Choose a tool, then drag a box on the page below. Nothing changes until you apply.
+          </p>
+          <div className="row wrap">
+            <label className="field" style={{ margin: 0 }}>
+              <span className="lbl">Point to a value</span>
+              <select
+                value={tool?.kind === "point" ? tool.key : ""}
+                onChange={(e) => setTool(e.target.value ? { kind: "point", key: e.target.value } : null)}
+                disabled={changing.length === 0}
+              >
+                <option value="">{changing.length ? "Choose the value…" : "No new values to place"}</option>
+                {changing.map(([k, r]) => (
+                  <option key={k} value={k}>
+                    {r.label} → {show(r.kind, r.new)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className={tool?.kind === "blank" ? "primary" : ""} onClick={() => setTool(tool?.kind === "blank" ? null : { kind: "blank" })} aria-pressed={tool?.kind === "blank"}>
+              Blank an area
+            </button>
+            {tool && <button onClick={() => setTool(null)}>Stop drawing</button>}
+          </div>
+          {tool && (
+            <div className="notice small">
+              {tool.kind === "blank" ? "Drag a box over what should be blank (a signature, a stamp, a date)." : `Drag a box around the old ${rows[tool.key].label.toLowerCase()} on the page.`}
+            </div>
+          )}
+          {(manual.length > 0 || blank.length > 0) && (
+            <ul className="changes">
+              {manual.map((b, i) => (
+                <li key={`m${i}`} className="row" style={{ alignItems: "center" }}>
+                  <span className="grow">
+                    {rows[b.key!]?.label} pointed to on page {b.page}
+                  </span>
+                  <button className="small" onClick={() => setManual((m) => m.filter((_, j) => j !== i))}>
+                    Remove
+                  </button>
+                </li>
+              ))}
+              {blank.map((b, i) => (
+                <li key={`b${i}`} className="row" style={{ alignItems: "center" }}>
+                  <span className="grow">Area blanked on page {b.page}</span>
+                  <button className="small" onClick={() => setBlank((x) => x.filter((_, j) => j !== i))}>
+                    Restore
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {boxesDirty && (
+            <div className="row">
+              <button className="primary" disabled={!!busy} onClick={applyDecisions}>
+                {busy === "apply" ? "Remaking the copy…" : "Apply and remake the copy"}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       <section className="stack">
         <div className="row wrap" style={{ alignItems: "center" }}>
@@ -470,7 +632,20 @@ function Review({ rec, setRec }: { rec: Kept; setRec: (r: Kept) => void }) {
           These pictures are drawn from the exact file you download. The outlines are only shown here, never in the PDF.
         </p>
         <div className={compare ? "compare" : ""}>
-          <PageImages id={rec.id} imgs={prev.page_images || []} v={prev.sha256 || ""} marks={marks ? allPlaces : []} label="Renewed contract" />
+          <PageImages
+            id={rec.id}
+            imgs={prev.page_images || []}
+            v={prev.sha256 || ""}
+            marks={marks ? allPlaces : []}
+            label="Renewed contract"
+            boxes={[...manual.map((b) => ({ ...b, kind: "point" as const })), ...blank.map((b) => ({ ...b, kind: "blank" as const }))]}
+            drawing={!!tool && !rec.confirmed_at}
+            onBox={(b) => {
+              if (!tool) return;
+              if (tool.kind === "point") setManual((m) => [...m, { ...b, key: tool.key }]);
+              else setBlank((x) => [...x, b]);
+            }}
+          />
           {compare && original && (
             <PageImages
               id={original.id}

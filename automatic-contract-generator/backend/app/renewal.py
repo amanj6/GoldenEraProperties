@@ -62,6 +62,8 @@ _DATE_STYLES = [
     ("dd.mm.yyyy", lambda d, m, mm: f"{d.day:02d}.{d.month:02d}.{d.year}"),
     ("dd/mm/yy", lambda d, m, mm: f"{d.day:02d}/{d.month:02d}/{str(d.year)[2:]}"),
     ("d/m/yy", lambda d, m, mm: f"{d.day}/{d.month}/{str(d.year)[2:]}"),
+    ("dd-mm-yy", lambda d, m, mm: f"{d.day:02d}-{d.month:02d}-{str(d.year)[2:]}"),
+    ("d-m-yy", lambda d, m, mm: f"{d.day}-{d.month}-{str(d.year)[2:]}"),
     ("iso", lambda d, m, mm: d.isoformat()),
     ("d Month yyyy", lambda d, m, mm: f"{d.day} {m} {d.year}"),
     ("dd Month yyyy", lambda d, m, mm: f"{d.day:02d} {m} {d.year}"),

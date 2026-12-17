@@ -127,22 +127,40 @@ def form_box(r: dict, key: str) -> pymupdf.Rect | None:
     return pymupdf.Rect(min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
 
 
-def read_values(pdf: bytes) -> dict:
-    """The old values the form's boxes hold, read from the text, with where they are."""
+def read_values(pdf: bytes, ocr: bool = True) -> dict:
+    """The old values the form's boxes hold, with where they are: read from the text, or with
+    OCR on scanned pages (marked so: those must be checked)."""
     from ..ocr.parsers import _clean_value
+    from ..ocr.template_read import read_page
+    from . import amend_scan as sc
 
     doc = pymupdf.open(stream=pdf, filetype="pdf")
     pages = form_pages(doc)
+    scanned: dict[int, dict] = {}
+    if ocr:
+        for i, pg in enumerate(doc):
+            if i not in pages and sc.is_scan(pg):
+                try:
+                    words = sc.ocr_words(sc.render(pg))
+                except Exception:  # Tesseract missing or failing: the values are typed instead
+                    break
+                r = read_page({"words": [w[:6] for w in words], "method": "ocr"})
+                if r:
+                    scanned[i] = r
     found: dict[str, dict] = {}
-    for i, r in pages.items():
+    about: dict[str, str] = {}
+    for i, r in sorted({**pages, **scanned}.items()):
+        for k in ("tenant_name", "property_no", "building_name"):
+            if k in r["fields"] and k not in about:
+                about[k] = r["fields"][k]["text"][:80]
         for key, v in r["fields"].items():
             if key not in FORM_KEYS or key in found:
                 continue
             value = _clean_value(key, v["text"])
             if value not in (None, ""):
-                found[key] = {"value": value, "text": v["text"], "page": i + 1}
-    return {"pages": doc.page_count, "form_pages": sorted(p + 1 for p in pages),
-            "text_pages": sum(1 for p in doc if p.get_text("text").strip()), "values": found}
+                found[key] = {"value": value, "text": v["text"], "page": i + 1, **({"ocr": True} if i in scanned else {})}
+    return {"pages": doc.page_count, "form_pages": sorted(p + 1 for p in {**pages, **scanned}),
+            "text_pages": sum(1 for p in doc if p.get_text("text").strip()), "values": found, "about": about}
 
 
 def _lines(page) -> list[tuple[str, list[tuple[int, int, tuple]]]]:
@@ -173,41 +191,73 @@ def _phrase_ok(key: str, line: str, a: int) -> bool:
     return re.search(r"\b(?:" + pat + r")\b", line, re.I) is not None
 
 
-def find(pdf: bytes, changes: list[dict]) -> list[Occurrence]:
-    """Every place each old value appears. changes: [{key, kind, old}]"""
+def _variants(ch: dict) -> list[tuple[str, str]]:
+    return rn.date_variants(ch["old"]) if ch["kind"] == "date" else rn.money_variants(ch["old"])
+
+
+def match_lines(pi: int, line_list, changes: list[dict], box_of, rect_of, where: str) -> list[Occurrence]:
+    """Occurrences of the old values in one page's lines (text or OCR), with the confidence rule:
+    in the form's own box for the value, or the exact value next to its own wording."""
+    out = []
+    for ch in changes:
+        variants = _variants(ch)
+        if not variants:
+            continue
+        style_of = {t.lower(): st for t, st in variants}
+        forms = [t for t, _s in variants]
+        box = box_of(ch["key"])
+        for line, spans in line_list:
+            for a, b in rn._find(line, forms):
+                rect = rect_of(line, spans, a, b)
+                text = line[a:b]
+                in_box = box is not None and box.contains(pymupdf.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2))
+                phrase = _phrase_ok(ch["key"], line, a)
+                reason = ("In the form's own box for this value." if in_box else
+                          "The exact old value, next to its own wording on the same line." if phrase else
+                          "The same date or amount, but not next to wording that says what it is.")
+                out.append(Occurrence(
+                    id=f"{ch['key']}@{pi}:{round(rect.x0)}:{round(rect.y0)}", key=ch["key"], page=pi,
+                    rect=tuple(round(v, 2) for v in rect), found=text, style=style_of.get(text.lower(), ""),
+                    where="form box" if in_box and where == "text" else where, context=line[max(0, a - 60):b + 60],
+                    confident=in_box or phrase, reason=reason))
+    return out
+
+
+def _dedupe(out: list[Occurrence]) -> list[Occurrence]:
+    """One place can't be claimed by two values with different new figures."""
+    seen: dict[tuple, Occurrence] = {}
+    for o in out:
+        k = (o.page, o.rect)
+        if k in seen and seen[k].key != o.key:
+            for x in (o, seen[k]):
+                if x.where != "form box":
+                    x.confident = False
+                    x.reason = "This figure matches more than one value; choose which it is."
+        seen.setdefault(k, o)
+    return out
+
+
+def find(pdf: bytes, changes: list[dict], skip: set[int] | frozenset = frozenset()) -> list[Occurrence]:
+    """Every place each old value appears on pages with real text (skip: scanned pages).
+    changes: [{key, kind, old}]"""
     doc = pymupdf.open(stream=pdf, filetype="pdf")
     pages = form_pages(doc)
     out: list[Occurrence] = []
-    for ch in changes:
-        variants = rn.date_variants(ch["old"]) if ch["kind"] == "date" else rn.money_variants(ch["old"])
-        if not variants:
+    for pi, page in enumerate(doc):
+        if pi in skip:
             continue
-        style_of = dict(variants)
-        forms = [t for t, _s in variants]
-        for pi, page in enumerate(doc):
+
+        def rect_of(line, spans, a, b, page=page):
+            ws = [w for s0, s1, w in spans if s0 < b and a < s1]
+            union = pymupdf.Rect(min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws))
+            hits = page.search_for(line[a:b], clip=union + (-1, -1, 1, 1))
+            return hits[0] if hits else union
+
+        out += match_lines(pi, _lines(page), changes,
+                           lambda key, pi=pi: form_box(pages[pi], key) if pi in pages else None, rect_of, "text")
+        for ch in changes:
+            style_of = dict(_variants(ch))
             box = form_box(pages[pi], ch["key"]) if pi in pages else None
-            for line, spans in _lines(page):
-                for a, b in rn._find(line, forms):
-                    ws = [w for s0, s1, w in spans if s0 < b and a < s1]
-                    union = pymupdf.Rect(min(w[0] for w in ws), min(w[1] for w in ws),
-                                         max(w[2] for w in ws), max(w[3] for w in ws))
-                    text = line[a:b]
-                    hits = page.search_for(text, clip=union + (-1, -1, 1, 1))
-                    rect = hits[0] if hits else union
-                    style = style_of.get(text) or style_of.get(next((f for f in forms if f.lower() == text.lower()),
-                                                                    ""), "")
-                    in_box = box is not None and box.contains(pymupdf.Point((rect.x0 + rect.x1) / 2,
-                                                                           (rect.y0 + rect.y1) / 2))
-                    phrase = _phrase_ok(ch["key"], line, a)
-                    conf = in_box or phrase
-                    reason = ("In the form's own box for this value." if in_box else
-                              "The exact old value, next to its own wording on the same line." if phrase else
-                              "The same date or amount, but not next to wording that says what it is.")
-                    out.append(Occurrence(
-                        id=f"{ch['key']}@{pi}:{round(rect.x0)}:{round(rect.y0)}", key=ch["key"], page=pi,
-                        rect=tuple(round(v, 2) for v in rect), found=text, style=style,
-                        where="form box" if in_box else "text", context=line[max(0, a - 60):b + 60],
-                        confident=conf, reason=reason))
             for wdg in page.widgets() or []:
                 v = (wdg.field_value or "").strip() if isinstance(wdg.field_value, str) else ""
                 if v and v in style_of:
@@ -218,17 +268,7 @@ def find(pdf: bytes, changes: list[dict]) -> list[Occurrence]:
                         confident=_phrase_ok(ch["key"], (wdg.field_name or "").replace("_", " "), 0) or
                         (box is not None and box.intersects(r)),
                         reason="A fillable field holding the old value."))
-    # One place can't be claimed by two values with different new figures.
-    seen: dict[tuple, Occurrence] = {}
-    for o in out:
-        k = (o.page, o.rect)
-        if k in seen and seen[k].key != o.key:
-            for x in (o, seen[k]):
-                if not (x.where == "form box"):
-                    x.confident = False
-                    x.reason = "This figure matches more than one value; choose which it is."
-        seen.setdefault(k, o)
-    return out
+    return _dedupe(out)
 
 
 def new_text(ch: dict, style: str) -> str:
@@ -412,11 +452,12 @@ def signature_areas(doc) -> dict[int, list[pymupdf.Rect]]:
     return out
 
 
-def clear_signatures(pdf: bytes, extra: dict[int, list[tuple]] | None = None) -> tuple[bytes, list[dict], list[dict]]:
-    """Remove pictures, notes and typed dates lying wholly inside signature areas.
-    Returns (bytes, removed [{page, what}], kept [{page, what, why}])."""
+def clear_signatures(pdf: bytes, extra: dict[int, list[tuple]] | None = None,
+                     skip: set[int] | frozenset = frozenset()) -> tuple[bytes, list[dict], list[dict]]:
+    """Remove pictures, notes and typed dates lying wholly inside signature areas (not on the
+    skipped, scanned pages). Returns (bytes, removed [{page, what}], kept [{page, what, why}])."""
     doc = pymupdf.open(stream=pdf, filetype="pdf")
-    areas = signature_areas(doc)
+    areas = {p: a for p, a in signature_areas(doc).items() if p not in skip}
     for p, rs in (extra or {}).items():
         areas.setdefault(int(p), []).extend(pymupdf.Rect(r) for r in rs)
     removed, kept = [], []
@@ -477,36 +518,185 @@ def clean_save(pdf: bytes) -> bytes:
 
 # --- the whole renewal ----------------------------------------------------------------------
 
+def blank_text_area(pdf: bytes, page: int, rect: tuple) -> bytes:
+    """Make an area blank on a text page: text, picture pixels and drawings wholly inside go; notes
+    wholly inside are deleted."""
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    pg = doc[page]
+    r = pymupdf.Rect(rect)
+    for an in list(pg.annots() or []):
+        if (r + (-1, -1, 1, 1)).contains(an.rect):
+            pg.delete_annot(an)
+    pg.add_redact_annot(r, fill=False)
+    pg.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS, graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                        text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    return doc.tobytes()
+
+
+def _manual_occ(m: dict, ch: dict, page, scan: bool) -> Occurrence:
+    """A place the user pointed to. Its format follows the old value's if it is there."""
+    pi = int(m["page"]) - 1
+    r = pymupdf.Rect(m["rect"])
+    found, style = "", ""
+    if not scan:
+        got = " ".join(page.get_text("text", clip=r).split())
+        for t, st in _variants(ch):
+            if t.lower() in got.lower():
+                found, style = t, st
+                break
+        if found:
+            hits = page.search_for(found, clip=r + (-1, -1, 1, 1))
+            if hits:
+                r = hits[0]
+    return Occurrence(id=f"{ch['key']}@{pi}:m:{round(r.x0)}:{round(r.y0)}", key=ch["key"], page=pi,
+                      rect=tuple(round(v, 2) for v in r), found=found, style=style, where="pointed",
+                      context="", confident=True, reason="You pointed to this place.")
+
+
 def renew(pdf: bytes, changes: list[dict], decisions: dict[str, str] | None = None,
-          extra_signature_areas: dict[int, list[tuple]] | None = None) -> tuple[bytes, dict]:
+          extra_signature_areas: dict[int, list[tuple]] | None = None,
+          manual: list[dict] | None = None, blank: list[dict] | None = None) -> tuple[bytes, dict]:
     """changes: [{key, kind, old, new}] (only those whose value changes). decisions: {occurrence id:
-    "change"|"keep"} for places that weren't confident. Returns (new PDF bytes, report)."""
+    "change"|"keep"} for places that weren't confident. manual: [{key, page (1-based), rect (points)}]
+    places the user pointed to. blank: [{page, rect}] areas to make blank.
+    Returns (new PDF bytes, report)."""
+    from . import amend_scan as sc
+    from ..ocr.template_read import read_page
+
     decisions = decisions or {}
     by_key = {c["key"]: c for c in changes}
-    occs = find(pdf, changes)
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    scans = {i for i, pg in enumerate(doc) if sc.is_scan(pg)}
+    occs = find(pdf, changes, skip=scans)
+    # Scanned pages: OCR with word boxes (pixels), lined up with the form where it is one.
+    ctx: dict[int, dict] = {}
+    for pi in sorted(scans):
+        img = sc.render(doc[pi])
+        words = sc.ocr_words(img)
+        form = read_page({"words": [w[:6] for w in words], "method": "ocr"})
+
+        def rect_of(line, spans, a, b):
+            ws = [(s0, s1, w) for s0, s1, w in spans if s0 < b and a < s1]
+            (f0, f1, w0), (l0, l1, w1) = ws[0], ws[-1]
+            # Part of a word ("4250/-"): split it by character widths, not by character count.
+            tl = lambda s: pymupdf.get_text_length(s, fontname="helv", fontsize=10) or 1.0  # noqa: E731
+            x0 = w0[0] + (w0[2] - w0[0]) * tl(w0[4][:max(0, a - f0)]) / tl(w0[4]) if a > f0 else w0[0]
+            x1 = w1[2] - (w1[2] - w1[0]) * tl(w1[4][len(w1[4]) - max(0, l1 - b):]) / tl(w1[4]) if l1 > b else w1[2]
+            y0, y1 = min(w[1] for *_x, w in ws), max(w[3] for *_x, w in ws)
+            return pymupdf.Rect(x0, y0, x1, y1) / sc.K  # pixels -> points
+
+        def box_of(key, form=form):
+            if not form:
+                return None
+            b = form_box(form, key)
+            return b / sc.K if b is not None else None
+
+        occs += match_lines(pi, sc.lines(words), changes, box_of, rect_of, "scan")
+        ctx[pi] = {"img": img, "words": words, "form": form, "boxes": []}
+    occs = _dedupe(occs)
+    for m in manual or []:
+        ch = by_key.get(m.get("key"))
+        pi = int(m.get("page", 0)) - 1
+        if ch and 0 <= pi < doc.page_count:
+            o = _manual_occ(m, ch, doc[pi], pi in scans)
+            occs = [x for x in occs if not (x.page == o.page and pymupdf.Rect(x.rect).intersects(pymupdf.Rect(o.rect)))]
+            occs.append(o)
+
     rep = Report()
+    pairs: list[tuple[Result, Occurrence]] = []
     cur = pdf
     for o in sorted(occs, key=lambda x: (x.page, -x.rect[1], -x.rect[0])):
         ch = by_key[o.key]
         if not o.confident and decisions.get(o.id) != "change":
-            rep.results.append(Result(o.id, o.key, o.page + 1, "skipped", o.reason))
+            pairs.append((Result(o.id, o.key, o.page + 1, "skipped", o.reason), o))
             continue
         text = new_text(ch, o.style)
+        if o.page in scans:
+            c = ctx[o.page]
+            box = tuple(v * sc.K for v in o.rect)
+            room = sc.room_right(c["words"], box, c["img"].width)
+            new, written, why = sc.patch(c["img"], box, text, room, o.found)
+            if new is None:
+                pairs.append((Result(o.id, o.key, o.page + 1, "failed", why, text), o))
+                continue
+            if sc.changed_outside(c["img"], new, [written]) > 0:
+                pairs.append((Result(o.id, o.key, o.page + 1, "failed",
+                                     "Changing it would also change nearby print, so it was left as it is.", text), o))
+                continue
+            c["img"] = new
+            ok = sc.same_value(sc.read_box(new, written), text, o.found)
+            pairs.append((Result(o.id, o.key, o.page + 1, "changed" if ok else "check",
+                                 "" if ok else "Changed on the scan, but reading it back didn't confirm it: look at it.",
+                                 text), o))
+            continue
         fn = edit_widget if o.where == "form field" else edit_text
-        nxt, why = fn(cur, o, text)
+        if o.where == "pointed" and not o.found:
+            nxt, why = _replace_pointed(cur, o, text)
+        else:
+            nxt, why = fn(cur, o, text)
         if nxt is None:
-            rep.results.append(Result(o.id, o.key, o.page + 1, "failed", why, text))
+            pairs.append((Result(o.id, o.key, o.page + 1, "failed", why, text), o))
         else:
             cur = nxt
-            rep.results.append(Result(o.id, o.key, o.page + 1, "changed", "", text))
-    cur, rep.signatures, rep.kept = clear_signatures(cur, extra_signature_areas)
+            pairs.append((Result(o.id, o.key, o.page + 1, "changed", "", text), o))
+
+    # Signatures on text pages; areas to blank on text pages.
+    cur, rep.signatures, rep.kept = clear_signatures(cur, extra_signature_areas, skip=scans)
+    for bl in blank or []:
+        pi = int(bl.get("page", 0)) - 1
+        if 0 <= pi < doc.page_count and pi not in scans:
+            cur = blank_text_area(cur, pi, tuple(bl["rect"]))
+            rep.signatures.append({"page": pi + 1, "what": "area you blanked"})
+    # Scanned pages: signatures, blanked areas, then the edited picture replaces the page.
+    if scans:
+        d2 = pymupdf.open(stream=cur, filetype="pdf")
+        for pi in sorted(scans):
+            c = ctx[pi]
+            img = c["img"]
+            if c["form"]:
+                fit = _fit(c["form"])
+                areas = []
+                for x0, y0, x1, y1 in SIGNATURE_AREAS.get(c["form"]["template_page"], []):
+                    (u0, v0), (u1, v1) = fit.fwd(x0, y0), fit.fwd(x1, y1)
+                    areas.append((min(u0, u1), min(v0, v1), max(u0, u1), max(v0, v1)))
+                tpl = sc._template_on_scan(c["form"]["template_page"], fit, img.size)
+                img, n = sc.clear_form_signatures(img, areas, tpl)
+                rep.signatures += [{"page": pi + 1, "what": "ink in a signature area (scan)"}] * n
+            else:
+                areas = [(max(0, w[0] - 160 * sc.K), max(0, w[1] - 70 * sc.K), w[2] + 200 * sc.K, w[3] + 40 * sc.K)
+                         for w in c["words"] if re.fullmatch(r"(?i)signature:?", w[4])]
+                img, n = sc.clear_coloured_ink(img, areas, c["words"])
+                rep.signatures += [{"page": pi + 1, "what": "coloured ink or a date near a signature label (scan)"}] * n
+                if areas:
+                    rep.kept.append({"page": pi + 1, "what": "black ink near a signature label",
+                                     "why": "On a scan, black ink isn't removed automatically: blank it by hand if needed."})
+            for bl in blank or []:
+                if int(bl.get("page", 0)) - 1 == pi:
+                    img = sc.fill(img, tuple(v * sc.K for v in bl["rect"]))
+                    rep.signatures.append({"page": pi + 1, "what": "area you blanked"})
+            sc.to_page(d2, pi, img)
+        cur = d2.tobytes()
     out = clean_save(cur)
-    # Check the saved file again: every change must still read as the new value.
+    # Check the saved file again: every change on a text page must still read as the new value.
     doc = pymupdf.open(stream=out, filetype="pdf")
-    for r, o in zip(rep.results, sorted(occs, key=lambda x: (x.page, -x.rect[1], -x.rect[0]))):
-        if r.status == "changed" and o.where != "form field":
+    for r, o in pairs:
+        if r.status == "changed" and o.where not in ("form field",) and o.page not in scans:
             got = doc[o.page].get_text("text", clip=pymupdf.Rect(o.rect) + (-1, -1, 60, 1))
             if r.new_text not in " ".join(got.split()):
                 r.status, r.reason = "failed", "The saved file didn't read back as the new value."
-    occ_list = [asdict(o) for o in occs]
-    return out, {**rep.as_dict(), "occurrences": occ_list, "sha256": hashlib.sha256(out).hexdigest()}
+    rep.results = [r for r, _o in pairs]
+    return out, {**rep.as_dict(), "occurrences": [asdict(o) for _r, o in pairs],
+                 "scan_pages": sorted(p + 1 for p in scans), "sha256": hashlib.sha256(out).hexdigest()}
+
+
+def _replace_pointed(pdf: bytes, o: Occurrence, text: str) -> tuple[bytes | None, str]:
+    """A pointed place where the old value's text wasn't found inside the box: whatever text is in
+    the box is replaced, with the same checks as any edit."""
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    got = " ".join(doc[o.page].get_text("text", clip=pymupdf.Rect(o.rect)).split())
+    if not got:
+        return None, "There is no text in the box you drew. Draw it around the value."
+    words = [w for w in doc[o.page].get_text("words") if pymupdf.Rect(w[:4]).intersects(pymupdf.Rect(o.rect))]
+    r = pymupdf.Rect(min(w[0] for w in words), min(w[1] for w in words), max(w[2] for w in words), max(w[3] for w in words))
+    o2 = Occurrence(**{**asdict(o), "rect": tuple(r), "found": got})
+    return edit_text(pdf, o2, text)

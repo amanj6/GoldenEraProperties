@@ -51,9 +51,13 @@ def run(op: str, *, inp: bytes | None = None, images: list[bytes] | None = None,
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(Path(config.BASE_DIR).parent),
            "MAX_CONTRACT_PAGES": str(s.max_contract_pages), "TMPDIR": str(s.tmp_dir), "TEMP": str(s.tmp_dir),
            "TMP": str(s.tmp_dir), "PYTHONUTF8": "1", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
-    for k in ("SYSTEMROOT", "SystemRoot", "WINDIR"):
+    for k in ("SYSTEMROOT", "SystemRoot", "WINDIR", "TESSDATA_PREFIX"):
         if k in os.environ:
             env[k] = os.environ[k]
+    env["TESSERACT_CMD"] = s.tesseract_cmd  # scanned pages are read with Tesseract
+    env["OCR_TIMEOUT_S"] = str(s.ocr_timeout_s)
+    if (s.ocr_models_dir / "tessdata" / "eng.traineddata").exists():
+        env["TESSDATA_PREFIX"] = str(s.ocr_models_dir / "tessdata")
     try:
         proc = subprocess.run([sys.executable, "-m", "app.pdf.amend_worker", str(work / "job.json")],
                               capture_output=True, timeout=300, env=env, cwd=str(Path(config.BASE_DIR).parent))
@@ -106,7 +110,7 @@ def start_rows(values: dict, today: date | None = None) -> dict:
         v = values.get(k) or {}
         old = v.get("value")
         row = {"label": LABEL[k], "kind": KIND[k], "old": old, "old_text": v.get("text"), "page": v.get("page"),
-               "new": None, "src": None}
+               "new": None, "src": None, **({"old_ocr": True} if v.get("ocr") else {})}
         if KIND[k] == "date" and sug.get(k):
             row["new"], row["src"] = sug[k], "suggested"
         elif KIND[k] == "money" and old is not None:
@@ -147,7 +151,7 @@ def summary(rows: dict, report: dict) -> dict:
     """Group the worker's report for step 3: changed (by value), needs a decision, couldn't change."""
     occ = {o["id"]: o for o in report.get("occurrences", [])}
     changed: dict[str, list] = {}
-    decide, failed = [], []
+    decide, failed, check = [], [], []
     for r in report.get("results", []):
         o = occ.get(r["id"], {})
         item = {"id": r["id"], "key": r["key"], "label": LABEL.get(r["key"], r["key"]), "page": r["page"],
@@ -155,6 +159,9 @@ def summary(rows: dict, report: dict) -> dict:
                 "rect": o.get("rect"), "new_text": r.get("new_text"), "reason": r.get("reason")}
         if r["status"] == "changed":
             changed.setdefault(r["key"], []).append(item)
+        elif r["status"] == "check":
+            changed.setdefault(r["key"], []).append(item)
+            check.append(item)
         elif r["status"] == "skipped":
             decide.append(item)
         else:
@@ -164,6 +171,7 @@ def summary(rows: dict, report: dict) -> dict:
     return {
         "changed": [{"key": k, "label": LABEL.get(k, k), "old": rows[k]["old"], "new": rows[k]["new"],
                      "kind": rows[k]["kind"], "places": v} for k, v in changed.items()],
-        "decide": decide, "failed": failed, "not_found": not_found,
+        "decide": decide, "failed": failed, "not_found": not_found, "check": check,
         "signatures": report.get("signatures", []), "kept": report.get("kept", []),
+        "scan_pages": report.get("scan_pages", []),
     }

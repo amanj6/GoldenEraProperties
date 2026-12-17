@@ -169,3 +169,53 @@ def _reencrypt(pl, app_env):
     p = app_env / "tampered.gepbak"
     p.write_bytes(backup.encrypt(json.dumps(pl).encode(), "synthetic-backup-passphrase"))
     return p
+
+
+@pytest.mark.skipif(__import__("shutil").which("tesseract") is None, reason="Tesseract is not installed")
+def test_photos_of_pages_renewed(make_client, old_pdf):
+    """Photos of each page (synthetic): values are changed in the pictures and must be checked."""
+    c = make_client()
+    src = pymupdf.open(stream=old_pdf, filetype="pdf")
+    photos = []
+    for i, page in enumerate(src):
+        pix = page.get_pixmap(dpi=150, alpha=False)
+        im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).rotate(0.8, fillcolor=(255, 255, 255))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        photos.append((f"page{i + 1}.jpg", buf.getvalue(), "image/jpeg"))
+    rec = _upload(c, photos).json()
+    assert rec["status"] == "needs_checking" and rec["data"]["scan_pages"] == [1, 2, 3, 4]
+    ren = c.post(f"/api/contracts/{rec['id']}/renew").json()
+    # Nothing was read from the form text, so the old values are typed in to be searched for.
+    ren = c.put(f"/api/contracts/{ren['id']}", {"revision": ren["revision"], "rows": {
+        "annual_rent": {"old": "85,000", "new": "90,000"}, "end_date": {"old": "2028-01-31", "new": "2029-01-31"}}}).json()
+    s = ren["summary"]
+    assert {g["key"] for g in s["changed"]} >= {"annual_rent", "end_date"}
+    assert s["scan_pages"] == [1, 2, 3, 4]
+    prev = c.get(f"/api/contracts/{ren['id']}/files/preview.pdf").content
+    assert sum(len(p.get_text()) for p in pymupdf.open(stream=prev, filetype="pdf")) == 0
+
+
+def test_pointing_and_blanking_through_the_api(make_client):
+    c = make_client()
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((50, 100), "Rent of AED 85,000 yearly.", fontsize=11)
+    p.insert_text((50, 200), "Witness: J. Synthetic", fontsize=11)
+    rec = _upload(c, [("p.pdf", doc.tobytes(), "application/pdf")]).json()
+    ren = c.post(f"/api/contracts/{rec['id']}/renew").json()
+    r = pymupdf.open(stream=doc.tobytes())[0].search_for("85,000")[0]
+    ren = c.put(f"/api/contracts/{ren['id']}", {
+        "revision": ren["revision"], "rows": {"annual_rent": {"old": "85,000", "new": "90,000"}},
+        "manual": [{"page": 1, "rect": list(r), "key": "annual_rent"}],
+        "blank": [{"page": 1, "rect": [40, 185, 300, 205]}]}).json()
+    prev = c.get(f"/api/contracts/{ren['id']}/files/preview.pdf").content
+    t = pymupdf.open(stream=prev, filetype="pdf")[0].get_text("text", sort=True)
+    assert "90,000" in t and "Witness" not in t
+    assert ren["data"]["blank"] and ren["data"]["manual"][0]["key"] == "annual_rent"
+    bad = c.put(f"/api/contracts/{ren['id']}", {"revision": ren["revision"], "blank": [{"page": 9, "rect": [1, 1, 50, 50]}]})
+    assert bad.status_code == 422
+    # Taking the blanked area away again brings the text back.
+    ren = c.put(f"/api/contracts/{ren['id']}", {"revision": ren["revision"], "blank": []}).json()
+    prev = c.get(f"/api/contracts/{ren['id']}/files/preview.pdf").content
+    assert "Witness" in pymupdf.open(stream=prev, filetype="pdf")[0].get_text("text")

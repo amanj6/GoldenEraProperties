@@ -156,3 +156,87 @@ def test_line_art_under_value_is_kept():
 def test_tj_number_parser_skips_strings():
     st = b"BT [(a 12 \\) 3)-250.5<3132>40]TJ (77) Tj ET"
     assert [v for *_x, v in amend._tj_numbers(st)] == [-250.5, 40.0]
+
+
+# --- scans, pointing and blanking --------------------------------------------------------------
+
+import shutil  # noqa: E402
+
+from old_contract import scanned  # noqa: E402
+
+needs_ocr = pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract is not installed")
+
+
+def _ocr_page(pdf, i):
+    from app.pdf import amend_scan as sc
+
+    return " ".join(w[4] for w in sc.ocr_words(sc.render(pymupdf.open(stream=pdf, filetype="pdf")[i])))
+
+
+@needs_ocr
+@pytest.mark.parametrize("tilt", [0.0, 1.2])
+def test_scan_values_changed_in_pixels(old, tilt):
+    scan = scanned(old, dpi=150, tilt=tilt)
+    out, rep = amend.renew(scan, CHANGES)
+    assert rep["scan_pages"] == [1, 2, 3, 4]
+    st = [(r["key"], r["page"], r["status"]) for r in rep["results"]]
+    changed = [x for x in st if x[2] in ("changed", "check")]
+    assert ("annual_rent", 1, "changed") in st and ("start_date", 4, "changed") in st
+    assert len(changed) >= 8
+    assert ("security_deposit", 4, "skipped") in st  # the building reference stays
+    d = pymupdf.open(stream=out, filetype="pdf")
+    assert sum(len(p.get_text()) for p in d) == 0  # pictures only: nothing hidden underneath
+    p1, p4 = _ocr_page(out, 0), _ocr_page(out, 3)
+    assert "90,000" in p1 and "85,000" not in p1
+    assert "01/02/2028" in p4 and "01/02/2027" not in p4
+    assert "reference 4250" in p4 and "AED 500" in p4
+    assert "LANDLORD SIGNATURE" in p4
+    assert any(s["page"] == 1 for s in rep["signatures"]) and any(s["page"] == 4 for s in rep["signatures"])
+
+
+@needs_ocr
+def test_scan_signature_ink_removed_form_print_kept(old):
+    from app.pdf import amend_scan as sc
+    from app.pdf.template_map import SIGNATURE_AREAS
+
+    scan = scanned(old, dpi=150)
+    out, _rep = amend.renew(scan, CHANGES)
+    x0, y0, _x1, _y1 = SIGNATURE_AREAS[0][0]
+    spot = pymupdf.Rect(x0 + 40, y0 + 18, x0 + 140, y0 + 48)  # where the synthetic signature was
+
+    def darkest(pdf):
+        img = sc.render(pymupdf.open(stream=pdf, filetype="pdf")[0])
+        return min(img.convert("L").crop(tuple(int(v * sc.K) for v in spot)).getdata())
+
+    assert darkest(scan) < 100 and darkest(out) > 200
+    assert "Tenant Signature" in _ocr_page(out, 0)
+
+
+def test_pointed_value_and_blanked_area_on_text_page():
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((50, 100), "Payable on the date shown: 1-2-27 only.", fontsize=11)  # a form the search doesn't know
+    p.insert_text((50, 200), "Witness: J. Synthetic", fontsize=11)
+    pdf = doc.tobytes()
+    r = pymupdf.open(stream=pdf)[0].search_for("1-2-27")[0]
+    out, rep = amend.renew(pdf, [{"key": "start_date", "kind": "date", "old": "2027-02-01", "new": "2028-02-01"}],
+                           manual=[{"key": "start_date", "page": 1, "rect": tuple(r)}],
+                           blank=[{"page": 1, "rect": (40, 185, 300, 205)}])
+    t = text(out)
+    assert "1-2-28 only." in t and "1-2-27" not in t  # in the format that was there
+    assert "Witness" not in t
+    assert [x["what"] for x in rep["signatures"]] == ["area you blanked"]
+    assert rep["results"][0]["status"] == "changed"
+
+
+@needs_ocr
+def test_blank_area_on_scan():
+    from app.pdf import amend_scan as sc
+
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((50, 200), "Witness: J. Synthetic", fontsize=14)
+    scan = scanned(doc.tobytes(), dpi=150)
+    out, rep = amend.renew(scan, [], blank=[{"page": 1, "rect": (40, 180, 300, 210)}])
+    img = sc.render(pymupdf.open(stream=out, filetype="pdf")[0])
+    assert min(img.convert("L").crop(tuple(int(v * sc.K) for v in (40, 180, 300, 210))).getdata()) > 200

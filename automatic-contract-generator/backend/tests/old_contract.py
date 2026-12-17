@@ -71,3 +71,19 @@ def old_contract_pdf(widget_variant: bool = False) -> bytes:
     doc.set_metadata({"author": "Synthetic Agent", "title": "Synthetic old contract", "producer": "synthetic"})
     doc.set_xml_metadata("<x:xmpmeta xmlns:x='adobe:ns:meta/'><synthetic/></x:xmpmeta>")
     return doc.tobytes()
+
+
+def scanned(pdf: bytes, dpi: int = 150, tilt: float = 0.0) -> bytes:
+    """The same contract as a scan: every page a picture only (optionally slightly tilted)."""
+    src = pymupdf.open(stream=pdf, filetype="pdf")
+    out = pymupdf.open()
+    for page in src:
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        if tilt:
+            im = im.rotate(tilt, resample=Image.BICUBIC, expand=False, fillcolor=(255, 255, 255))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=88)
+        p = out.new_page(width=page.rect.width, height=page.rect.height)
+        p.insert_image(p.rect, stream=buf.getvalue())
+    return out.tobytes()

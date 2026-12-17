@@ -52,13 +52,10 @@ def inspect(job: dict) -> dict:
     with open(job["in"], "rb") as fh:
         pdf = fh.read()
     v = amend.read_values(pdf)
-    about = {}
-    for i, r in amend.form_pages(doc).items():
-        for k in ("tenant_name", "property_no", "building_name"):
-            if k in r["fields"] and k not in about:
-                about[k] = r["fields"][k]["text"][:80]
-    scans = [i + 1 for i, p in enumerate(doc) if not p.get_text("text").strip()]
-    return {**v, "scan_pages": scans, "about": about}
+    from . import amend_scan
+
+    scans = [i + 1 for i, p in enumerate(doc) if amend_scan.is_scan(p)]
+    return {**v, "scan_pages": scans}
 
 
 def renew(job: dict) -> dict:
@@ -68,7 +65,8 @@ def renew(job: dict) -> dict:
     with open(job["in"], "rb") as fh:
         pdf = fh.read()
     areas = {int(k): v for k, v in (job.get("areas") or {}).items()}
-    out, rep = amend.renew(pdf, job["changes"], job.get("decisions") or {}, areas)
+    out, rep = amend.renew(pdf, job["changes"], job.get("decisions") or {}, areas,
+                           manual=job.get("manual") or [], blank=job.get("blank") or [])
     with open(job["out"], "wb") as fh:
         fh.write(out)
     return rep

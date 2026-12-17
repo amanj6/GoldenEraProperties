@@ -486,3 +486,10 @@ button.ghost.danger { color: var(--bad); }
   .renew-row { flex-direction: column; align-items: stretch; }
   .compare { grid-template-columns: 1fr; }
 }
+.drawable { cursor: crosshair; touch-action: none; user-select: none; }
+.drawable img { pointer-events: none; }
+.point-mark, .blank-mark, .draw-mark { position: absolute; pointer-events: none; border-radius: 2px; }
+.point-mark { border: 2px solid #2563eb; background: rgba(37, 99, 235, 0.1); }
+.blank-mark { border: 2px dashed #64748b; background: repeating-linear-gradient(45deg, rgba(100, 116, 139, 0.18) 0 4px, transparent 4px 8px); }
+.draw-mark { border: 2px dashed #d97706; background: rgba(217, 119, 6, 0.08); }
+.tools-card select { min-width: 220px; }
