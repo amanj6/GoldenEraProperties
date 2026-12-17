@@ -78,8 +78,16 @@ _DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "I": "1", "l
                             "s": "5", "B": "8", "Z": "2", "G": "6"})
 
 
+# Tesseract sometimes lays a run of digits and dashes out right to left, as it would Arabic:
+# "784-1990-1234567-1" comes back as "1-1234567-1990-784". Only that exact reversed shape (groups
+# of 1, 7, 4 and 3 digits ending in 784) is put back in order; no digit is changed.
+_EID_REVERSED = re.compile(r"(?<![\d-])(\d)\s?-\s?(\d{7})\s?-\s?(\d{4})\s?-\s?(784)(?![\d-])")
+
+
 def normalise_eid(text: str) -> str | None:
     m = EID_RE.search(text)
+    if not m and (r := _EID_REVERSED.search(text)):
+        return f"{r.group(4)}-{r.group(3)}-{r.group(2)}-{r.group(1)}"
     if not m:
         # Separators misread or a stray space inside a group: take the 15 digits that follow 784.
         run = re.search(r"7\s?[8B]\s?[4A](?:[\s\-.]*[\dOoQDIl|SsBZG]){12}", text)

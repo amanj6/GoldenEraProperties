@@ -116,3 +116,18 @@ def test_photo_of_an_id_card_with_label_words_in_the_name(make_client):
                files=[("files", ("id.jpg", buf.getvalue(), "image/jpeg"))])
     got = {s["field"]: s["value"] for s in r.json()["draft"]["data"]["suggestions"]}
     assert got["tenant_name"] == "Dummy O'Neil Tenant"
+
+
+@pytest.mark.parametrize("read,want", [
+    ("2-0000002-1990-784", "784-1990-0000002-2"),  # read right to left (seen with Tesseract on Intel/AMD)
+    ("784-1990-0000002-2", "784-1990-0000002-2"),
+    ("2 - 0000002 - 1990 - 784", "784-1990-0000002-2"),
+    ("2-0000002-1990-7845", None),  # not the exact reversed shape: refused, never guessed
+    ("12-0000002-1990-784", None),
+    ("2-000002-1990-784", None),
+])
+def test_emirates_id_read_right_to_left_is_put_back_in_order(read, want):
+    """Made-up numbers. Only the group order is fixed; no digit is changed or invented."""
+    from app.ocr.parsers import normalise_eid
+
+    assert normalise_eid(read) == want
