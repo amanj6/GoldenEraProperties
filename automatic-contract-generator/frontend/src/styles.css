@@ -119,7 +119,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* forms */
 label.field { display: block; }
 label.field > .lbl, .lbl { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.93rem; margin-bottom: 6px; flex-wrap: wrap; }
-input:not([type]), input[type="text"], input[type="email"], input[type="tel"], input[type="password"], input[type="date"], input[type="number"], select, textarea {
+input:not([type]), input[type="text"], input[type="email"], input[type="tel"], input[type="password"], input[type="date"], input[type="number"], input[type="search"], select, textarea {
   font: inherit; font-size: 16px; /* 16px stops iOS zoom */
   width: 100%; min-height: var(--tap); padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; color: var(--ink);
 }
@@ -456,3 +456,10 @@ button.ghost.danger { color: var(--bad); }
 .big-pages { grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)) !important; }
 .big-pages img { width: 100%; height: auto; }
 .btn.big { padding: 12px 20px; }
+.gear { color: #dfe4f5; text-decoration: none; font-size: 1.25rem; min-width: var(--tap); min-height: var(--tap); display: grid; place-items: center; border-radius: 10px; margin-left: 4px; }
+.gear.active, .gear:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+@media (max-width: 760px) { .gear { margin-left: auto; } }
+.tabs { margin: 0 0 16px; display: inline-flex; }
+.quiet-link { margin-top: 28px; text-align: center; }
+.quiet-link a { color: var(--muted); }
+@media (max-width: 600px) { .list-item.wrap-sm { flex-wrap: wrap; } }

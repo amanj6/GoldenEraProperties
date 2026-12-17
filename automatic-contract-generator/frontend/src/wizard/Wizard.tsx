@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
 import { go, type Status } from "../App";
 import { errorText, Modal, useToast } from "../components/ui";
-import { formatDate, timeAgo } from "../format";
 import { FIELD, QUICK_STEPS, STEPS, type Draft, type Progress, type QuickStep, type StepKey } from "../types";
 import StepAddendumQuick from "../quick/StepAddendumQuick";
 import StepDetails from "../quick/StepDetails";
@@ -166,113 +164,9 @@ function StepRail({ steps, current, marks, onGo }: { steps: typeof STEPS[number]
   );
 }
 
-// ---------- start screen: new, continue, renew ----------
-
-interface Row {
-  id: string;
-  title: string;
-  updated_at: string;
-  progress: Progress;
-}
-
-function progressText(p: Progress) {
-  if (p.state === "created") return `Created ${p.signed_at ? formatDate(p.signed_at.slice(0, 10)) : ""}`;
-  if (p.state === "changed") return `Changed since it was created (${p.changed})`;
-  if (p.state === "ready") return "Ready to review";
-  return p.open_items ? `Needs ${p.open_items} detail${p.open_items === 1 ? "" : "s"}` : "In progress";
-}
-
-function StartScreen(_props: { status: Status }) {
-  const toast = useToast();
-  const [creating, setCreating] = useState(false);
-  const [rows, setRows] = useState<Row[] | null>(null);
-  useEffect(() => {
-    api.get("/api/drafts").then(setRows).catch(() => setRows([]));
-  }, []);
-  const start = async (flow: "quick" | "full" = "full") => {
-    setCreating(true);
-    try {
-      const nd = await api.post("/api/drafts", { doc_type: "tenancy", flow });
-      go(`/draft/${nd.id}/${flow === "quick" ? "details" : "intake"}`);
-    } catch (e) {
-      toast({ text: errorText(e), bad: true });
-    } finally {
-      setCreating(false);
-    }
-  };
-  const renew = async (id: string) => {
-    try {
-      const d = await api.post(`/api/drafts/${id}/duplicate`);
-      toast({ text: "Renewal copy created. Update the dates and rent, then review and create it.", info: true });
-      go(`/draft/${d.id}/terms`);
-    } catch (e) {
-      toast({ text: errorText(e), bad: true });
-    }
-  };
-  const open = (rows || []).filter((r) => r.progress.state !== "created").slice(0, 4);
-  const done = (rows || []).filter((r) => r.progress.state === "created").slice(0, 4);
-  return (
-    <div>
-      <h1>Tenancy contracts</h1>
-      <p className="lead muted">Fills the standard Dubai tenancy form and an English addendum, ready to print and sign.</p>
-      <div className="start-grid">
-        <section className="card">
-          <h2>Create a contract</h2>
-          <div className="stack">
-            <button className="primary big start-btn quick-start" disabled={creating} onClick={() => void start("quick")}>
-              <span className="quick-title">{creating ? "Creating…" : "Quick contract"}</span>
-              <span className="quick-sub">3 steps: details, addendum, review. Uses the standard addendum.</span>
-            </button>
-            <button className="start-btn flex-start" disabled={creating} onClick={() => void start("full")}>
-              <span className="quick-title">Flexible contract: more options</span>
-              <span className="quick-sub">Choose your own terms, utilities, inventory, keys and payment schedule.</span>
-            </button>
-            <p className="small muted" style={{ margin: 0 }}>Both save as you go, so you can finish on another device.</p>
-          </div>
-        </section>
-        <div className="stack">
-          <section className="card">
-            <h2>Continue a draft</h2>
-            {rows === null && <p className="muted">Loading…</p>}
-            {rows && open.length === 0 && <p className="muted small">No drafts in progress.</p>}
-            {open.map((r) => (
-              <button key={r.id} className="list-button" onClick={() => go(`/draft/${r.id}`)}>
-                <span className="title">{r.title}</span>
-                <span className="small muted">
-                  {progressText(r.progress)} · edited {timeAgo(r.updated_at)}
-                </span>
-              </button>
-            ))}
-            {rows && rows.length > 0 && (
-              <a className="small more-link" href="#/drafts">
-                All drafts →
-              </a>
-            )}
-          </section>
-          <section className="card">
-            <h2>Renew a contract</h2>
-            {rows && done.length === 0 && <p className="muted small">Contracts you create appear here, ready to copy for a renewal.</p>}
-            {done.map((r) => (
-              <div key={r.id} className="list-item">
-                <div className="grow">
-                  <div className="title">{r.title}</div>
-                  <div className="small muted">{progressText(r.progress)}</div>
-                </div>
-                <button className="small" onClick={() => renew(r.id)}>
-                  Renew
-                </button>
-              </div>
-            ))}
-          </section>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ---------- the wizard ----------
 
-export default function Wizard({ draftId, step, status }: { draftId: string | null; step?: StepKey; status: Status }) {
+export default function Wizard({ draftId, step, status }: { draftId: string; step?: StepKey; status: Status }) {
   const d = useDraft(draftId);
   const toast = useToast();
   const [stepErr, setStepErr] = useState<string | null>(null);
@@ -313,7 +207,6 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     }
   }, [d.remoteUpdates, toast]);
 
-  if (!draftId) return <StartScreen status={status} />;
   if (d.loadError) return <div className="notice bad">{d.loadError}</div>;
   if (!d.draft || !d.server) return <p className="muted">Loading draft…</p>;
 

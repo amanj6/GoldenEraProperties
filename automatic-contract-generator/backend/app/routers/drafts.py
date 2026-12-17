@@ -53,6 +53,9 @@ def _out(d: Draft, include_data: bool = True) -> dict:
         out["data"] = d.data
         out["issues"] = domain.issues(d.data)
     out["progress"] = _progress(d.data)
+    out["flow"] = d.data.get("flow") or "full"
+    out["renewal_of"] = d.data.get("renewal_of")
+    out["kept_pdf"] = bool((d.data.get("signoff") or {}).get("file"))
     return out
 
 
