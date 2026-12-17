@@ -477,6 +477,16 @@ def mixed_form_pdf(as_images=("tenant_name", "tenant_eid", "annual_rent", "premi
     return doc.tobytes(), values, swapped
 
 
+def _ocr_words_read(pdf: bytes) -> str:
+    """For a failure message: the words OCR read from the pictures (synthetic test data only), so a
+    failure on another computer shows what Tesseract actually saw there."""
+    from app.ocr.extract import run_extraction
+
+    out = run_extraction(pdf, "pdf")
+    words = [f"{w[4]}({w[5]:.2f})" for p in out.get("pages", []) for w in p.get("words", []) if w[5] < 1.0]
+    return "OCR words: " + " ".join(words) if words else f"No OCR words; result: {str(out)[:300]}"
+
+
 def test_mixed_pdf_reads_values_that_are_pictures(make_client):
     pdf, values, swapped = mixed_form_pdf()
     assert len(swapped) >= 3
@@ -488,7 +498,9 @@ def test_mixed_pdf_reads_values_that_are_pictures(make_client):
     expected = _expected(values)
     for key in swapped:
         assert key in sugg, f"{key} was a picture and wasn't read"
-        assert sugg[key]["value"] == expected[key], (key, sugg[key]["value"], expected[key])
+        if sugg[key]["value"] != expected[key]:
+            pytest.fail(f"{key}: got {sugg[key]['value']!r}, expected {expected[key]!r}. "
+                        f"Note: {sugg[key].get('note')!r}. {_ocr_words_read(pdf)}")
         assert sugg[key]["read"] == "picture inside the PDF"
     # Digital values are still read exactly, and are labelled as digital text.
     digital = [k for k in expected if k not in swapped]
