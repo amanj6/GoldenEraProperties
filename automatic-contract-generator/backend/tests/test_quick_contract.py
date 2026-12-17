@@ -281,3 +281,46 @@ def test_too_many_extra_items_is_refused_not_cut(make_client):
     data["quick"] = dict(data["quick"], custom_items=[f"Synthetic item {i}" for i in range(101)])
     r = c.put(f"/api/drafts/{d['id']}", json={"revision": d["revision"], "data": data})
     assert r.status_code == 422 and "100" in r.text
+
+
+def test_created_contract_pdf_is_kept_for_its_owner_only(make_client, app_env):
+    import hashlib
+
+    from app import config
+
+    c = make_client()
+    d = _fill(c, _quick(c))
+    assert c.get(f"/api/drafts/{d['id']}/kept/contract.pdf").status_code == 404  # not created yet
+    rv = c.get(f"/api/drafts/{d['id']}/review").json()
+    d = c.post(f"/api/drafts/{d['id']}/signoff", json={"revision": rv["revision"],
+                                                       "review_hash": rv["review_hash"]}).json()
+    meta = c.get(f"/api/drafts/{d['id']}").json()["data"]["signoff"]["file"]
+    r = c.get(f"/api/drafts/{d['id']}/kept/contract.pdf")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert hashlib.sha256(r.content).hexdigest() == meta["sha256"]
+    export = c.post(f"/api/drafts/{d['id']}/export/print", json={"revision": d["revision"]}).content
+    kept = pymupdf.open(stream=r.content, filetype="pdf")
+    now = pymupdf.open(stream=export, filetype="pdf")
+    assert [p.get_text() for p in kept] == [p.get_text() for p in now]
+    folder = config.settings.data_dir / "contract-files" / d["id"]
+    assert folder.is_dir()
+    other = make_client("other@example.test")
+    assert other.get(f"/api/drafts/{d['id']}/kept/contract.pdf").status_code == 404
+    assert c.delete(f"/api/drafts/{d['id']}").status_code == 200
+    assert not folder.exists()
+
+
+def test_saved_property_items_fill_an_empty_quick_list_marked_to_check(make_client):
+    c = make_client()
+    d = _quick(c)
+    p = c.post("/api/properties", json={"data": {"label": "Synthetic unit", "fields": {}, "furnishing": "furnished",
+                                                 "utilities": [], "keys": [], "handover_notes": "",
+                                                 "inventory": [{"item": "tv", "qty": "1", "condition": ""},
+                                                               {"item": "Synthetic lamp", "qty": "2",
+                                                                "condition": ""}]}})
+    assert p.status_code == 200, p.text
+    r = c.post(f"/api/drafts/{d['id']}/apply-property", json={"revision": d["revision"],
+                                                              "property_id": p.json()["id"], "overwrite": False})
+    assert r.status_code == 200, r.text
+    q = r.json()["data"]["quick"]
+    assert q["items"] == ["TV"] and q["custom_items"] == ["Synthetic lamp"] and q["items_from_profile"]

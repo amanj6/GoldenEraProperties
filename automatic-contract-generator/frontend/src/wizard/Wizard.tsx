@@ -3,7 +3,10 @@ import { api } from "../api";
 import { go, type Status } from "../App";
 import { errorText, Modal, useToast } from "../components/ui";
 import { formatDate, timeAgo } from "../format";
-import { FIELD, STEPS, type Draft, type Progress, type StepKey } from "../types";
+import { FIELD, QUICK_STEPS, STEPS, type Draft, type Progress, type QuickStep, type StepKey } from "../types";
+import StepAddendumQuick from "../quick/StepAddendumQuick";
+import StepDetails from "../quick/StepDetails";
+import StepFinal from "../quick/StepFinal";
 import { focusTarget, WizardCtx, type WizardApi } from "./ctx";
 import type { ConflictItem } from "./draftStore";
 import StepAddendum from "./StepAddendum";
@@ -97,6 +100,20 @@ function ConflictChooser({ items, onDone }: { items: ConflictItem[]; onDone: (c:
 
 // ---------- step progress ----------
 
+function quickMarks(d: Draft): Record<string, StepMark> {
+  const iss = d.issues;
+  let details = iss.conflicts.length;
+  let addendum = iss.clauses.length;
+  for (const x of [...iss.missing, ...iss.invalid]) (x.section === "addendum" ? addendum++ : details++);
+  const p: Progress = d.progress;
+  const mark = (n: number): StepMark => ({ done: n === 0, note: n ? `${n} to add` : "" });
+  return {
+    details: mark(details),
+    addendum: mark(addendum),
+    review: { done: p.state === "created", note: p.state === "changed" ? `${p.changed} changed` : p.state === "ready" ? "Ready" : "" },
+  };
+}
+
 type StepMark = { done: boolean; note: string };
 
 function stepMarks(d: Draft): Record<string, StepMark> {
@@ -172,11 +189,11 @@ function StartScreen(_props: { status: Status }) {
   useEffect(() => {
     api.get("/api/drafts").then(setRows).catch(() => setRows([]));
   }, []);
-  const start = async () => {
+  const start = async (flow: "quick" | "full" = "full") => {
     setCreating(true);
     try {
-      const nd = await api.post("/api/drafts", { doc_type: "tenancy" });
-      go(`/draft/${nd.id}/intake`);
+      const nd = await api.post("/api/drafts", { doc_type: "tenancy", flow });
+      go(`/draft/${nd.id}/${flow === "quick" ? "details" : "intake"}`);
     } catch (e) {
       toast({ text: errorText(e), bad: true });
     } finally {
@@ -200,14 +217,17 @@ function StartScreen(_props: { status: Status }) {
       <p className="lead muted">Fills the standard Dubai tenancy form and an English addendum, ready to print and sign.</p>
       <div className="start-grid">
         <section className="card">
-          <h2>New contract</h2>
+          <h2>Create a contract</h2>
           <div className="stack">
-            <p className="muted" style={{ margin: 0 }}>
-              Add photos of IDs and documents if you have them, or type everything in. It saves as you go, so you can finish on another device.
-            </p>
-            <button className="primary big start-btn" disabled={creating} onClick={() => void start()}>
-              {creating ? "Creating…" : "Start a new contract"}
+            <button className="primary big start-btn quick-start" disabled={creating} onClick={() => void start("quick")}>
+              <span className="quick-title">{creating ? "Creating…" : "Quick contract"}</span>
+              <span className="quick-sub">3 steps: details, addendum, review. Uses the standard addendum.</span>
             </button>
+            <button className="start-btn flex-start" disabled={creating} onClick={() => void start("full")}>
+              <span className="quick-title">Flexible contract: more options</span>
+              <span className="quick-sub">Choose your own terms, utilities, inventory, keys and payment schedule.</span>
+            </button>
+            <p className="small muted" style={{ margin: 0 }}>Both save as you go, so you can finish on another device.</p>
           </div>
         </section>
         <div className="stack">
@@ -216,7 +236,7 @@ function StartScreen(_props: { status: Status }) {
             {rows === null && <p className="muted">Loading…</p>}
             {rows && open.length === 0 && <p className="muted small">No drafts in progress.</p>}
             {open.map((r) => (
-              <button key={r.id} className="list-button" onClick={() => go(`/draft/${r.id}/parties`)}>
+              <button key={r.id} className="list-button" onClick={() => go(`/draft/${r.id}`)}>
                 <span className="title">{r.title}</span>
                 <span className="small muted">
                   {progressText(r.progress)} · edited {timeAgo(r.updated_at)}
@@ -261,9 +281,10 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
   const remote = useRef(0);
 
   const [adding, setAdding] = useState(false);
-  const visible = [...STEPS];
-  const requested: StepKey = step === ("export" as any) ? "review" : step || "parties";
-  const current: StepKey = visible.some((s) => s.key === requested) ? requested : "parties";
+  const quick = d.draft?.data.flow === "quick";
+  const visible: { key: string; label: string }[] = quick ? [...QUICK_STEPS] : [...STEPS];
+  const requested = step === ("export" as any) ? "review" : step || (quick ? "details" : "parties");
+  const current = (visible.some((s) => s.key === requested) ? requested : visible[quick ? 0 : 1].key) as any as StepKey | QuickStep;
 
   const goStep = useCallback(
     (s: StepKey, target?: string) => {
@@ -305,7 +326,8 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     action: d.action,
     flush: d.flush,
     goStep,
-    goTarget: (section, target) => goStep((section === "intake" ? "intake" : section) as StepKey, target),
+    goTarget: (section, target) =>
+      goStep((quick ? (section === "addendum" ? "addendum" : "details") : section === "intake" ? "intake" : section) as StepKey, target),
     setField: (key, v) =>
       d.update((data) => {
         data.fields[key] = { v, src: { type: "manual" } };
@@ -315,14 +337,14 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
 
   const idx = visible.findIndex((s) => s.key === current);
   const next = visible[idx + 1];
-  const marks = stepMarks(d.server);
+  const marks = quick ? quickMarks(d.server) : stepMarks(d.server);
 
   async function saveAndContinue() {
     setBusy(true);
     setStepErr(null);
     try {
       await d.flush();
-      if (next) goStep(next.key);
+      if (next) goStep(next.key as StepKey);
       else toast({ text: "Saved." });
     } catch (e) {
       setStepErr(errorText(e));
@@ -335,11 +357,11 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
     <WizardCtx.Provider value={api_}>
       <div className="wizard-head">
         <div style={{ minWidth: 0 }}>
-          <div className="small muted">Tenancy contract</div>
+          <div className="small muted">{quick ? "Quick contract" : "Flexible contract"}</div>
           <h1 className="draft-title">{d.draft.title}</h1>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          {current !== "intake" && (
+          {current !== "intake" && !quick && (
             <button className="small" onClick={() => setAdding(true)}>
               ＋ Add document
             </button>
@@ -353,15 +375,25 @@ export default function Wizard({ draftId, step, status }: { draftId: string | nu
           <p className="small muted">Values found appear under their fields on each step, ready to use or dismiss.</p>
         </Modal>
       )}
-      <StepRail steps={visible} current={current} marks={marks} onGo={(s) => goStep(s)} />
-      {current === "intake" && <StepIntake />}
-      {current === "parties" && <StepParties />}
-      {current === "property" && <StepProperty />}
-      {current === "terms" && <StepTerms />}
-      {current === "addendum" && <StepAddendum />}
-      {current === "review" && <StepReview />}
+      <StepRail steps={visible as any} current={current as StepKey} marks={marks} onGo={(s) => goStep(s)} />
+      {quick ? (
+        <>
+          {current === "details" && <StepDetails />}
+          {current === "addendum" && <StepAddendumQuick />}
+          {current === "review" && <StepFinal />}
+        </>
+      ) : (
+        <>
+          {current === "intake" && <StepIntake />}
+          {current === "parties" && <StepParties />}
+          {current === "property" && <StepProperty />}
+          {current === "terms" && <StepTerms />}
+          {current === "addendum" && <StepAddendum />}
+          {current === "review" && <StepReview />}
+        </>
+      )}
       <div className="wizard-foot">
-        <button onClick={() => (idx > 0 ? goStep(visible[idx - 1].key) : go("/new"))}>← {idx > 0 ? "Back" : "Start"}</button>
+        <button onClick={() => (idx > 0 ? goStep(visible[idx - 1].key as StepKey) : go("/new"))}>← {idx > 0 ? "Back" : "Start"}</button>
         <span className="spacer" />
         {stepErr && (
           <span className="err" role="alert">

@@ -5,7 +5,7 @@ import { useWizard } from "./ctx";
 import FieldInput from "./FieldInput";
 import { defaultInterval, splitCheques, suggestEndDate } from "./termHelpers";
 
-function paymentText(p: any): string | null {
+export function paymentText(p: any): string | null {
   if (p.method === "cheques") return p.cheque_count ? `${p.cheque_count} cheque${Number(p.cheque_count) === 1 ? "" : "s"}` : null;
   if (p.method === "bank_transfer") return "Bank transfer";
   if (p.method === "cash") return "Cash";
@@ -13,7 +13,7 @@ function paymentText(p: any): string | null {
   return null;
 }
 
-function MoneyCell({ value, onChange, label = "Amount" }: { value: number | null; onChange: (v: number | null) => void; label?: string }) {
+export function MoneyCell({ value, onChange, label = "Amount" }: { value: number | null; onChange: (v: number | null) => void; label?: string }) {
   const [t, setT] = useState(formatMoneyInput(value));
   // Follow changes made elsewhere (a split, an undo) without disturbing what is being typed.
   useEffect(() => {

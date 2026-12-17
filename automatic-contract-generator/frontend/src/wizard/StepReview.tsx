@@ -9,7 +9,7 @@ type Kind = "print" | "editable" | "docx";
 const SECTIONS = ["parties", "property", "terms", "addendum"] as const;
 
 /** Loads the server's review of the saved draft; reloads whenever the saved version changes. */
-function useReview() {
+export function useReview() {
   const { draft, server, saveState } = useWizard();
   const [rv, setRv] = useState<Review | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -28,7 +28,7 @@ function useReview() {
   return { rv, err, current, setRv };
 }
 
-function SourceNote({ s }: { s: NonNullable<ReviewItem["source"]> }) {
+export function SourceNote({ s }: { s: NonNullable<ReviewItem["source"]> }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="src">
@@ -48,7 +48,7 @@ function SourceNote({ s }: { s: NonNullable<ReviewItem["source"]> }) {
   );
 }
 
-function ConflictChoice({ b }: { b: Blocker }) {
+export function ConflictChoice({ b }: { b: Blocker }) {
   const { draft, update, action } = useWizard();
   const toast = useToast();
   const key = b.target;

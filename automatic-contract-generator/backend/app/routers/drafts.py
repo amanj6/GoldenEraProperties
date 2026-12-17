@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import auth, config, domain, review
+from .. import auth, config, contract_files, domain, review
 from .. import standard_addendum as std
 from ..clauses import PACKS, clause_from_library, custom_clause, pack_clauses
 from ..db import Draft, Person, Property, SavedClause, User, get_db, utcnow
@@ -167,6 +167,7 @@ def duplicate(did: str, user: User = Depends(auth.current_user), db: Session = D
 def delete_draft(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
     db.delete(_own(db, Draft, did, user))
     db.commit()
+    contract_files.delete_all(did)
     return {"ok": True}
 
 
@@ -194,8 +195,35 @@ def signoff(did: str, body: SignoffIn, user: User = Depends(auth.current_user), 
         data = review.sign(d.data, body.review_hash, d.revision + 1)
     except ValueError as exc:
         raise HTTPException(409, {"message": str(exc), "revision": d.revision}) from exc
-    out = _out(_save(db, d, data))
+    d = _save(db, d, data)
+    _keep_signed_pdf(db, d)
+    out = _out(d)
     return {**out, "review": {"revision": d.revision, **review.build(d.data)}}
+
+
+def _keep_signed_pdf(db: Session, d: Draft) -> None:
+    """Keep the PDF exactly as created, so the contract can be compared or reopened later even if
+    the app's template or standard wording changes. Recorded in the sign-off (server-owned)."""
+    r = review.build(d.data)
+    content = _render(d, "print", False, _stamp(d, r, True)).pdf
+    meta = contract_files.save(d.id, "contract.pdf", content)
+    data = copy.deepcopy(d.data)
+    data["signoff"]["file"] = {**meta, "revision": d.revision}
+    d.data = data
+    db.commit()
+
+
+@router.get("/{did}/kept/contract.pdf")
+def kept_pdf(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """The PDF stored when the contract was created."""
+    d = _own(db, Draft, did, user)
+    meta = (d.data.get("signoff") or {}).get("file")
+    content = contract_files.read(d.id, "contract.pdf") if meta else None
+    if not content:
+        raise HTTPException(404, "No stored PDF for this contract.")
+    name = pdf_render.safe_filename(d.data, "print")
+    return Response(content, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store", "X-Filename": name})
 
 
 # --- additional terms: starting sets -------------------------------------------------
@@ -326,6 +354,14 @@ def apply_property(did: str, body: ApplyProperty, user: User = Depends(auth.curr
     })
     if pd.get("inventory"):
         data["inventory"]["items"] = [{"id": f"i{i}", **row} for i, row in enumerate(pd["inventory"], start=1)]
+    if data.get("flow") == "quick" and pd.get("inventory"):
+        q = data.setdefault("quick", {})
+        if not (q.get("items") or q.get("custom_items")):
+            known = {i.lower(): i for i in std.ITEMS}
+            names = [str(r.get("item") or "").strip() for r in pd["inventory"]]
+            q["items"] = [known[n.lower()] for n in names if n.lower() in known]
+            q["custom_items"] = [n for n in names if n and n.lower() not in known]
+            q["items_from_profile"] = True
     data = domain.sanitize_incoming(d.data, data)
     out = _out(_save(db, d, data))
     out["applied_fields"] = sorted(changes)

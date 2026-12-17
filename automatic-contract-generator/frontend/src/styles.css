@@ -437,3 +437,22 @@ button.ghost.danger { color: var(--bad); }
 .edit-rows .erow.head .head-actions { visibility: hidden; height: 0; overflow: hidden; }
 .edit-rows .erow.head .head-actions button { min-height: 0; padding-top: 0; padding-bottom: 0; }
 @media (max-width: 760px) { .edit-rows .erow.head { display: none; } }
+
+/* ---------- Quick contract ---------- */
+.quick-start, .flex-start { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 4px; width: 100%; }
+.quick-start { padding: 20px 22px; }
+.quick-title { font-size: 1.15rem; font-weight: 700; }
+.quick-start .quick-sub { color: rgba(255, 255, 255, 0.85); font-weight: 400; font-size: 0.9rem; }
+.flex-start .quick-sub { color: var(--muted, #6b7280); font-size: 0.88rem; }
+.group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.group-head h2 { margin: 0; }
+.group-note { margin-top: 0; }
+.camera-btn { display: inline-flex; align-items: center; gap: 6px; background: var(--gold-soft); border-color: #e8d4a6; color: #6d4d12; font-weight: 600; }
+.readonly-value { min-height: var(--tap); display: flex; align-items: center; font-weight: 600; }
+.item-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 16px; }
+.item-grid .check.on span { font-weight: 600; }
+.wording-list { padding-left: 22px; line-height: 1.55; font-size: 0.92rem; }
+.wording-list li { margin-bottom: 6px; }
+.big-pages { grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)) !important; }
+.big-pages img { width: 100%; height: auto; }
+.btn.big { padding: 12px 20px; }

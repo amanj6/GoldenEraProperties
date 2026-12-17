@@ -39,6 +39,7 @@ export function SourceTag({ fkey }: { fkey: string }) {
   // Manual entries and copies from a saved person or property need no label on every field: the
   // section already says where they came from. Document readings keep theirs, for checking.
   if (src.type === "manual" || src.type === "profile" || src.type === "property") return null;
+  if (src.type === "suggested") return <div className="src">{src.label || "Suggested"}. Change it if needed.</div>;
   const unsure = typeof src.confidence === "number" && src.confidence < 0.75;
   return (
     <div className="src">

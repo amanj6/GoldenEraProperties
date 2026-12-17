@@ -67,11 +67,24 @@ const LANGS = [
   { v: "ar_en", t: "Arabic and English" },
 ];
 
-export default function AddDocument({ onDone }: { onDone?: () => void }) {
+/** Which documents to offer, and for whom, when opened from a section's camera button. */
+export interface DocPreset {
+  docTypes: string[];
+  /** One role: fixed. Several: the user picks among them. */
+  roles?: ("owner" | "lessor" | "tenant")[];
+  title: string;
+}
+
+const ROLE_LABEL: Record<string, string> = { owner: "Owner", lessor: "Lessor", tenant: "Tenant" };
+
+export default function AddDocument({ onDone, preset }: { onDone?: () => void; preset?: DocPreset }) {
   const { draft, action, status } = useWizard();
   const toast = useToast();
-  const [docType, setDocType] = useState("emirates_id");
-  const [role, setRole] = useState("");
+  const types = preset ? DOC_TYPES.filter((d) => preset.docTypes.includes(d.value)) : DOC_TYPES;
+  const [docType, setDocType] = useState(types[0].value);
+  const fixedRole = preset?.roles?.length === 1 ? preset.roles[0] : "";
+  const roleChoices = preset?.roles?.length ? preset.roles : (["owner", "lessor", "tenant"] as const);
+  const [role, setRole] = useState<string>(fixedRole);
   const [lang, setLang] = useState<string>(() => localStorage.getItem(langKey(draft.id)) || "en");
   const [phase, setPhase] = useState<"" | "uploading" | "reading">("");
   const [progress, setProgress] = useState(0);
@@ -161,6 +174,22 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
     }
   }
 
+  async function useAll(h: Held) {
+    try {
+      const res = await action((revision, id) => api.post(`/api/drafts/${id}/suggestions/accept-all`, { revision, upload_id: h.result!.id }));
+      const used: string[] = res.used || [];
+      const left: string[] = res.left || [];
+      toast({
+        text:
+          (used.length ? `Filled in ${used.length} value${used.length === 1 ? "" : "s"}.` : "Nothing new to fill in.") +
+          (left.length ? ` ${left.length} differ from what's there or between documents: choose those under their fields.` : ""),
+        info: left.length > 0,
+      });
+    } catch (e) {
+      toast({ text: errorText(e), bad: true });
+    }
+  }
+
   function finish(h: Held) {
     held.current.delete(h.hold_id);
     void api.del(`/api/drafts/${draft.id}/scans/${h.hold_id}`).catch(() => {});
@@ -185,21 +214,30 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
             <label className="field">
               <span className="lbl">What is it?</span>
               <select value={docType} onChange={(e) => setDocType(e.target.value)}>
-                {DOC_TYPES.map((d) => (
+                {types.map((d) => (
                   <option key={d.value} value={d.value}>
                     {d.label}
                   </option>
                 ))}
               </select>
             </label>
-            {party && (
+            {party && fixedRole && (
+              <div className="field">
+                <span className="lbl">Whose document?</span>
+                <div className="readonly-value">{ROLE_LABEL[fixedRole]}</div>
+                <div className="help">Details only go to the {fixedRole}'s fields.</div>
+              </div>
+            )}
+            {party && !fixedRole && (
               <label className="field">
                 <span className="lbl">Whose document?</span>
                 <select value={role} onChange={(e) => setRole(e.target.value)}>
                   <option value="">Choose…</option>
-                  <option value="owner">Owner</option>
-                  <option value="lessor">Lessor</option>
-                  <option value="tenant">Tenant</option>
+                  {roleChoices.map((r) => (
+                    <option key={r} value={r}>
+                      {ROLE_LABEL[r]}
+                    </option>
+                  ))}
                 </select>
                 <div className="help">{role ? "Details only go to this person's fields." : "Choose this first, so details go to the right person."}</div>
               </label>
@@ -229,7 +267,7 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
             </button>
           </div>
           <p className="small muted" style={{ margin: 0 }}>
-            PDF, JPEG or PNG, up to 15 MB and 8 pages. Read on this computer only, never sent to an outside service. Photos can be straightened
+            PDF or photos (JPEG, PNG, HEIC, WebP, AVIF), up to 15 MB and 8 pages. Read on this computer only, never sent to an outside service. Photos can be straightened
             before reading.
           </p>
         </>
@@ -319,6 +357,14 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
                   </div>
                 ))}
               </details>
+            )}
+            {r.status === "done" && (r.found || 0) > 0 && (
+              <div className="row wrap" style={{ marginTop: 8 }}>
+                <button className="primary small" disabled={busy} onClick={() => void useAll(h)}>
+                  Use all values from this document
+                </button>
+                <span className="small muted">Fills empty fields only. Anything that differs is left for you to choose.</span>
+              </div>
             )}
             <div className="row wrap" style={{ marginTop: 6 }}>
               <span className="small">Read again:</span>

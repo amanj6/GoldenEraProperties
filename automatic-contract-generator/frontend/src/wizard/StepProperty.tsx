@@ -7,8 +7,9 @@ import type { PropertyProfile } from "../types";
 import { useWizard } from "./ctx";
 import FieldInput from "./FieldInput";
 
-export default function StepProperty() {
-  const { draft, update, action, setField } = useWizard();
+/** Choose a saved property to copy in, or save this one for reuse. */
+export function SavedPropertyPicker() {
+  const { draft, action } = useWizard();
   const toast = useToast();
   const confirm = useConfirm();
   const [props, setProps] = useState<PropertyProfile[]>([]);
@@ -19,7 +20,6 @@ export default function StepProperty() {
     load();
   }, []);
   const pr = draft.data.property;
-  const usage = draft.data.fields.property_usage?.v;
 
   async function apply() {
     const run = (overwrite: boolean) =>
@@ -72,9 +72,7 @@ export default function StepProperty() {
   };
 
   return (
-    <div>
-      <div className="card">
-        <h2>Property</h2>
+    <>
         <div className="row" style={{ marginBottom: 12 }}>
           <select value={sel} onChange={(e) => setSel(e.target.value)} style={{ flex: 1, minWidth: 180 }} aria-label="Saved property">
             <option value="">{props.length ? "Use a saved property…" : "No saved properties yet"}</option>
@@ -92,6 +90,32 @@ export default function StepProperty() {
           </button>
         </div>
         {pr.profile_label && <p className="small muted">Copied from saved property “{pr.profile_label}”. You can edit anything here; the saved property is not changed.</p>}
+      {saving && (
+        <Modal title="Save as a reusable property" onClose={() => setSaving(false)}>
+          <PropertyForm
+            initial={initialProfile as any}
+            onCancel={() => setSaving(false)}
+            onSaved={() => {
+              setSaving(false);
+              toast({ text: "Property saved for reuse." });
+              load();
+            }}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}
+
+export default function StepProperty() {
+  const { draft, update, setField } = useWizard();
+  const pr = draft.data.property;
+  const usage = draft.data.fields.property_usage?.v;
+  return (
+    <div>
+      <div className="card">
+        <h2>Property</h2>
+        <SavedPropertyPicker />
         <div className="field" style={{ marginBottom: 14 }}>
           <span className="lbl">
             Property usage (tick one)
@@ -143,19 +167,6 @@ export default function StepProperty() {
           <div className="help">Printed under the inventory only if you include an inventory. Never states that a handover took place.</div>
         </label>
       </div>
-      {saving && (
-        <Modal title="Save as a reusable property" onClose={() => setSaving(false)}>
-          <PropertyForm
-            initial={initialProfile as any}
-            onCancel={() => setSaving(false)}
-            onSaved={() => {
-              setSaving(false);
-              toast({ text: "Property saved for reuse." });
-              load();
-            }}
-          />
-        </Modal>
-      )}
     </div>
   );
 }
