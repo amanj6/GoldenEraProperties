@@ -54,33 +54,77 @@ def _ordinal(n: int) -> str:
     return f"{n}{'th' if 11 <= n % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
 
-def date_forms(iso: str) -> list[str]:
-    """Common ways a date is typed into wording (searched; never rewritten automatically)."""
+_DATE_STYLES = [
+    ("dd/mm/yyyy", lambda d, m, mm: f"{d.day:02d}/{d.month:02d}/{d.year}"),
+    ("d/m/yyyy", lambda d, m, mm: f"{d.day}/{d.month}/{d.year}"),
+    ("dd-mm-yyyy", lambda d, m, mm: f"{d.day:02d}-{d.month:02d}-{d.year}"),
+    ("d-m-yyyy", lambda d, m, mm: f"{d.day}-{d.month}-{d.year}"),
+    ("dd.mm.yyyy", lambda d, m, mm: f"{d.day:02d}.{d.month:02d}.{d.year}"),
+    ("dd/mm/yy", lambda d, m, mm: f"{d.day:02d}/{d.month:02d}/{str(d.year)[2:]}"),
+    ("d/m/yy", lambda d, m, mm: f"{d.day}/{d.month}/{str(d.year)[2:]}"),
+    ("iso", lambda d, m, mm: d.isoformat()),
+    ("d Month yyyy", lambda d, m, mm: f"{d.day} {m} {d.year}"),
+    ("dd Month yyyy", lambda d, m, mm: f"{d.day:02d} {m} {d.year}"),
+    ("d Mon yyyy", lambda d, m, mm: f"{d.day} {mm} {d.year}"),
+    ("dd Mon yyyy", lambda d, m, mm: f"{d.day:02d} {mm} {d.year}"),
+    ("dth Month yyyy", lambda d, m, mm: f"{_ordinal(d.day)} {m} {d.year}"),
+    ("dth Mon yyyy", lambda d, m, mm: f"{_ordinal(d.day)} {mm} {d.year}"),
+    ("dth of Month yyyy", lambda d, m, mm: f"{_ordinal(d.day)} of {m} {d.year}"),
+    ("Month d, yyyy", lambda d, m, mm: f"{m} {d.day}, {d.year}"),
+    ("Mon d, yyyy", lambda d, m, mm: f"{mm} {d.day}, {d.year}"),
+    ("d-Mon-yyyy", lambda d, m, mm: f"{d.day}-{mm}-{d.year}"),
+    ("dd-Mon-yyyy", lambda d, m, mm: f"{d.day:02d}-{mm}-{d.year}"),
+]
+
+
+def date_variants(iso: str) -> list[tuple[str, str]]:
+    """(text, style) for the common ways a date is typed, longest first."""
     try:
         d = date.fromisoformat(str(iso))
     except (TypeError, ValueError):
         return []
-    m, mm = MONTHS[d.month - 1], MONTHS[d.month - 1][:3]
-    y, yy = str(d.year), str(d.year)[2:]
-    forms = {
-        f"{d.day:02d}/{d.month:02d}/{y}", f"{d.day}/{d.month}/{y}", f"{d.day:02d}-{d.month:02d}-{y}",
-        f"{d.day}-{d.month}-{y}", f"{d.day:02d}.{d.month:02d}.{y}", f"{d.day:02d}/{d.month:02d}/{yy}",
-        f"{d.day}/{d.month}/{yy}", d.isoformat(),
-        f"{d.day} {m} {y}", f"{d.day:02d} {m} {y}", f"{d.day} {mm} {y}", f"{d.day:02d} {mm} {y}",
-        f"{_ordinal(d.day)} {m} {y}", f"{_ordinal(d.day)} {mm} {y}", f"{_ordinal(d.day)} of {m} {y}",
-        f"{m} {d.day}, {y}", f"{mm} {d.day}, {y}", f"{d.day}-{mm}-{y}", f"{d.day:02d}-{mm}-{y}",
-    }
-    return sorted(forms, key=len, reverse=True)
+    m = MONTHS[d.month - 1]
+    seen: dict[str, str] = {}
+    for code, fn in _DATE_STYLES:
+        seen.setdefault(fn(d, m, m[:3]), code)
+    return sorted(seen.items(), key=lambda x: len(x[0]), reverse=True)
 
 
-def money_forms(fils) -> list[str]:
+def format_date_as(iso: str, style: str) -> str:
+    d = date.fromisoformat(str(iso))
+    m = MONTHS[d.month - 1]
+    fn = dict(_DATE_STYLES).get(style) or _DATE_STYLES[0][1]
+    return fn(d, m, m[:3])
+
+
+def date_forms(iso: str) -> list[str]:
+    """Common ways a date is typed into wording (searched; never rewritten automatically)."""
+    return [t for t, _s in date_variants(iso)]
+
+
+def money_variants(fils) -> list[tuple[str, str]]:
     if not isinstance(fils, int) or fils < 100_00:  # very small numbers would match too much
         return []
     whole, cents = divmod(fils, 100)
-    forms = {f"{whole:,}.{cents:02d}", f"{whole}.{cents:02d}"}
+    out = {f"{whole:,}.{cents:02d}": "comma2", f"{whole}.{cents:02d}": "plain2"}
     if not cents:
-        forms |= {f"{whole:,}", str(whole)}
-    return sorted(forms, key=len, reverse=True)
+        out.update({f"{whole:,}": "comma", str(whole): "plain"})
+    return sorted(out.items(), key=lambda x: len(x[0]), reverse=True)
+
+
+def format_money_as(fils: int, style: str) -> str:
+    whole, cents = divmod(int(fils), 100)
+    if style == "comma" and not cents:
+        return f"{whole:,}"
+    if style == "plain" and not cents:
+        return str(whole)
+    if style in ("plain", "plain2"):
+        return f"{whole}.{cents:02d}"
+    return f"{whole:,}.{cents:02d}"
+
+
+def money_forms(fils) -> list[str]:
+    return [t for t, _s in money_variants(fils)]
 
 
 def _find(text: str, forms: list[str]) -> list[tuple[int, int]]:

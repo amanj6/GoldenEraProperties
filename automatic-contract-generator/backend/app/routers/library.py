@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from .. import auth, domain
 from .. import standard_addendum as std
 from ..clauses import GROUPS, PACKS, library_public, sanitize_clauses, standard_from_clauses
-from ..db import AuthSession, Draft, Person, Property, SavedClause, User, UserSettings, get_db, utcnow
+from ..db import AuthSession, Draft, KeptContract, Person, Property, SavedClause, User, UserSettings, get_db, utcnow
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -440,6 +440,11 @@ def export_account(user: User = Depends(auth.current_user), db: Session = Depend
                    for d in db.scalars(select(Draft).where(Draft.user_id == user.id))],
         "saved_clauses": [{"id": c.id, "title": c.title, "text": c.text, "sensitive": c.sensitive}
                           for c in db.scalars(select(SavedClause).where(SavedClause.user_id == user.id))],
+        "kept_contracts": [{"id": k.id, "kind": k.kind, "title": k.title, "data": k.data,
+                            "created_at": _iso(k.created_at), "updated_at": _iso(k.updated_at)}
+                           for k in db.scalars(select(KeptContract).where(KeptContract.user_id == user.id))],
+        "files_not_included": ("Uploaded originals, renewed and created contract PDFs are not in this file. "
+                               "The encrypted backup (python -m app.cli backup) includes them."),
     }
     body = json.dumps(payload, indent=1, default=str)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
