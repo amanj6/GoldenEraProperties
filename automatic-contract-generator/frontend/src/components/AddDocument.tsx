@@ -14,11 +14,6 @@ export const DOC_TYPES = [
   { value: "other", label: "Other (show text only)", party: false },
 ];
 
-export const HEIC_HELP =
-  "This is an iPhone HEIC photo, which this browser can't convert. On the iPhone, take the photo or pick it from Photos in this app " +
-  "(it's converted automatically), or set Settings › Camera › Formats › Most Compatible. On Windows, open it in Photos and use " +
-  "Save as / Export as JPEG, then choose the JPEG.";
-
 const isHeic = (f: File) => /image\/hei[cf]/i.test(f.type) || /\.hei[cf]$/i.test(f.name);
 
 /** iPhone HEIC photos: convert to JPEG in the browser when it can decode them (Safari can).
@@ -114,12 +109,9 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
     setErr(null);
     let f = file;
     if (isHeic(file)) {
+      // Converted here when the browser can (Safari); otherwise the server converts it.
       const j = await heicToJpeg(file);
-      if (!j) {
-        setErr(`${file.name}: ${HEIC_HELP}`);
-        return;
-      }
-      f = j;
+      if (j) f = j;
     }
     const form = new FormData();
     form.append("file", f, f.name);
@@ -246,7 +238,7 @@ export default function AddDocument({ onDone }: { onDone?: () => void }) {
       <input
         ref={pick}
         type="file"
-        accept="application/pdf,image/jpeg,image/png,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.heic,.heif"
+        accept="application/pdf,image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.avif,.heic,.heif"
         multiple
         hidden
         onChange={takeFiles}

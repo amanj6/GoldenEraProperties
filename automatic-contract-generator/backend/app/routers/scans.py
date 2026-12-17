@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from .. import auth, config
 from ..db import Draft, User, get_db
 from ..ocr import engines, hold, parsers, scan
-from ..ocr.extract import UploadRejected, check_upload, safe_display_name
+from ..ocr.extract import UploadRejected, prepare_upload, safe_display_name
 from .drafts import _out, add_read_results, read_document
 from .library import _own, get_user_settings
 
@@ -45,7 +45,7 @@ async def add_scan(did: str, file: UploadFile = File(...), user: User = Depends(
     content = await file.read(config.settings.max_upload_mb * 1024 * 1024 + 1)
     await file.close()
     try:
-        kind = check_upload(content, name)
+        kind, content = prepare_upload(content, name)
     except UploadRejected as exc:
         raise HTTPException(422, str(exc)) from exc
     out: dict = {"name": name, "kind": "pdf" if kind == "pdf" else "image"}

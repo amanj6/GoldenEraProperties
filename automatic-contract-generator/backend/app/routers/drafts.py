@@ -14,7 +14,7 @@ from .. import auth, config, domain, review
 from ..clauses import PACKS, clause_from_library, custom_clause, pack_clauses
 from ..db import Draft, Person, Property, SavedClause, User, get_db, utcnow
 from ..ocr import parsers
-from ..ocr.extract import UploadRejected, check_upload, ocr_available, run_extraction, safe_display_name
+from ..ocr.extract import UploadRejected, prepare_upload, ocr_available, run_extraction, safe_display_name
 from ..pdf import render as pdf_render
 from ..pdf.docx_export import build_docx
 from ..pdf.template_map import TemplateMismatch
@@ -359,7 +359,7 @@ async def upload_documents(did: str, doc_type: str = Form(...), role: str = Form
         await f.close()
         upload_id = parsers._sid()
         try:
-            kind = check_upload(content, name)
+            kind, content = prepare_upload(content, name)
         except UploadRejected as exc:
             results.append({"id": upload_id, "name": name, "status": "rejected", "message": str(exc)})
             continue

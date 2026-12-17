@@ -266,6 +266,16 @@ def setup(skip_paddle: bool = False, runtime: str = "onnxruntime") -> int:
     return 0
 
 
+def photo_formats() -> str:
+    """Which photo decoders this install has (JPEG/PNG always; AVIF, WebP and HEIC need decoders)."""
+    from PIL import features
+
+    from .extract import heic_supported
+
+    have = {"AVIF": features.check("avif"), "WebP": features.check("webp"), "HEIC/HEIF": heic_supported()}
+    return "JPEG, PNG, " + ", ".join(f"{k} {'yes' if v else 'NO'}" for k, v in have.items())
+
+
 def check(run_test: bool = False) -> int:
     s = config.settings
     ok = True
@@ -280,6 +290,7 @@ def check(run_test: bool = False) -> int:
     size = sum(f.stat().st_size for f in s.ocr_models_dir.rglob("*") if f.is_file()) if s.ocr_models_dir.exists() else 0
     print(f"PaddleOCR models: {'OK, verified' if not probs else '; '.join(probs[:3])} ({size // (1024 * 1024)} MB in {s.ocr_models_dir})")
     print(f"Default engine: {s.ocr_default_engine}")
+    print(f"Photo formats: {photo_formats()}")
     from .paddle_client import free_memory_mb
 
     print(f"Free memory now: {free_memory_mb() or '?'} MB; total {total_memory_mb() or '?'} MB")
