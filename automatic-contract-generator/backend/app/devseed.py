@@ -159,4 +159,10 @@ def seed() -> str:
         rv = tc.get(f"/api/drafts/{ready['id']}/review", headers=h).json()
         if not rv.get("ready"):
             raise RuntimeError("Sample draft isn't complete: " + "; ".join(b["message"] for b in rv["blockers"]))
+        # 4. An "uploaded old contract" to try renewing a copy: the created sample's own PDF (synthetic).
+        pdf = tc.get(f"/api/drafts/{done['id']}/kept/contract.pdf", headers=h)
+        if pdf.status_code == 200:
+            res = tc.post("/api/contracts/upload", headers=h,
+                          files=[("files", ("sample-old-contract.pdf", pdf.content, "application/pdf"))])
+            res.raise_for_status()
     return "seeded"

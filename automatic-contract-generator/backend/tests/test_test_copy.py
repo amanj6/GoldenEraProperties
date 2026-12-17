@@ -31,6 +31,9 @@ def test_seed_makes_admin_and_complete_samples(app_env, monkeypatch, anon):
     reviews = [anon.get(f"/api/drafts/{d['id']}/review").json() for d in drafts]
     assert sum(1 for rv in reviews if rv["ready"]) == 2
     assert sum(1 for rv in reviews if rv["complete"]) == 1
+    kept = anon.get("/api/contracts").json()
+    assert len(kept) == 1
+    assert anon.get(f"/api/contracts/{kept[0]['id']}").json()["data"]["values"]  # values were read
 
 
 def test_test_copy_flag_is_a_production_problem(monkeypatch):

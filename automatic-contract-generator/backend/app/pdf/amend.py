@@ -280,8 +280,17 @@ def new_text(ch: dict, style: str) -> str:
 # --- editing --------------------------------------------------------------------------------
 
 def _render(page) -> Image.Image:
-    pix = page.get_pixmap(dpi=DPI, alpha=False, annots=True)
+    """The page's own content, without annotations or form fields: MuPDF may redraw an empty
+    signature field differently after any change to the page, so those are checked apart."""
+    pix = page.get_pixmap(dpi=DPI, alpha=False, annots=False)
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+
+def _annot_list(page) -> list[tuple]:
+    """Each annotation and form field, by type and place: an edit must leave all of them."""
+    items = [("a", a.type[0], tuple(round(x, 1) for x in a.rect)) for a in page.annots()]
+    items += [("w", w.field_type, tuple(round(x, 1) for x in w.rect)) for w in page.widgets() or []]
+    return sorted(items)
 
 
 def _stray(before: Image.Image, after: Image.Image, allowed: list[pymupdf.Rect]) -> int:
@@ -394,6 +403,7 @@ def edit_text(pdf: bytes, occ: Occurrence, text: str) -> tuple[bytes | None, str
     if width > room:
         return None, "The new value is longer than the space for it and can't be written legibly there."
     before = _render(page)
+    annots_before = _annot_list(page)
     under_image = any(pymupdf.Rect(i["bbox"]).intersects(rect) for i in page.get_image_info())
     page.add_redact_annot(rect, fill=False)
     right = _right_words(page, rect)
@@ -408,7 +418,7 @@ def edit_text(pdf: bytes, occ: Occurrence, text: str) -> tuple[bytes | None, str
     new_rect = pymupdf.Rect(rect.x0, rect.y0, max(rect.x1, rect.x0 + width), rect.y1)
     allowed = [new_rect + (-PAD, -PAD, PAD, PAD)]
     stray = _stray(before, _render(page), allowed)
-    if stray > MAX_STRAY_PIXELS:
+    if stray > MAX_STRAY_PIXELS or _annot_list(page) != annots_before:
         return None, "Changing it would also change nearby print (lines, text or pictures), so it was left as it is."
     got = page.get_text("text", clip=new_rect + (-0.5, -0.5, 0.5, 0.5))
     norm = lambda t: re.sub(r"\s+", " ", t).strip()  # noqa: E731

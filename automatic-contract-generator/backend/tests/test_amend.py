@@ -240,3 +240,26 @@ def test_blank_area_on_scan():
     out, rep = amend.renew(scan, [], blank=[{"page": 1, "rect": (40, 180, 300, 210)}])
     img = sc.render(pymupdf.open(stream=out, filetype="pdf")[0])
     assert min(img.convert("L").crop(tuple(int(v * sc.K) for v in (40, 180, 300, 210))).getdata()) > 200
+
+
+def test_empty_signature_field_does_not_block_edits():
+    """An empty signature field (an Adobe 'Sign here' box) is redrawn by MuPDF after any change to the
+    page; that must not count as nearby print changing. The field itself must survive the edit."""
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((50, 100), "Contract date: 15/01/2027", fontsize=11)
+    w = pymupdf.Widget()
+    w.field_type, w.field_name, w.rect = pymupdf.PDF_WIDGET_TYPE_SIGNATURE, "tenant_sig", pymupdf.Rect(300, 700, 450, 740)
+    p.add_widget(w)
+    ap = doc.get_new_xref()  # an appearance like Adobe's: an orange box with white text
+    doc.update_object(ap, "<</Type/XObject/Subtype/Form/BBox[0 0 150 40]"
+                          "/Resources<</Font<</H<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>")
+    doc.update_stream(ap, b"q 0.95 0.33 0.18 rg 0 0 55 12 re f BT 1 1 1 rg /H 10 Tf 4 3 Td (Sign) Tj ET Q")
+    doc.xref_set_key(next(p.widgets()).xref, "AP", f"<</N {ap} 0 R>>")
+    pdf = doc.tobytes()
+    occ = [o for o in amend.find(pdf, [{"key": "contract_date", "kind": "date", "old": "2027-01-15", "new": "2028-01-15"}])][0]
+    out, why = amend.edit_text(pdf, occ, "15/01/2028")
+    assert out is not None, why
+    page = pymupdf.open(stream=out, filetype="pdf")[0]
+    assert "15/01/2028" in page.get_text() and "15/01/2027" not in page.get_text()
+    assert [x.field_type_string for x in page.widgets()] == ["Signature"]
