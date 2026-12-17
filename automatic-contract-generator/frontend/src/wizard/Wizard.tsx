@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { go, type Status } from "../App";
 import { errorText, Modal, useToast } from "../components/ui";
-import { FIELD, QUICK_STEPS, STEPS, type Draft, type Progress, type QuickStep, type StepKey } from "../types";
+import NewValues, { RENEWAL_KEYS } from "../renew/NewValues";
+import { FIELD, QUICK_STEPS, RENEW_STEPS, STEPS, type Draft, type Progress, type QuickStep, type StepKey } from "../types";
 import StepAddendumQuick from "../quick/StepAddendumQuick";
 import StepDetails from "../quick/StepDetails";
 import StepFinal from "../quick/StepFinal";
@@ -98,6 +99,16 @@ function ConflictChooser({ items, onDone }: { items: ConflictItem[]; onDone: (c:
 
 // ---------- step progress ----------
 
+function renewMarks(d: Draft): Record<string, StepMark> {
+  const iss = d.issues;
+  const n = [...iss.missing, ...iss.invalid].length + iss.conflicts.length + iss.clauses.length;
+  const p: Progress = d.progress;
+  return {
+    renewal: { done: n === 0, note: n ? `${n} to add` : "" },
+    review: { done: p.state === "created", note: p.state === "changed" ? `${p.changed} changed` : p.state === "ready" ? "Ready" : "" },
+  };
+}
+
 function quickMarks(d: Draft): Record<string, StepMark> {
   const iss = d.issues;
   let details = iss.conflicts.length;
@@ -176,9 +187,14 @@ export default function Wizard({ draftId, step, status }: { draftId: string; ste
 
   const [adding, setAdding] = useState(false);
   const quick = d.draft?.data.flow === "quick";
-  const visible: { key: string; label: string }[] = quick ? [...QUICK_STEPS] : [...STEPS];
-  const requested = step === ("export" as any) ? "review" : step || (quick ? "details" : "parties");
-  const current = (visible.some((s) => s.key === requested) ? requested : visible[quick ? 0 : 1].key) as any as StepKey | QuickStep;
+  const renewing = !!d.draft?.data.renewal_of;
+  const own: { key: string; label: string }[] = quick ? [...QUICK_STEPS] : [...STEPS];
+  const visible: { key: string; label: string }[] = renewing ? [...RENEW_STEPS] : own;
+  const requested = step === ("export" as any) ? "review" : step || (renewing ? "renewal" : quick ? "details" : "parties");
+  // A renewal can still open any of its contract's own steps ("Change another detail").
+  const allowed = renewing ? [...visible, ...own] : visible;
+  const current = (allowed.some((s) => s.key === requested) ? requested : visible[quick || renewing ? 0 : 1].key) as any as StepKey | QuickStep | "renewal";
+  const extra = renewing && !visible.some((s) => s.key === current);
 
   const goStep = useCallback(
     (s: StepKey, target?: string) => {
@@ -220,7 +236,18 @@ export default function Wizard({ draftId, step, status }: { draftId: string; ste
     flush: d.flush,
     goStep,
     goTarget: (section, target) =>
-      goStep((quick ? (section === "addendum" ? "addendum" : "details") : section === "intake" ? "intake" : section) as StepKey, target),
+      goStep(
+        (renewing && RENEWAL_KEYS.includes(target)
+          ? "renewal"
+          : quick
+            ? section === "addendum"
+              ? "addendum"
+              : "details"
+            : section === "intake"
+              ? "intake"
+              : section) as StepKey,
+        target
+      ),
     setField: (key, v) =>
       d.update((data) => {
         data.fields[key] = { v, src: { type: "manual" } };
@@ -228,9 +255,9 @@ export default function Wizard({ draftId, step, status }: { draftId: string; ste
       }),
   };
 
-  const idx = visible.findIndex((s) => s.key === current);
-  const next = visible[idx + 1];
-  const marks = quick ? quickMarks(d.server) : stepMarks(d.server);
+  const idx = extra ? 0 : visible.findIndex((s) => s.key === current);
+  const next = extra ? visible[visible.length - 1] : visible[idx + 1];
+  const marks = renewing ? renewMarks(d.server) : quick ? quickMarks(d.server) : stepMarks(d.server);
 
   async function saveAndContinue() {
     setBusy(true);
@@ -250,11 +277,14 @@ export default function Wizard({ draftId, step, status }: { draftId: string; ste
     <WizardCtx.Provider value={api_}>
       <div className="wizard-head">
         <div style={{ minWidth: 0 }}>
-          <div className="small muted">{quick ? "Quick contract" : "Flexible contract"}</div>
+          <div className="small muted">
+            {renewing ? "Renewal · " : ""}
+            {quick ? "Quick contract" : "Flexible contract"}
+          </div>
           <h1 className="draft-title">{d.draft.title}</h1>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          {current !== "intake" && !quick && (
+          {current !== "intake" && !quick && !renewing && (
             <button className="small" onClick={() => setAdding(true)}>
               ＋ Add document
             </button>
@@ -269,7 +299,18 @@ export default function Wizard({ draftId, step, status }: { draftId: string; ste
         </Modal>
       )}
       <StepRail steps={visible as any} current={current as StepKey} marks={marks} onGo={(s) => goStep(s)} />
-      {quick ? (
+      {extra && (
+        <p className="small" style={{ marginTop: -8 }}>
+          <button className="linklike" onClick={() => goStep("renewal" as StepKey)}>
+            ← Back to the renewal
+          </button>
+        </p>
+      )}
+      {current === "renewal" ? (
+        <NewValues />
+      ) : renewing && current === "review" ? (
+        <StepFinal />
+      ) : quick ? (
         <>
           {current === "details" && <StepDetails />}
           {current === "addendum" && <StepAddendumQuick />}
@@ -286,7 +327,9 @@ export default function Wizard({ draftId, step, status }: { draftId: string; ste
         </>
       )}
       <div className="wizard-foot">
-        <button onClick={() => (idx > 0 ? goStep(visible[idx - 1].key as StepKey) : go("/new"))}>← {idx > 0 ? "Back" : "Start"}</button>
+        <button onClick={() => (extra ? goStep("renewal" as StepKey) : idx > 0 ? goStep(visible[idx - 1].key as StepKey) : go(renewing ? "/renew" : "/new"))}>
+          ← {extra || idx > 0 ? "Back" : "Start"}
+        </button>
         <span className="spacer" />
         {stepErr && (
           <span className="err" role="alert">

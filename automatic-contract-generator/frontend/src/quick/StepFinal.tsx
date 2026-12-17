@@ -5,6 +5,7 @@ import { parseServerTime } from "../format";
 import type { Review } from "../types";
 import { useWizard } from "../wizard/ctx";
 import { ConflictChoice, SourceNote, useReview } from "../wizard/StepReview";
+import { LiteralList, OriginalLine, showOld, useRenewal } from "../renew/NewValues";
 
 type Kind = "print" | "editable" | "docx";
 
@@ -149,8 +150,45 @@ function Outputs({ rv }: { rv: Review }) {
   );
 }
 
+/** For a renewal: what changes compared with the original, and wording to check. */
+function RenewalChanges() {
+  const { draft, goStep } = useWizard();
+  const { s } = useRenewal();
+  if (!s) return null;
+  const changed = s.rows.filter((r) => JSON.stringify(r.old ?? null) !== JSON.stringify(r.new ?? null));
+  return (
+    <>
+      <section className="card">
+        <h2>What changes from the original</h2>
+        <OriginalLine s={s} />
+        {changed.length === 0 ? (
+          <p className="small">No dates or amounts changed yet.</p>
+        ) : (
+          <ul className="changes">
+            {changed.map((r) => (
+              <li key={r.key}>
+                <strong>{r.label}</strong>
+                <div className="before-after">
+                  <span className="before">{showOld(r)}</span> → <span className="after">{showOld({ kind: r.kind, old: r.new })}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="small muted" style={{ marginBottom: 0 }}>
+          Everything else is copied from the original, word for word. Signature areas are blank.{" "}
+          <button className="linklike" onClick={() => goStep("renewal" as any)}>
+            Change the dates and amounts
+          </button>
+        </p>
+      </section>
+      <LiteralList items={s.literal} quick={draft.data.flow === "quick"} />
+    </>
+  );
+}
+
 export default function StepFinal() {
-  const { action, goTarget, flush, saveState } = useWizard();
+  const { action, goTarget, flush, saveState, draft } = useWizard();
   const toast = useToast();
   const { rv, err, current, setRv } = useReview();
   const [checked, setChecked] = useState(false);
@@ -160,6 +198,7 @@ export default function StepFinal() {
   if (err) return <div className="notice bad">{err}</div>;
   if (!rv) return <p className="muted">Preparing the review…</p>;
   const created = rv.complete && current;
+  const renewing = !!draft.data.renewal_of;
   const changed = new Set(rv.signoff.changed.map((c) => c.key));
 
   async function confirm() {
@@ -204,6 +243,7 @@ export default function StepFinal() {
       )}
 
       {created && <Outputs rv={rv} />}
+      {!created && renewing && <RenewalChanges />}
 
       <section className="card">
         <h2>The contract</h2>

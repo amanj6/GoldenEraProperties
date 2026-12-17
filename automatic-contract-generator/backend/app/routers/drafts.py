@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import auth, config, contract_files, domain, review
+from .. import auth, config, contract_files, domain, renewal, review
 from .. import standard_addendum as std
 from ..clauses import PACKS, clause_from_library, custom_clause, pack_clauses
 from ..db import Draft, Person, Property, SavedClause, User, get_db, utcnow
@@ -154,6 +154,31 @@ def save_draft(did: str, body: SaveDraft, user: User = Depends(auth.current_user
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return _out(_save(db, d, data))
+
+
+@router.post("/{did}/renew")
+def renew(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    """A renewal: a new contract linked to this one, copied word for word with new dates
+    suggested. This contract and the PDF kept with it are not changed."""
+    d = _own(db, Draft, did, user)
+    if _progress(d.data)["state"] != "created":
+        raise HTTPException(409, "Only a created contract can be renewed. Finish and create this one first.")
+    data = renewal.start(d.data, d.id, d.title)
+    nd = Draft(user_id=user.id, doc_type=d.doc_type, data=data, title=_title(data))
+    db.add(nd)
+    db.commit()
+    return _out(nd)
+
+
+@router.get("/{did}/renewal")
+def renewal_summary(did: str, user: User = Depends(auth.current_user), db: Session = Depends(get_db)):
+    d = _own(db, Draft, did, user)
+    if not d.data.get("renewal_of"):
+        raise HTTPException(404, "This contract isn't a renewal.")
+    original = db.get(Draft, d.data["renewal_of"])
+    exists = bool(original and original.user_id == user.id)
+    return {"revision": d.revision, **renewal.summary(d.data),
+            "original": {"id": d.data["renewal_of"], "exists": exists, "title": original.title if exists else None}}
 
 
 @router.post("/{did}/duplicate")

@@ -467,3 +467,7 @@ button.ghost.danger { color: var(--bad); }
 .wline { display: flex; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .wnum { font-weight: 700; min-width: 28px; padding-top: 10px; text-align: right; }
 .chip { font-size: 0.8rem; padding: 4px 10px; min-height: 32px; border-radius: 99px; background: var(--gold-soft); border-color: #e8d4a6; color: #6d4d12; }
+.was { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+.literal-list { list-style: none; padding: 0; margin: 0; }
+.literal-list li { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; gap: 6px; justify-items: start; }
+.literal-list li:last-child { border-bottom: none; }

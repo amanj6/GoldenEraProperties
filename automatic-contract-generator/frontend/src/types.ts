@@ -137,6 +137,8 @@ export interface DraftData {
   /** "quick": the 3-step Quick contract. Absent: the flexible workflow. Set by the server only. */
   flow?: "quick";
   quick?: QuickData;
+  /** Set by the server on a renewal: the original contract it was copied from. */
+  renewal_of?: string;
   signoff?: { at?: string; file?: { name: string; sha256: string; size: number; revision: number } };
 }
 
@@ -157,6 +159,11 @@ export const QUICK_ITEMS = [
   "Oven", "Dishwasher", "Water dispenser", "Air conditioners", "Bedside tables", "Dressing table", "TV unit",
   "Study desk and chair", "Iron and ironing board", "Vacuum cleaner", "Kitchen utensils", "Lights",
 ];
+
+export const RENEW_STEPS = [
+  { key: "renewal", label: "New dates and amounts" },
+  { key: "review", label: "Review and download" },
+] as const;
 
 export const QUICK_STEPS = [
   { key: "details", label: "Contract details" },

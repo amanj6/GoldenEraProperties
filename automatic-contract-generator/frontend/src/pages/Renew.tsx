@@ -7,9 +7,8 @@ import { isCreated, kindLabel, progressText, useContracts } from "./Contracts";
 /** Start a renewal of a created contract: a new linked contract; the original is not changed. */
 export async function startRenewal(id: string, toast: ReturnType<typeof useToast>) {
   try {
-    const d = await api.post(`/api/drafts/${id}/duplicate`);
-    toast({ text: "Renewal copy created. Update the dates and amounts, then review and create it.", info: true });
-    go(`/draft/${d.id}/${d.flow === "quick" ? "details" : "terms"}`);
+    const d = await api.post(`/api/drafts/${id}/renew`);
+    go(`/draft/${d.id}/renewal`);
     return true;
   } catch (e) {
     toast({ text: errorText(e), bad: true });

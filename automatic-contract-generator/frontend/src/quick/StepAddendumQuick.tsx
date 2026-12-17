@@ -98,6 +98,7 @@ function WordingNotice() {
       .catch(() => {});
   }, []);
   const q = draft.data.quick;
+  if (draft.data.renewal_of) return null; // a renewal keeps the original's wording, word for word
   if (!q || !current || current === q.wording_hash || kept) return null;
   return (
     <div className="notice info">
