@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .. import domain
+from .. import standard_addendum as std
 from ..clauses import render_clause
 from .template_map import CURRENT, Box, TemplateMap, template_bytes
 
@@ -126,7 +127,15 @@ def form_values(data: dict) -> dict[str, str]:
     return vals
 
 
+def is_quick(data: dict) -> bool:
+    return data.get("flow") == "quick"
+
+
 def addendum_blocks(data: dict) -> dict:
+    if is_quick(data):
+        b = std.build(data) if std.wording_for(data) is not None else None
+        return {"clauses": b["clauses"] if b else [], "inventory": [], "schedule": [], "condition_notes": "",
+                "quick": b}
     clauses = []
     for c in data["clauses"]:
         if c["included"]:
@@ -142,6 +151,8 @@ def addendum_blocks(data: dict) -> dict:
 
 
 def has_addendum(data: dict) -> bool:
+    if is_quick(data):
+        return std.wording_for(data) is not None
     b = addendum_blocks(data)
     return bool(b["clauses"] or b["inventory"] or b["schedule"])
 
@@ -152,6 +163,9 @@ def page3_lines(data: dict, addendum_pages: int, n_clauses: int) -> list[str]:
         return ["", "", "", "", ""]
     if p3["mode"] == "lines":
         return list(p3["lines"])
+    if is_quick(data):
+        # The sample's own note, word for word, whenever the addendum is attached.
+        return [std.PAGE3_NOTE if addendum_pages else "", "", "", "", ""]
     if addendum_pages:
         parts = []
         if n_clauses:
@@ -209,6 +223,7 @@ class Placed:
     name: str = ""
     height: float = 0.0
     value: str | None = None  # widget value when it differs from the joined lines
+    lead: float = 0.0  # line spacing for multi-line items (0: the default for the kind)
 
 
 class AddendumLayout:
@@ -362,6 +377,139 @@ class AddendumLayout:
         return self.page + 1
 
 
+class StandardAddendumLayout:
+    """The Quick contract's addendum, laid out like the sample: a bold address header, the
+    numbered clauses, the item list under the hand-over clause, the closing sentence and blank
+    TENANT / LANDLORD SIGNATURE areas at the end.
+
+    Body text is 9 pt. If everything doesn't fit on one page it tries 8.5 and 8 pt (never
+    smaller); if it still doesn't fit, it goes back to 9 pt and continues onto more pages, with
+    the header repeated. Nothing is clipped."""
+
+    TOP = 44.0
+    LEFT, RIGHT = 46.0, 550.0
+    BOTTOM = PAGE_H - 34.0
+    SIG_H = 30.0
+    INDENT = 18.0
+    SIZES = (9.0, 8.5, 8.0)
+
+    def __init__(self, data: dict, fonts: Fonts):
+        self.data = data
+        self.fonts = fonts
+        self.b = std.build(data)
+        self.unit = self.b["header"]
+        self.items: list[Placed] = []
+        self.size = self.SIZES[0]
+
+    def _layout(self, size: float, multipage: bool) -> int | None:
+        items: list[Placed] = []
+        lead = round(size * 1.28, 2)
+        gap = size * 0.45
+        page, y = 0, self.TOP
+        reg, bold = self.fonts.regular, self.fonts.bold
+        width = self.RIGHT - self.LEFT
+
+        def header(cont: bool):
+            nonlocal y
+            text = self.b["header"] + (" (continued)" if cont else "")
+            for line in wrap(text, bold, size + 1, width):
+                items.append(Placed(page, "text", self.LEFT, y + size + 1, [line], size + 1, True))
+                y += (size + 1) * 1.3
+            y += gap * 2
+
+        def room(h: float, last: bool = False) -> bool:
+            limit = self.BOTTOM - (self.SIG_H if last else 0)
+            return y + h <= limit
+
+        def new_page() -> bool:
+            nonlocal page, y
+            if not multipage:
+                return False
+            page += 1
+            y = self.TOP
+            header(True)
+            return True
+
+        header(False)
+        tw = width - self.INDENT
+        for n, text in enumerate(self.b["clauses"], start=1):
+            lines = wrap(text, reg, size, tw)
+            first = True
+            while lines:
+                fit = int((self.BOTTOM - y) // lead)
+                if fit < 1 or (first and fit < min(2, len(lines))):
+                    if not new_page():
+                        return None
+                    continue
+                chunk, lines = lines[:fit], lines[fit:]
+                if first:
+                    items.append(Placed(page, "text", self.LEFT, y + size, [f"{n}."], size))
+                items.append(Placed(page, "clause", self.LEFT + self.INDENT, y + size, chunk, size, width=tw,
+                                    name=f"addendum_clause_{n}" + ("" if first and not lines else f"_p{page}"),
+                                    height=len(chunk) * lead, value=text if first and not lines else None,
+                                    lead=lead))
+                y += len(chunk) * lead
+                first = False
+                if lines and not new_page():
+                    return None
+            y += gap
+            if n == self.b["items_after"] and self.b["item_line"]:
+                il = wrap(self.b["item_line"], reg, size, tw)
+                while il:
+                    fit = int((self.BOTTOM - y) // lead)
+                    if fit < 1:
+                        if not new_page():
+                            return None
+                        continue
+                    chunk, il = il[:fit], il[fit:]
+                    items.append(Placed(page, "clause", self.LEFT + self.INDENT, y + size, chunk, size, width=tw,
+                                        name=f"addendum_items_p{page}", height=len(chunk) * lead, lead=lead))
+                    y += len(chunk) * lead
+                    if il and not new_page():
+                        return None
+                y += gap
+        closing = wrap(self.b["closing"], reg, size, width)
+        need = len(closing) * lead + gap
+        if not room(need, last=True):
+            if not new_page():
+                return None
+        y += gap
+        for line in closing:
+            items.append(Placed(page, "text", self.LEFT, y + size, [line], size))
+            y += lead
+        self.sig_y = y + 20
+        self.items = items
+        self.size = size
+        return page + 1
+
+    def build(self) -> int:
+        for size in self.SIZES:
+            pages = self._layout(size, multipage=False)
+            if pages:
+                return pages
+        return self._layout(self.SIZES[0], multipage=True) or 1
+
+    def decorate(self, page: pymupdf.Page, number: int, total: int, fonts: Fonts) -> None:
+        """Blank signature areas after the closing sentence on the last page; page numbers when
+        the addendum runs to more than one page. Nothing is written in the signature areas."""
+        if total > 1:
+            page.insert_text((self.LEFT, PAGE_H - 22), f"Addendum page {number} of {total}", fontsize=7.5,
+                             fontname=fonts.reg_name, color=GREY)
+        if number != total:
+            return
+        y = self.sig_y
+        half = (self.RIGHT - self.LEFT) / 2
+        for i, label in enumerate(("TENANT SIGNATURE:", "LANDLORD SIGNATURE:")):
+            x = self.LEFT + i * half
+            page.insert_text((x, y), label, fontsize=self.size + 0.5, fontname=fonts.bold_name, color=(0, 0, 0))
+            lx = x + fonts.bold.text_length(label, fontsize=self.size + 0.5) + 6
+            page.draw_line((lx, y + 1.5), (x + half - 14, y + 1.5), color=(0.6, 0.6, 0.6), width=0.5)
+
+
+def make_addendum_layout(data: dict, fonts: Fonts):
+    return StandardAddendumLayout(data, fonts) if is_quick(data) else AddendumLayout(data, fonts)
+
+
 def _signature_block(page: pymupdf.Page, fonts: Fonts, number: int, total: int, unit: str) -> None:
     top = SIG_TOP
     navy = (0.145, 0.173, 0.314)
@@ -483,7 +631,7 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
     add_pages = 0
     layout = None
     if has_addendum(data):
-        layout = AddendumLayout(data, fonts)
+        layout = make_addendum_layout(data, fonts)
         add_pages = layout.build()
     blocks = addendum_blocks(data)
     lines3 = page3_lines(data, add_pages, len(blocks["clauses"]))
@@ -540,7 +688,7 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
                 fn = fonts.bold_name if it.bold else fonts.reg_name
                 page.insert_text((it.x, it.y), it.lines[0], fontsize=it.size, fontname=fn, color=it.color)
             elif it.kind in ("clause", "cell"):
-                lead = LEADING if it.kind == "clause" else 12.0
+                lead = it.lead or (LEADING if it.kind == "clause" else 12.0)
                 if mode == "print":
                     for n, line in enumerate(it.lines):
                         page.insert_text((it.x, it.y + n * lead), line, fontsize=it.size, fontname=fonts.reg_name,
@@ -552,7 +700,10 @@ def render(data: dict, mode: str = "print", draft_watermark: bool = False,
                         "\n".join(it.lines) if it.kind == "cell" else " ".join(it.lines))
                     _add_text_widget(page, it.name, rect, value, it.size, multiline=True, color=(0, 0, 0))
         for n in range(add_pages):
-            _signature_block(doc[base + n], fonts, n + 1, add_pages, layout.unit)
+            if isinstance(layout, StandardAddendumLayout):
+                layout.decorate(doc[base + n], n + 1, add_pages, fonts)
+            else:
+                _signature_block(doc[base + n], fonts, n + 1, add_pages, layout.unit)
     if draft_watermark:
         for p in doc:
             _watermark(p, fonts)

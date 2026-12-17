@@ -383,7 +383,13 @@ def issues(data: dict) -> dict:
         invalid.append({"field": "end_date", "label": "Contract end date",
                         "message": "The end date must be after the start date.", "section": "terms"})
     clause_problems = []
-    for c in data["clauses"]:
+    if data.get("flow") == "quick":
+        from . import standard_addendum as std
+
+        for pr in std.problems(data):
+            clause_problems.append({"clause": pr["target"], "target": pr["target"], "title": "Addendum",
+                                    "message": pr["message"]})
+    for c in ([] if data.get("flow") == "quick" else data["clauses"]):
         if not c["included"]:
             continue
         text, miss = render_clause(c, data)
@@ -392,16 +398,17 @@ def issues(data: dict) -> dict:
         elif not text.strip():
             clause_problems.append({"clause": c["id"], "title": c["title"], "message": "The wording is empty."})
     inv = data["inventory"]
-    if inv["include"]:
+    quick = data.get("flow") == "quick"
+    if inv["include"] and not quick:
         if not inv["items"]:
             clause_problems.append({"clause": "inventory", "title": "Inventory", "message": "Inventory is included but empty."})
-    if "addendum" in data and not (data.get("addendum") or {}).get("pack") \
+    if not quick and "addendum" in data and not (data.get("addendum") or {}).get("pack") \
             and not any(c["included"] for c in data["clauses"]):
         clause_problems.append({"clause": "pack", "title": "Additional terms",
                                 "message": "Choose a starting set (furnished, unfurnished, your standard or empty)."})
-    if data["property"].get("furnishing") == "unknown":
+    if data["property"].get("furnishing") == "unknown" and not quick:
         warnings.append({"field": "furnishing", "message": "Furnishing status is not confirmed (unknown)."})
-    if data["property"].get("furnishing") in ("furnished", "partly_furnished") and not inv["include"]:
+    if not quick and data["property"].get("furnishing") in ("furnished", "partly_furnished") and not inv["include"]:
         warnings.append({"field": "inventory", "message": "The unit is furnished but no inventory is included."})
     conf = conflicts(data)
     conflicted = {c["field"] for c in conf}
@@ -506,6 +513,17 @@ def sanitize_incoming(old: dict, new: dict) -> dict:
         out["addendum"] = {"pack": pack if pack in ("furnished", "unfurnished", "empty", "standard") else None}
     if out.get("intake_mode") not in (None, "manual", "upload", "both"):
         out["intake_mode"] = None
+    # Set only by the server: which workflow the draft belongs to, and what it renews.
+    for k in ("flow", "renewal_of", "renewal"):
+        out.pop(k, None)
+        if k in old:
+            out[k] = copy.deepcopy(old[k])
+    if old.get("flow") == "quick":
+        from . import standard_addendum as std
+
+        out["quick"] = std.sanitize_quick(old.get("quick"), new.get("quick"))
+    else:
+        out.pop("quick", None)
     return out
 
 
