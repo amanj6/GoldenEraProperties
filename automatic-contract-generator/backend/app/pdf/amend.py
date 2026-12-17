@@ -457,8 +457,8 @@ def clear_signatures(pdf: bytes, extra: dict[int, list[tuple]] | None = None) ->
                 for r in rects:
                     page.add_redact_annot(r, fill=False)
                 page.apply_redactions(graphics=pymupdf.PDF_REDACT_LINE_ART_NONE, **kw)
-            removed += [{"page": pi + 1, "what": "picture (signature or stamp)"} for _ in targets]
-            removed += [{"page": pi + 1, "what": "date written in a signature area"} for _ in dates]
+        removed += [{"page": pi + 1, "what": "picture (signature or stamp)"} for _ in targets]
+        removed += [{"page": pi + 1, "what": "date written in a signature area"} for _ in dates]
     return doc.tobytes(), removed, kept
 
 

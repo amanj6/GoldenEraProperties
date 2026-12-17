@@ -4,7 +4,8 @@ import { go } from "../App";
 import { errorText, useConfirm, useToast } from "../components/ui";
 import { formatDate, timeAgo } from "../format";
 import type { Progress } from "../types";
-import { startRenewal } from "./Renew";
+import { startKeptRenewal, type Kept } from "../renew/KeptContract";
+import { startRenewal, useKept } from "./Renew";
 
 export interface ContractRow {
   id: string;
@@ -46,6 +47,7 @@ export const isCreated = (r: ContractRow) => r.progress.state === "created";
 
 export default function ContractsPage() {
   const { rows, err, load } = useContracts();
+  const { kept, loadKept } = useKept();
   const [tab, setTab] = useState<"drafts" | "completed">("drafts");
   const toast = useToast();
   const confirm = useConfirm();
@@ -72,8 +74,34 @@ export default function ContractsPage() {
     }
   }
 
+  const keptDone = (k: Kept) => k.kind === "uploaded" || !!k.confirmed_at;
   const shown = (rows || []).filter((r) => (tab === "completed" ? isCreated(r) : !isCreated(r)));
-  const count = (t: "drafts" | "completed") => (rows || []).filter((r) => (t === "completed" ? isCreated(r) : !isCreated(r))).length;
+  const shownKept = (kept || []).filter((k) => (tab === "completed" ? keptDone(k) : !keptDone(k)));
+  const count = (t: "drafts" | "completed") =>
+    (rows || []).filter((r) => (t === "completed" ? isCreated(r) : !isCreated(r))).length +
+    (kept || []).filter((k) => (t === "completed" ? keptDone(k) : !keptDone(k))).length;
+
+  async function removeKept(k: Kept) {
+    const ok = await confirm({
+      title: k.kind === "uploaded" ? "Delete this uploaded contract?" : "Delete this renewal?",
+      body: (
+        <p>
+          “{k.title}” and its kept files will be deleted permanently.{" "}
+          {k.kind === "uploaded" ? "Renewals made from it keep their own files." : "The original it was made from is not affected."}
+        </p>
+      ),
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.del(`/api/contracts/${k.id}`);
+      toast({ text: "Deleted." });
+      loadKept();
+    } catch (e) {
+      toast({ text: errorText(e), bad: true });
+    }
+  }
 
   return (
     <div>
@@ -88,9 +116,33 @@ export default function ContractsPage() {
       {err && <div className="notice bad">{err}</div>}
       <div className="card">
         {rows === null && <p className="muted">Loading…</p>}
-        {rows && shown.length === 0 && (
+        {rows && kept && shown.length + shownKept.length === 0 && (
           <p className="muted">{tab === "drafts" ? "No drafts in progress." : "No completed contracts yet. They appear here once created."}</p>
         )}
+        {shownKept.map((k) => (
+          <div key={k.id} className="list-item wrap-sm">
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div className="title">{k.title}</div>
+              <div className="small muted">
+                {k.kind === "uploaded" ? "Uploaded contract" : k.confirmed_at ? `Renewal · created ${formatDate(k.confirmed_at.slice(0, 10))}` : "Renewal · not created yet"} · edited{" "}
+                {timeAgo(k.updated_at)}
+              </div>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <button className="primary small" onClick={() => go(`/kept/${k.id}`)}>
+                {keptDone(k) ? "Open" : "Continue"}
+              </button>
+              {keptDone(k) && (
+                <button className="small" onClick={() => void startKeptRenewal(k.id, toast)} aria-label={`Renew ${k.title}`}>
+                  Renew
+                </button>
+              )}
+              <button className="small danger" onClick={() => removeKept(k)} aria-label={`Delete ${k.title}`}>
+                Delete
+              </button>
+            </div>
+          </div>
+        ))}
         {shown.map((r) => (
           <div key={r.id} className="list-item wrap-sm">
             <div className="grow" style={{ minWidth: 0 }}>

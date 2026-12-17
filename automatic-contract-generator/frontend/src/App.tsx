@@ -4,6 +4,7 @@ import AuthScreen from "./pages/Auth";
 import ContractsPage from "./pages/Contracts";
 import CreatePage from "./pages/Create";
 import RenewPage from "./pages/Renew";
+import KeptContractPage from "./renew/KeptContract";
 import StandardAddendumPage from "./pages/StandardAddendum";
 import PeoplePage from "./pages/People";
 import PropertiesPage from "./pages/Properties";
@@ -78,9 +79,13 @@ export default function App() {
   const path = hash.replace(/^#/, "");
   let page;
   let active = "#/new";
+  let keptMatch: RegExpMatchArray | null = null;
   const draftMatch = path.match(/^\/draft\/([a-f0-9]+)(?:\/(\w+))?/);
   if (draftMatch) {
     page = <Wizard key={draftMatch[1]} draftId={draftMatch[1]} step={draftMatch[2] as any} status={status} />;
+    active = "#/contracts";
+  } else if ((keptMatch = path.match(/^\/kept\/([a-f0-9]+)(?:\/(\w+))?/))) {
+    page = <KeptContractPage key={keptMatch[1] + (keptMatch[2] || "")} id={keptMatch[1]} step={keptMatch[2]} />;
     active = "#/contracts";
   } else if (path.startsWith("/drafts") || path.startsWith("/contracts")) {
     page = <ContractsPage />;

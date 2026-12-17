@@ -471,3 +471,18 @@ button.ghost.danger { color: var(--bad); }
 .literal-list { list-style: none; padding: 0; margin: 0; }
 .literal-list li { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; gap: 6px; justify-items: start; }
 .literal-list li:last-child { border-bottom: none; }
+
+/* Uploaded contracts and their renewals */
+.kv > div { display: contents; }
+.check-row { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; min-height: 44px; padding: 6px 0; }
+.check-row input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
+.change-mark { position: absolute; border: 2px solid #d97706; border-radius: 3px; background: rgba(250, 204, 21, 0.12); pointer-events: none; }
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.compare .preview-pages { grid-template-columns: 1fr; }
+.renew-row { display: flex; gap: 16px; align-items: flex-end; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.renew-row .field { min-width: 180px; margin: 0; }
+.upload-drop { border: 2px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; }
+@media (max-width: 640px) {
+  .renew-row { flex-direction: column; align-items: stretch; }
+  .compare { grid-template-columns: 1fr; }
+}

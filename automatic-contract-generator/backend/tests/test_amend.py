@@ -100,6 +100,10 @@ def test_signatures_cleared_logo_kept_metadata_scrubbed(old, renewed):
     assert "20/01/2027" not in text(out, 3) and "16/01/2027" not in text(out)
     assert "LANDLORD SIGNATURE:" in text(out, 3)  # the label a signature overlapped stays whole
     assert any(k["what"] == "picture" for k in rep["kept"])
+    # page 1: the dated note and two signatures; page 3: two signatures; page 4: stamp, two signatures, date
+    assert sorted((x["page"], x["what"]) for x in rep["signatures"]) == sorted(
+        [(1, "FreeText note")] + [(1, "picture (signature or stamp)")] * 2 + [(3, "picture (signature or stamp)")] * 2
+        + [(4, "Stamp note"), (4, "date written in a signature area")] + [(4, "picture (signature or stamp)")] * 2)
     assert not any(d.metadata.get(k) for k in ("author", "title", "producer", "creator"))
     assert not d.get_xml_metadata()
     assert b"Synthetic Agent" not in out and b"synthetic/" not in out
