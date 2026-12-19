@@ -28,6 +28,14 @@ def test_engine_answers_like_the_laptop(tmp_path):
     assert code == 0, out
     assert '"status": [200, true]' in out and '"admin": 403' in out and '"away"' in out
     assert '"round3": [200, 200, 200, 200, 200, 1]' in out, out
+    import json
+    res = json.loads(next(ln for ln in out.splitlines() if ln.startswith("{")))
+    foot = res["footer"]
+    from app.render import engine
+    assert foot["size"] == [1080, 1350] and foot["h"] > 0
+    assert foot["type_px"] == foot["drawn_px"] == engine.FOOTER_TYPE_PX      # the phone uses the chosen size
+    for c in ("+971 50 150 8601", "info@goldeneraproperties.com", "https://goldeneraproperties.com"):
+        assert c in foot["texts"] and c in foot["inner_texts"] and c in foot["developer_texts"], foot
 
 
 def test_phone_cycle_in_pyodide_reaches_the_laptop(tmp_path, client):

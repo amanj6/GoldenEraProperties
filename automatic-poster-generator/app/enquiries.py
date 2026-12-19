@@ -16,13 +16,23 @@ class Invalid(ValueError):
     pass
 
 
-def find_post_by_code(code: str) -> dict | None:
+def posts_with_code(code: str) -> list[dict]:
+    """Every post (any age, deleted ones too) that was given this reply word."""
     code = (code or "").strip().upper().strip("“”\"' ")
     if not code:
-        return None
-    for p in db.query("SELECT id, title, review FROM posts WHERE deleted=0 ORDER BY created_at DESC LIMIT 400"):
-        if ((p["review"] or {}).get("cta_code") or "").upper() == code:
-            return p
+        return []
+    return [{"id": p["id"], "title": p["title"], "status": p["status"], "deleted": bool(p["deleted"])}
+            for p in db.query("SELECT id, title, status, deleted, review FROM posts ORDER BY created_at DESC")
+            if str((p["review"] or {}).get("cta_code") or "").upper() == code]
+
+
+def find_post_by_code(code: str) -> dict | None:
+    """The post a reply word belongs to, only when that is certain: exactly one post has the
+    word and it was checked or posted. Two or more posts with the same word (copies made before
+    copies got their own word) are ambiguous, and a draft is never counted automatically."""
+    matches = posts_with_code(code)
+    if len(matches) == 1 and matches[0]["status"] in ("ready", "posted"):
+        return matches[0]
     return None
 
 
@@ -32,16 +42,26 @@ def add(data: dict) -> dict:
     if channel not in CHANNELS or who not in WHO:
         raise Invalid("Please choose how they got in touch and who they are.")
     post_id = data.get("post_id") or None
+    candidates: list[dict] = []
     if not post_id and data.get("code"):
         p = find_post_by_code(data["code"])
         post_id = p["id"] if p else None
+        if not p:
+            candidates = posts_with_code(data["code"])
     if post_id and not db.one("SELECT id FROM posts WHERE id=?", (post_id,)):
         post_id = None
     row = {"id": db.new_id(), "created_at": db.now_iso(), "post_id": post_id, "channel": channel, "who": who,
            "code": (data.get("code") or "").strip().upper()[:30], "note": (data.get("note") or "").strip()[:300],
            "deleted": 0}
     db.insert("enquiries", row)
-    return row
+    out = dict(row)
+    if candidates:
+        out["candidates"] = candidates
+        out["match_note"] = (f"The word {row['code']} matches {len(candidates)} posts, so it was noted without a post. "
+                             "Tap the post they meant if you know it." if len(candidates) > 1 else
+                             f"The word {row['code']} belongs to a post that was never checked, so it was noted "
+                             "without a post.")
+    return out
 
 
 def delete(eid: str) -> None:

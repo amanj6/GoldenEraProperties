@@ -33,6 +33,15 @@ res['suggest'] = (r['status'], s.get('news',{}).get('state'), len(s.get('ideas',
 comp = s['ideas'][0]['composition']
 t=time.time(); r = await call('POST','/api/render', {'composition': comp, 'width': 540}); 
 res['render'] = (r['status'], len(r['body']), round(time.time()-t,2))
+# R1: the phone engine draws the same shared contact footer, on a poster and on an inner slide
+from app.render import engine as _eng
+from app import db as _db
+_s = _db.get_settings()
+_im, _info = _eng.render(comp, _s)
+_slides = {'layout': 'cover', 'palette': 'navy_gold', 'brand_level': 'light', 'slides': [{'layout': 'cover', 'text': {'headline': 'A'}}, {'layout': 'step', 'show_footer': False, 'text': {'headline': 'B'}}, {'layout': 'end', 'text': {}}]}
+_im2, _info2 = _eng.render_slide(_slides, 1, _s)
+_im3, _info3 = _eng.render({'layout': 'developer', 'source_asset': 'missing', 'format': 'portrait', 'palette': 'navy_gold'}, _s)
+res['footer'] = {'size': list(_im.size), 'h': _info['footer']['h'], 'type_px': _eng.FOOTER_TYPE_PX, 'drawn_px': _info['footer']['size'], 'texts': _info['footer']['texts'], 'inner_texts': _info2['footer']['texts'], 'developer_texts': _info3['footer']['texts']}
 r = await call('POST','/api/posts', {'composition': comp, 'title': 'Phone test', 'caption': 'hi'})
 pid = json.loads(r['body']).get('id'); res['create'] = (r['status'], pid)
 r = await call('GET', f'/api/posts/{pid}/thumb'); res['thumb'] = (r['status'], r['body'][:3])

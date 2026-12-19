@@ -37,8 +37,7 @@ def carousel(id, category, audience, cover, steps, *, end=None, caption="", hash
 
 
 carousel("car-buy-steps", EDUCATION, AUD_RES,
-         {"kicker": "Buyer guide", "headline": "Buying in Dubai:", "accent": "6 clear steps",
-          "body": "Save this for when you start your search."},
+         {"kicker": "Buyer guide", "headline": "Buying in Dubai:", "accent": "6 clear steps"},
          [("Set your budget first", "Include the purchase costs on top of the price. If you need a mortgage, "
                                     "ask a bank about pre-approval before you view."),
           ("Choose the area, then the home", ["Commute and schools", "Service charges", "Rental demand if investing"]),
@@ -52,8 +51,7 @@ carousel("car-buy-steps", EDUCATION, AUD_RES,
          photo="downtown skyline")
 
 carousel("car-offplan-checks", EDUCATION, AUD_OFF,
-         {"kicker": "Off-plan", "headline": "Buying off-plan?", "accent": "Check these first",
-          "body": "Five things to ask before you sign."},
+         {"kicker": "Off-plan", "headline": "Buying off-plan?", "accent": "Check these first"},
          [("The developer's track record", "Which projects have they completed, and were they handed over on time?"),
           ("The project registration", "Ask for the project's registration and escrow account details, and pay only into the official account."),
           ("The payment plan", "When is each payment due, and what happens if dates change?"),
@@ -65,8 +63,7 @@ carousel("car-offplan-checks", EDUCATION, AUD_OFF,
          photo="business bay")
 
 carousel("car-costs", EDUCATION, AUD_RES,
-         {"kicker": "Buyer guide", "headline": "The price is not", "accent": "the only cost",
-          "body": "What to budget for when you buy."},
+         {"kicker": "Buyer guide", "headline": "The price is not", "accent": "the only cost"},
          [("Registration and transfer fees", "Paid when the property is registered in your name."),
           ("Agency fees", "Agree the fee and what it covers before you start."),
           ("Mortgage costs", "Valuation, arrangement and registration costs, if you borrow."),
@@ -91,8 +88,7 @@ carousel("car-overseas", EDUCATION, AUD_INV,
          photo="palm jumeirah")
 
 carousel("car-yield", MARKET, AUD_INV,
-         {"kicker": "Investor guide", "headline": "Rental yield,", "accent": "explained simply",
-          "body": "How to compare rental income fairly."},
+         {"kicker": "Investor guide", "headline": "Rental yield,", "accent": "explained simply"},
          [("Gross yield", "Yearly rent divided by the purchase price. A quick first look only."),
           ("Net yield", ["Minus service charges", "Minus maintenance", "Minus empty months and fees"]),
           ("Compare like with like", "Same area, similar size, similar building age."),
@@ -103,8 +99,7 @@ carousel("car-yield", MARKET, AUD_INV,
          photo="jbr")
 
 carousel("car-service-charges", EDUCATION, AUD_LAND,
-         {"kicker": "Owner guide", "headline": "Service charges,", "accent": "explained",
-          "body": "What they are and what to ask."},
+         {"kicker": "Owner guide", "headline": "Service charges,", "accent": "explained"},
          [("What they are", "Yearly charges that pay for running the building and community."),
           ("What they usually cover", ["Cleaning and security", "Lifts, pools and gyms", "Shared repairs and insurance"]),
           ("Where to check", "Ask for the latest approved charge for the building before you buy."),
@@ -115,8 +110,7 @@ carousel("car-service-charges", EDUCATION, AUD_LAND,
          photo="downtown")
 
 carousel("car-area-marina", LOCATION, AUD_RES,
-         {"kicker": "Area guide", "headline": "Dubai Marina", "accent": "in 4 slides",
-          "body": "Waterfront living, explained."},
+         {"kicker": "Area guide", "headline": "Dubai Marina", "accent": "in 4 slides"},
          [("The setting", "Towers around a long waterway, with the Marina Walk promenade."),
           ("Getting around", ["Dubai Tram", "Metro stations nearby", "Sheikh Zayed Road access"]),
           ("On your doorstep", ["JBR beach", "Restaurants and cafés", "Yachts and the waterfront"]),
@@ -139,8 +133,7 @@ carousel("car-area-downtown", LOCATION, AUD_RES,
          photo="burj khalifa downtown")
 
 carousel("car-area-business-bay", LOCATION, AUD_INV,
-         {"kicker": "Area guide", "headline": "Business Bay", "accent": "in 4 slides",
-          "body": "Offices, homes and the canal."},
+         {"kicker": "Area guide", "headline": "Business Bay", "accent": "in 4 slides"},
          [("The setting", "Towers along the Dubai Water Canal, next to Downtown."),
           ("A mix of uses", "Offices, hotels and homes side by side."),
           ("Getting around", ["Metro station", "Sheikh Zayed Road", "Al Khail Road"]),
@@ -164,8 +157,7 @@ carousel("car-handover", EDUCATION, AUD_OFF,
          photo="dubai creek harbour")
 
 carousel("car-rent-vs-buy", EDUCATION, AUD_RES,
-         {"kicker": "Buyer guide", "headline": "Rent or buy?", "accent": "4 questions",
-          "body": "There is no single right answer."},
+         {"kicker": "Buyer guide", "headline": "Rent or buy?", "accent": "4 questions"},
          [("How long will you stay?", "Buying usually makes more sense the longer you plan to stay."),
           ("Are your savings ready?", "Think about the deposit and the purchase costs, not just the price."),
           ("How much flexibility do you need?", "Renting is easier to change if your plans move."),
@@ -176,8 +168,7 @@ carousel("car-rent-vs-buy", EDUCATION, AUD_RES,
          photo="emirates hills")
 
 carousel("car-market-template", MARKET, AUD_INV,
-         {"kicker": "Market update", "headline": "Dubai property", "accent": "[month] in numbers",
-          "body": "Figures from [source], for [period]."},
+         {"kicker": "Market update", "headline": "Dubai property", "accent": "[month] in numbers"},
          [{"layout": "stat", "kicker": "Transactions", "figure": "[number]", "figure_label": "[what it counts, period]",
            "headline": "[one short sentence]", "source_line": "Source: [publisher], [date]. Period: [period]."},
           {"layout": "stat", "kicker": "Value", "figure": "[AED value]", "figure_label": "[what it counts, period]",

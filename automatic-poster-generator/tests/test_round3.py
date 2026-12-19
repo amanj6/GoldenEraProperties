@@ -29,15 +29,17 @@ def _listing(client, **kw):
 
 # ---------------------------------------------------------------- frame and hooks
 
-def test_light_frame_has_no_contact_bar_and_more_room():
+def test_light_frame_keeps_a_small_logo_and_the_contact_footer():
+    # R1: the light frame now only means a small logo badge; the contact footer is on every poster
     s = db.get_settings()
     comp = suggest.base_comp("editorial", "navy_gold", "skyline_dusk", 1, {"headline": "Short hook"})
     _, _, light = engine._render_one(comp, s, (1080, 1350))
-    assert light.light and light.footer_h == 0 and light.content_bottom > 1250
+    assert light.light and light.compact_logo and light.footer_h > 0
+    assert light.content_bottom == 1350 - light.footer_h
     old = dict(comp)
     old.pop("brand_level")
     _, _, full = engine._render_one(old, s, (1080, 1350))
-    assert not full.light and full.footer_h > 0
+    assert not full.light and full.footer_h == light.footer_h      # one shared footer
     # listing, end and developer posts keep the contact bar
     li = dict(comp, layout="listing")
     _, _, framed = engine._render_one(li, s, (1080, 1350))
@@ -72,10 +74,10 @@ def test_reply_words_are_unique_and_end_up_in_the_caption(client):
     a = posts.create({"title": "a", "category": "location", "composition": comp, "caption": "Hello."})
     b = posts.create({"title": "b", "category": "location", "composition": comp, "caption": "Hello."})
     assert a["review"]["cta_code"] == "MARINA" and b["review"]["cta_code"] == "MARINA2"
-    s = dict(db.get_settings(), whatsapp="+971 50 000 0000", orn="12345")
+    s = dict(db.get_settings(), whatsapp="+971 50 000 0000", whatsapp_confirmed="971500000000", orn="12345")
     cap = posts.final_caption(a, s)
     assert "Message us “MARINA”" in cap and "wa.me/971500000000?text=" in cap and "RERA ORN 12345" in cap
-    assert "📞 " in cap                              # light frame: contacts go in the caption
+    assert "📞 " not in cap                          # R1: the contacts are in every picture's footer
     assert posts.final_caption({**a, "caption": cap}, s) == cap   # running it twice changes nothing
 
 

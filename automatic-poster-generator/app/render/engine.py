@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import re
+import threading
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
@@ -57,10 +58,22 @@ TRUST_LAYOUTS = ("testimonial", "review", "team", "deal")
 # layouts whose main text is not a scroll-stopping headline (no "keep it short" nudge)
 NO_HEADLINE_NUDGE = {"step", "end", "testimonial", "review", "team", "stat", "listing_photo", "ask_expert"}
 
-# "light" brand frame: a small logo badge and no contact bar, like the leading brokerages'
-# covers. Contact details then go in the caption. These layouts always keep the full frame.
+# "light" brand level: a small logo badge instead of the full logo and wordmark. It no longer
+# hides anything: every poster and every slide has the same contact footer (see draw_footer).
 FULL_FRAME_LAYOUTS = {"end", "listing", "developer"}
-COMPACT_LOGO_LAYOUTS = {"listing", "listing_photo"}   # contact bar kept, but only a small logo badge
+COMPACT_LOGO_LAYOUTS = {"listing", "listing_photo"}   # only a small logo badge
+
+# The shared contact footer. Text size is in pixels at 1080 px wide: 40 px (chosen from the R1
+# samples) is about 12 px on a phone showing the poster 328 px wide. Contacts always come from
+# Settings (the company profile), never from a single post, and are never shrunk to make a layout fit.
+FOOTER_TYPE_PX = 40
+
+# Stamped on every approval. Posters approved with an older renderer (or with no stamp at all)
+# were made before the shared contact footer and are treated as "needs a fresh check".
+RENDER_VERSION = 2
+BRANDED_RENDER_VERSION = 2
+FOOTER_SAFE_W = 1012        # central width kept clear of the profile-grid crop
+SLIDE_DOTS_H = 48           # room above the footer for the swipe-post progress dots
 COVER_LAYOUTS = {"cover", "skyline", "editorial", "insight", "lifestyle", "neighbourhood", "question", "bigword",
                  "listing", "market_notes"}
 
@@ -87,12 +100,16 @@ class Ctx:
         self.min_px: int | None = None
         self.light = comp.get("brand_level") == "light" and comp.get("layout") not in FULL_FRAME_LAYOUTS
         self.compact_logo = self.light or comp.get("layout") in COMPACT_LOGO_LAYOUTS
-        self.footer_h = int(self.H * 0.105) if comp.get("show_footer", True) and not self.light else 0
+        # the footer is always drawn: old "show_footer": false and light-frame flags no longer hide it
+        self.footer = footer_layout(settings, self.W)
+        self.footer_h = self.footer["h"]
         self.content_bottom = self.H - self.footer_h
-        if comp.get("_slide") and not self.footer_h:
-            self.content_bottom = self.H - 120   # inner swipe slides: room for the brand line and dots
-        elif self.light:
-            self.content_bottom = self.H - 64
+        if comp.get("_slide"):
+            self.content_bottom -= SLIDE_DOTS_H   # swipe slides: progress dots sit just above the footer
+        self.boxes: list[tuple[str, tuple[int, int, int, int]]] = []   # placed elements (for overlap checks)
+        self.qrs: list[dict] = []
+        self.footer_texts: list[str] = []
+        self.drawn_texts: list[str] = []     # every text the layout drew (before shortening), for validation
         self.M = int(self.W * 0.065)  # side margin
         self.used_photo: dict | None = None
 
@@ -149,7 +166,28 @@ def fit_size(text: str, fname: str, w: int, h: int, max_size: int, min_size: int
     return min_size
 
 
+# What a layout actually drew, recorded per thread while one poster is rendered (see _render_one).
+_DRAWN = threading.local()
+
+
+def _log_drawn(text) -> None:
+    log = getattr(_DRAWN, "log", None)
+    if log is not None and text:
+        log.append(str(text))
+
+
+if not getattr(ImageDraw.ImageDraw.text, "_gep_logged", False):
+    _plain_text = ImageDraw.ImageDraw.text
+
+    def _text_logged(self, xy, text, *a, **k):
+        _log_drawn(text)
+        return _plain_text(self, xy, text, *a, **k)
+    _text_logged._gep_logged = True
+    ImageDraw.ImageDraw.text = _text_logged
+
+
 def draw_tracked(draw: ImageDraw.ImageDraw, xy, text, f, fill, tracking=0):
+    _log_drawn(text)
     x, y = xy
     if not tracking:
         draw.text((x, y), text, font=f, fill=fill)
@@ -196,6 +234,7 @@ def text_box(ctx: Ctx, text: str, fname: str, box, *, max_size: int, min_size: i
     if not text or not str(text).strip():
         return box[1]
     text = str(text).strip()
+    ctx.drawn_texts.append(text)
     if upper:
         text = text.upper()
     x, y, w, h = box
@@ -531,52 +570,143 @@ def _icon_globe(d, cx, cy, r, col):
     d.line([(cx - r * 0.75, cy), (cx + r * 0.75, cy)], fill=col, width=2)
 
 
+def footer_contacts(settings: dict) -> dict:
+    """The company contacts for the footer, from Settings only (the trusted company profile)."""
+    return {k: str(settings.get(k) or "").strip() for k in ("phone", "email", "website", "orn")}
+
+
+# "phone_first" and "phone_email_row" are comparison designs only, never the default.
+FOOTER_STYLES = ("uniform", "phone_first", "phone_email_row")
+FOOTER_STYLE = "uniform"
+FOOTER_PHONE_PX = 51       # phone_first only: bold phone digits on their own row
+FOOTER_SECOND_PX = 38      # phone_first only: email, website and ORN
+# phone_email_row: row 1 = bold 51 px phone | thin gold divider | 38 px email (no icons);
+# row 2 = 38 px website and the optional ORN, centred. Never shrunk: if it cannot fit, it says so.
+FOOTER_ROW_GAP = 46
+FOOTER_ROW_LINE = 1.38
+
+
+def _gap(it: dict) -> float:
+    return it.get("gap", it["px"] * 1.9)
+
+
+def _item_w(it: dict, icons: bool) -> float:
+    return _width(it["text"], font(it["font"], it["px"])) + (it["px"] * 1.55 if icons and it["icon"] else 0)
+
+
+def _footer_rows(items: list[dict], icons: bool, max_w: float, breaks: set[int] = frozenset()) -> tuple[list[list[dict]], bool]:
+    rows: list[list[dict]] = []
+    cur, cur_w = [], 0.0
+    for n, it in enumerate(items):
+        iw = _item_w(it, icons)
+        gap = _gap(it)
+        if cur and (n in breaks or cur_w + gap + iw > max_w):
+            rows.append(cur)
+            cur, cur_w = [], 0.0
+        cur_w = cur_w + (gap if cur else 0) + iw
+        cur.append(it)
+    if cur:
+        rows.append(cur)
+    fits = all(sum(_item_w(it, icons) for it in r) + sum(_gap(it) for it in r[1:]) <= max_w for r in rows)
+    return rows, fits
+
+
+def footer_layout(settings: dict, W: int = 1080, type_px: int | None = None, style: str | None = None) -> dict:
+    """How the shared footer is laid out: the rows of contact items, the text sizes and the
+    band height. Rows are packed in order (phone, email / website, ORN). Small icons are used
+    only when they fit without making an extra row. Text is never made smaller than chosen:
+    if something cannot fit, it is drawn smaller only so nothing is cut off, and the layout
+    reports fits=False (shown as the footer_too_long warning, which blocks approval)."""
+    c = footer_contacts(settings)
+    style = style or FOOTER_STYLE
+    scale = W / 1080
+    base = max(12, round((type_px or FOOTER_TYPE_PX) * scale))
+    max_w = min(W - 2 * int(W * 0.03), FOOTER_SAFE_W * scale)
+    if style == "phone_first":
+        p1, p2 = max(12, round(FOOTER_PHONE_PX * scale)), max(12, round(FOOTER_SECOND_PX * scale))
+        spec = [(_icon_phone, c["phone"], "sans_b", p1), (_icon_mail, c["email"], "sans", p2),
+                (_icon_globe, c["website"], "sans", p2)]
+    elif style == "phone_email_row":
+        p1, p2 = max(12, round(FOOTER_PHONE_PX * scale)), max(12, round(FOOTER_SECOND_PX * scale))
+        spec = [(None, c["phone"], "sans_b", p1), (None, c["email"], "sans", p2), (_icon_globe, c["website"], "sans", p2)]
+    else:
+        spec = [(_icon_phone, c["phone"], "sans", base), (_icon_mail, c["email"], "sans", base),
+                (_icon_globe, c["website"], "sans", base)]
+    items = [{"icon": i, "text": t, "font": f, "px": px, "want": px} for i, t, f, px in spec if t]
+    if c["orn"]:
+        px = items[-1]["px"] if items else base
+        items.append({"icon": None, "text": f"RERA ORN {c['orn']}", "font": "sans", "px": px, "want": px})
+    breaks = {1} if style == "phone_first" and items and items[0]["font"] == "sans_b" else set()
+    if style == "phone_email_row":
+        if c["phone"] and c["email"]:
+            items[1]["gap"] = round(FOOTER_ROW_GAP * scale)
+        site = next((n for n, it in enumerate(items) if it["text"] == c["website"] and c["website"]), None)
+        if site:
+            breaks = {site}
+    rows, fits = _footer_rows(items, True, max_w, breaks)
+    icons = True
+    plain, plain_fits = _footer_rows(items, False, max_w, breaks)
+    if len(plain) < len(rows) or (plain_fits and not fits):
+        rows, fits, icons = plain, plain_fits, False
+    if style == "phone_email_row" and (not fits or len(rows) > 2 or (c["phone"] and c["email"] and len(rows[0]) != 2)):
+        layout_fits = False                                  # comparison design: report, never shrink
+    else:
+        layout_fits = None
+    while layout_fits is None and not fits and min(it["px"] for it in items) > 16:   # only so nothing is cut off (reported)
+        for it in items:
+            it["px"] -= 1
+        rows, fits = _footer_rows(items, icons, max_w, breaks)
+    pad = round(base * 0.5)
+    rule = max(4, round(5 * scale))
+    line_f = FOOTER_ROW_LINE if style == "phone_email_row" else 1.42
+    line_hs = [round(max(it["px"] for it in r) * line_f) for r in rows] or [round(base * 1.42)]
+    return {"size": base, "draw_size": min((it["px"] for it in items), default=base), "style": style,
+            "rows": [[it["text"] for it in r] for r in rows], "_rows": rows, "icons": icons,
+            "line_hs": line_hs, "pad": pad, "rule": rule, "h": rule + 2 * pad + sum(line_hs),
+            "fits": all(it["px"] == it["want"] for it in items) if layout_fits is None else layout_fits,
+            "missing": [k for k in ("phone", "email", "website") if not c[k]], "max_w": max_w,
+            "px": {it["text"]: it["px"] for it in items}}
+
+
 def draw_footer(ctx: Ctx) -> None:
-    if not ctx.footer_h:
-        return
-    contact = ctx.comp.get("contact") or {}
-    s = ctx.settings
-    phone = contact.get("phone", s.get("phone", ""))
-    email = contact.get("email", s.get("email", ""))
-    web = contact.get("website", s.get("website", ""))
+    """The one shared contact footer: brand-coloured band, gold rule, phone, email, website
+    (and the RERA ORN when set). Drawn on every poster and every slide."""
+    lay = ctx.footer
     y0 = ctx.H - ctx.footer_h
     d = ImageDraw.Draw(ctx.canvas)
     d.rectangle([0, y0, ctx.W, ctx.H], fill=ctx.c("footer"))
-    d.rectangle([0, y0, ctx.W, y0 + 4], fill=ctx.c("gold"))
+    d.rectangle([0, y0, ctx.W, y0 + lay["rule"]], fill=ctx.c("gold"))
     col = ctx.c("footer_ink")
     gold = ctx.c("gold_light")
-    row_h = (ctx.footer_h - 4) / 2
-    items_top = [(i, t) for i, t in ((_icon_phone, phone), (_icon_mail, email)) if t]
-    items_bot = [(_icon_globe, web)] if web else []
-    orn = str(s.get("orn") or "").strip()
-    if orn and contact.get("show_orn", True):
-        items_bot.append((None, f"RERA ORN {orn}"))
-    for row, items in enumerate((items_top, items_bot)):
-        if not items:
-            continue
-        size = 33
-        while size > 20:
-            f = font("sans", size)
-            total = sum(_width(t, f) + size * 1.9 for _, t in items) + (len(items) - 1) * size * 2.2
-            if total <= ctx.W - 2 * ctx.M:
-                break
-            size -= 1
-        f = font("sans", size)
-        ctx.track_size(size)
-        total = sum(_width(t, f) + size * 1.9 for _, t in items) + (len(items) - 1) * size * 2.2
-        x = (ctx.W - total) / 2
-        cy = y0 + 4 + row_h * row + row_h / 2 + (6 if row == 0 else -6)
-        asc, desc = f.getmetrics()
-        for k, (icon, t) in enumerate(items):
-            if icon is None:   # plain text item (e.g. licence number)
-                d.text((x + size * 0.6, cy - (asc + desc) / 2 + 2), t, font=f, fill=col)
-            else:
-                icon(d, x + size * 0.6, cy, size * 0.6, gold)
-                d.text((x + size * 1.6, cy - (asc + desc) / 2 + 2), t, font=f, fill=col)
-            x += _width(t, f) + size * 1.9
+    y = y0 + lay["rule"] + lay["pad"]
+    for items, line_h in zip(lay["_rows"], lay["line_hs"]):
+        widths = [_item_w(it, lay["icons"]) for it in items]
+        gaps = [_gap(it) for it in items[1:]]
+        x = (ctx.W - (sum(widths) + sum(gaps))) / 2
+        cy = y + line_h / 2
+        for k, (it, iw) in enumerate(zip(items, widths)):
+            size = it["px"]
+            f = font(it["font"], size)
+            ctx.track_size(size)
+            asc, desc = f.getmetrics()
+            tx = x
+            if lay["icons"] and it["icon"] is not None:
+                it["icon"](d, x + size * 0.55, cy, size * 0.55, gold)
+                tx = x + size * 1.55
+            d.text((tx, cy - (asc + desc) / 2 + size * 0.06), it["text"], font=f, fill=col)
+            ctx.footer_texts.append(it["text"])
+            x += iw
             if k < len(items) - 1:
-                d.line([(x + size * 1.1, cy - size * 0.6), (x + size * 1.1, cy + size * 0.6)], fill=gold, width=2)
-                x += size * 2.2
+                g = gaps[k]
+                d.line([(x + g / 2, cy - size * 0.5), (x + g / 2, cy + size * 0.5)], fill=gold, width=2)
+                x += g
+        y += line_h
+    if lay["missing"]:
+        ctx.warn("footer_incomplete", "The company " + ", ".join(lay["missing"]) + " is missing in Settings → "
+                 "Company, so the poster's contact footer is incomplete.")
+    if not lay["fits"]:
+        ctx.warn("footer_too_long", "A company contact in Settings is too long to fit the footer at the normal "
+                 "size. Please shorten it in Settings → Company.")
 
 
 def draw_qr(ctx: Ctx) -> None:
@@ -605,6 +735,7 @@ def draw_qr(ctx: Ctx) -> None:
     d = ImageDraw.Draw(ctx.canvas)
     d.rounded_rectangle([x, y, x + cw, y + ch], radius=12, fill=(255, 255, 255))
     ctx.canvas.paste(qim, (x + pad, y + pad))
+    ctx.boxes.append(("qr:permit", (x, y, x + cw, y + ch)))
     if ref:
         keep = ctx.min_px   # the permit number is a reference for scanning, not reading text: not counted as small text
         text_box(ctx, ref, "sans_b", (x + 6, y + pad + qim.height + 6, cw - 12, ref_h - 4),
@@ -619,6 +750,7 @@ def draw_illustrative_tag(ctx: Ctx) -> None:
         return
     text_box(ctx, "Illustrative image", "sans_i", (ctx.M, ctx.content_bottom - 44, 360, 32),
              max_size=22, min_size=20, color=(255, 255, 255))
+    ctx.boxes.append(("tag", (ctx.M, ctx.content_bottom - 44, ctx.M + 360, ctx.content_bottom - 12)))
 
 
 def draw_photo_credit(ctx: Ctx) -> None:
@@ -642,6 +774,7 @@ def draw_photo_credit(ctx: Ctx) -> None:
     x = ctx.W - strip.width - 10
     y = max(int(ctx.H * 0.16), ctx.content_bottom - strip.height - 16)
     ctx.canvas.alpha_composite(strip, (x, y))  # credit is meant to be small: not counted as small text
+    ctx.boxes.append(("credit", (x, y, x + strip.width, y + strip.height)))
 
 
 def source_line(ctx: Ctx, y: int | None = None, color=None) -> None:
@@ -788,7 +921,7 @@ def L_neighbourhood(ctx: Ctx):
                      tracking=5, upper=True, max_lines=1) + 16
     y = text_box(ctx, t.get("headline"), "serif", (M, y, W - 2 * M, int(H * 0.11)), max_size=70, min_size=44,
                  color=ink, line_h=1.05) + 24
-    points = [p for p in (t.get("points") or []) if p][:3]
+    points = list_points(ctx, t, "neighbourhood")
     cta_y = ctx.content_bottom - 76
     if points:
         row_h = min(92, (cta_y - 20 - y) // len(points))
@@ -811,9 +944,15 @@ def L_lifestyle(ctx: Ctx):
     M, W, H = ctx.M, ctx.W, ctx.H
     ctx.canvas.paste(backgrounds.vgradient((W, H), [ctx.c("bg2"), ctx.c("bg"), ctx.c("bg")]), (0, 0))
     draw_logo_and_wordmark(ctx)
-    ax0, ax1 = int(W * 0.14), int(W * 0.86)
-    ay0, ay1 = int(H * 0.2), int(H * 0.54)
-    aw = ax1 - ax0
+    # the arch shrinks (same shape) by the room the contact footer needs, so the words keep theirs
+    shift = max(0, (H - 64) - ctx.content_bottom)
+    f = max(0.6, (H * 0.34 - shift) / (H * 0.34))
+    arch_h = int(H * 0.34 * f)
+    aw = min(int(W * 0.72 * f), 2 * (arch_h - 40))   # the round top must fit inside the arch (square format)
+    ax0 = (W - aw) // 2
+    ax1 = ax0 + aw
+    ay0 = int(H * 0.2)
+    ay1 = ay0 + arch_h
     mask = Image.new("L", (aw, ay1 - ay0), 0)
     md = ImageDraw.Draw(mask)
     md.ellipse([0, 0, aw - 1, aw - 1], fill=255)
@@ -853,7 +992,7 @@ def L_checklist(ctx: Ctx):
                      tracking=5, upper=True, max_lines=1) + 18
     y = text_box(ctx, t.get("headline"), "serif", (M, y, W - 2 * M, int(H * 0.15)), max_size=82, min_size=46,
                  color=ink, line_h=1.05) + 36
-    points = [p for p in (t.get("points") or []) if p][:5]
+    points = list_points(ctx, t, "checklist")
     cta_y = ctx.content_bottom - int(H * 0.11)
     if points:
         row_h = min(118, (cta_y - 30 - y) // len(points))
@@ -885,7 +1024,7 @@ def L_services(ctx: Ctx):
     if t.get("accent"):
         y = text_box(ctx, t["accent"], "serif_i", (M, y, W - 2 * M, int(H * 0.08)), max_size=80, min_size=44,
                      color=gold, align="center")
-    points = [p for p in (t.get("points") or []) if p][:6]
+    points = list_points(ctx, t, "services")
     cta_y = ctx.content_bottom - int(H * 0.11)
     if points:
         cols = 2
@@ -944,17 +1083,39 @@ def L_question(ctx: Ctx):
 
 # ------------------------------------------------------- WhatsApp QR and stars
 
-def whatsapp_number(settings: dict, comp: dict | None = None) -> str:
-    contact = (comp or {}).get("contact") or {}
-    # only a number the user has confirmed is on WhatsApp (never assume the phone number is)
-    raw = contact.get("whatsapp") or settings.get("whatsapp") or ""
-    digits = re.sub(r"\D", "", str(raw))
+def whatsapp_digits(raw) -> str:
+    """The number as wa.me expects it: digits only, international, no leading 00 or +."""
+    digits = re.sub(r"\D", "", str(raw or ""))
     return digits[2:] if digits.startswith("00") else digits
+
+
+def whatsapp_valid(digits: str) -> bool:
+    return 8 <= len(digits) <= 15 and not digits.startswith("0")
+
+
+def whatsapp_status(settings: dict) -> str:
+    """'absent', 'invalid', 'unconfirmed' or 'confirmed'. Only the company WhatsApp number in
+    Settings counts (never the public phone or an old per-post value), and only once the family
+    has confirmed that exact number. The confirmation is stored as the number's digits, so a
+    different number, or the same number entered again after a change, is not confirmed."""
+    raw = str(settings.get("whatsapp") or "").strip()
+    if not raw:
+        return "absent"
+    digits = whatsapp_digits(raw)
+    if not whatsapp_valid(digits):
+        return "invalid"
+    return "confirmed" if str(settings.get("whatsapp_confirmed") or "") == digits else "unconfirmed"
+
+
+def whatsapp_number(settings: dict, comp: dict | None = None) -> str:
+    # `comp` is kept for compatibility: a per-post composition.contact.whatsapp is ignored, so a
+    # lead can never be sent to a stale or different number.
+    return whatsapp_digits(settings.get("whatsapp")) if whatsapp_status(settings) == "confirmed" else ""
 
 
 def whatsapp_url(settings: dict, comp: dict | None = None) -> str:
     n = whatsapp_number(settings, comp)
-    return f"https://wa.me/{n}" if len(n) >= 8 else ""
+    return f"https://wa.me/{n}" if n else ""
 
 
 @lru_cache(maxsize=32)
@@ -969,7 +1130,17 @@ def qr_image(data: str, px: int) -> Image.Image:
     return im.resize((im.width * k, im.height * k), Image.NEAREST)
 
 
-def qr_card(ctx: Ctx, data: str, x: int, y: int, side: int, label: str = "", *, center: bool = False) -> tuple[int, int]:
+@lru_cache(maxsize=32)
+def qr_module_count(data: str) -> int:
+    import qrcode
+    q = qrcode.QRCode(border=0, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=1)
+    q.add_data(data)
+    q.make(fit=True)
+    return q.modules_count
+
+
+def qr_card(ctx: Ctx, data: str, x: int, y: int, side: int, label: str = "", *, center: bool = False,
+            kind: str = "qr:whatsapp") -> tuple[int, int]:
     """White card with a QR code and a short label. Returns (width, height)."""
     q = qr_image(data, side)
     pad = max(14, side // 12)
@@ -985,7 +1156,10 @@ def qr_card(ctx: Ctx, data: str, x: int, y: int, side: int, label: str = "", *, 
     ctx.canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(8)))
     d = ImageDraw.Draw(ctx.canvas)
     d.rounded_rectangle([x, y, x + cw, y + ch], radius=16, fill=(255, 255, 255))
-    ctx.canvas.paste(q, (x + (cw - q.width) // 2, y + pad))
+    qx, qy = x + (cw - q.width) // 2, y + pad
+    ctx.canvas.paste(q, (qx, qy))
+    ctx.boxes.append((kind, (x, y, x + cw, y + ch)))
+    ctx.qrs.append({"kind": kind, "x": qx, "y": qy, "k": q.width // qr_module_count(data), "data": data})
     if label:
         tw = _width(label, f)
         d.text((x + (cw - tw) / 2, y + pad + q.height + 8), label, font=f, fill=(20, 20, 20))
@@ -1002,7 +1176,7 @@ def draw_whatsapp_corner(ctx: Ctx) -> None:
         return
     url = whatsapp_url(ctx.settings, ctx.comp)
     if not url:
-        ctx.warn("whatsapp_missing", "Add the WhatsApp number in Settings to show the WhatsApp QR code.")
+        ctx.warn("whatsapp_missing", "Add and confirm the WhatsApp number in Settings to show the WhatsApp QR code.")
         return
     side = 156
     qr_card(ctx, url, ctx.W - ctx.M - side - 28, int(ctx.H * 0.03), side, "Chat on WhatsApp")
@@ -1046,21 +1220,14 @@ def draw_slide_marks(ctx: Ctx) -> None:
     asc, desc = f.getmetrics()
     draw_tracked(ImageDraw.Draw(ctx.canvas), (x + 22, y + (ph - asc - desc) / 2 + 1), text, f, (255, 255, 255), 2)
     ctx.track_size(26)
-    if ctx.footer_h:
-        return
-    # inner slides: quiet brand line and progress dots instead of the contact footer
+    # progress dots just above the shared footer
     d = ImageDraw.Draw(ctx.canvas)
-    brand = (ctx.settings.get("company_short") or "Golden Era Properties").upper()
-    fb = font("sans_b", 26)
-    bw = _width(brand, fb, 6)
-    by = ctx.H - 100
-    ensure_contrast(ctx, ((ctx.W - bw) / 2, by, (ctx.W + bw) / 2, by + 30), ctx.gold_text, False)
-    d = ImageDraw.Draw(ctx.canvas)
-    draw_tracked(d, ((ctx.W - bw) / 2, by), brand, fb, ctx.gold_text, 6)
     gap, r = 30, 7
     x0 = ctx.W / 2 - gap * (n - 1) / 2
+    cy = ctx.H - ctx.footer_h - SLIDE_DOTS_H // 2
+    ctx.boxes.append(("dots", (int(x0 - r), int(cy - r), int(x0 + gap * (n - 1) + r), int(cy + r))))
     for k in range(n):
-        cx, cy = x0 + k * gap, ctx.H - 44
+        cx = x0 + k * gap
         if k == i:
             d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=ctx.c("gold"))
         else:
@@ -1136,7 +1303,7 @@ def L_step(ctx: Ctx):
     y = text_box(ctx, t.get("headline"), "serif", (M, y, W - 2 * M, int(H * 0.18)), max_size=86, min_size=48,
                  color=ink, line_h=1.05, max_lines=3) + 30
     bottom = ctx.content_bottom - 30
-    points = [p for p in (t.get("points") or []) if p][:4]
+    points = list_points(ctx, t, "step")
     if t.get("body") and bottom - y > 60:
         y = text_box(ctx, t["body"], "sans", (M, y, W - 2 * M, min(bottom - y, int(H * 0.2))), max_size=40,
                      min_size=28, color=ctx.c("muted"), line_h=1.32) + 26
@@ -1224,7 +1391,7 @@ def L_testimonial(ctx: Ctx, review: bool = False):
     if link:
         side = 150
         cw = side + 2 * 14
-        qr_card(ctx, link, W - M - cw - 10, cta_y - 120, side, "Our reviews")
+        qr_card(ctx, link, W - M - cw - 10, cta_y - 120, side, "Our reviews", kind="qr:reviews")
         cta_pill(ctx, t.get("cta", ""), M, cta_y, max_w=W - 2 * M - cw - 50)
     else:
         cta_pill(ctx, t.get("cta", ""), 0, cta_y, center=True)
@@ -1526,8 +1693,6 @@ def slide_comp(comp: dict, i: int) -> dict:
     out["layout"] = s.get("layout") or ("cover" if i == 0 else "end" if i == n - 1 else "step")
     out["_slide"] = [i, n]
     inner = 0 < i < n - 1
-    if "show_footer" not in s:
-        out["show_footer"] = (not inner) and comp.get("show_footer", True)
     if inner:
         if "logo" not in s:
             lg = dict(comp.get("logo") or {})
@@ -1542,11 +1707,15 @@ def slide_comp(comp: dict, i: int) -> dict:
 
 def _render_one(comp: dict, settings: dict, size) -> tuple[Image.Image, dict, Ctx]:
     ctx = Ctx(comp, settings, size)
-    LAYOUT_FUNCS.get(comp.get("layout", "skyline"), L_skyline)(ctx)
-    draw_qr(ctx)
-    draw_whatsapp_corner(ctx)
-    draw_illustrative_tag(ctx)
-    draw_photo_credit(ctx)
+    _DRAWN.log = ctx.drawn_texts
+    try:
+        LAYOUT_FUNCS.get(comp.get("layout", "skyline"), L_skyline)(ctx)
+        draw_qr(ctx)
+        draw_whatsapp_corner(ctx)
+        draw_illustrative_tag(ctx)
+        draw_photo_credit(ctx)
+    finally:
+        _DRAWN.log = None
     draw_footer(ctx)
     draw_slide_marks(ctx)
     hl = str((comp.get("text") or {}).get("headline") or "")
@@ -1557,12 +1726,102 @@ def _render_one(comp: dict, settings: dict, size) -> tuple[Image.Image, dict, Ct
                  + (" on the first picture people see." if cover else "."))
     if ctx.min_px is not None and ctx.min_px < SMALL_TEXT_PX:
         ctx.warn("small_text", "Some text is quite small and may be hard to read on a phone. Consider shortening it.")
-    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size)}
+    own, omitted = own_words_drawn(ctx)
+    if omitted:
+        names = ", ".join(FIELD_NAMES.get(k, k) for k in omitted)
+        ctx.warn("content_omitted", f"There was no room for the {names}, so it is not on the picture. "
+                 "Shorten or remove it in the editor, or choose another layout.")
+    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size), "footer": footer_info(ctx),
+            "boxes": ctx.boxes, "qr": ctx.qrs, "own_words_drawn": own, "omitted": omitted}
     return ctx.canvas, info, ctx
+
+
+# How many list points each list layout can show. More points than this would be left out of
+# the picture, so list_points() reports it (content_dropped), which holds the post back from
+# "Ready" until a layout with room is chosen or the list is shortened.
+LIST_LIMITS = {"neighbourhood": 3, "checklist": 5, "services": 6, "step": 4}
+
+
+def list_points(ctx: Ctx, t: dict, layout: str) -> list[str]:
+    pts = [p for p in (t.get("points") or []) if p]
+    n = LIST_LIMITS[layout]
+    if len(pts) > n:
+        dropped = pts[n:]
+        ctx.warn("content_dropped", f"This layout has room for {n} points, so {len(dropped)} would be left out "
+                 "of the picture: " + "; ".join(f"“{d}”" for d in dropped) + ". Choose a layout with room "
+                 "for every point, or shorten the list.")
+    return pts[:n]
+
+
+def fits_points(layout: str, text: dict) -> bool:
+    n = LIST_LIMITS.get(layout)
+    return n is None or len([p for p in ((text or {}).get("points") or []) if p]) <= n
+
+
+def footer_info(ctx: Ctx) -> dict:
+    return {"h": ctx.footer_h, "size": ctx.footer["draw_size"], "rows": ctx.footer["rows"],
+            "texts": list(ctx.footer_texts), "style": ctx.footer["style"], "px": ctx.footer["px"],
+            "fits": ctx.footer["fits"]}
 
 
 def _size(comp: dict, size):
     return size or config.EXPORT_SIZES.get(comp.get("format", "portrait"), config.EXPORT_SIZES["portrait"])
+
+
+# Which text fields each layout can draw (read from its own code, so it never goes out of date).
+FIELD_NAMES = {"headline": "headline", "body": "text", "accent": "second line", "kicker": "small heading",
+               "cta": "call to action", "quote": "quote", "figure": "figure", "label": "label", "name": "name",
+               "role": "role", "source_line": "source line", "period": "period", "area": "area", "price": "price"}
+_NOT_WORDS = {"points", "number", "show_qr", "rating", "align"}
+_FIELDS_CACHE: dict[str, set[str]] = {}
+
+
+def layout_fields(layout: str) -> set[str]:
+    if layout not in _FIELDS_CACHE:
+        import inspect
+        fn = LAYOUT_FUNCS.get(layout)
+        try:
+            src = inspect.getsource(fn) if fn else ""
+        except (OSError, TypeError):    # no source available (e.g. a packed phone build): check nothing extra
+            src = ""
+        found = set(re.findall(r'(?<!or )\bt\.get\("(\w+)"', src)) | set(re.findall(r'\bt\["(\w+)"\]', src))  # a field read only as a fallback ("quote or headline") is not expected as well
+        _FIELDS_CACHE[layout] = found - _NOT_WORDS
+    return _FIELDS_CACHE[layout]
+
+
+def _norm_words(v: str) -> str:
+    return " ".join(str(v).split()).casefold()
+
+
+def own_words_drawn(ctx: Ctx) -> tuple[int, list[str]]:
+    """(characters of the composition's own words that were drawn, fields the layout uses that
+    have words but were not drawn at all). A field shortened with "…" counts as drawn (it has
+    its own "truncated" warning)."""
+    t = ctx.comp.get("text") or {}
+    drawn = [_norm_words(d) for d in ctx.drawn_texts]
+    values = []
+    for k, v in t.items():
+        if k in _NOT_WORDS and k != "points":
+            continue
+        for x in (v if isinstance(v, list) else [v]):
+            if isinstance(x, (str, int, float)) and str(x).strip():
+                values.append((k, _norm_words(x)))
+    own, omitted = 0, []
+
+    def shown(val: str) -> bool:
+        for d in drawn:
+            if val in d or (d and d in val and len(d) >= 3):
+                return True
+            if d.endswith("…") and val.startswith(d[:-1].rstrip()[: max(1, len(d) - 1)]):
+                return True
+        return False
+    used = layout_fields(ctx.comp.get("layout", "skyline"))
+    for k, val in values:
+        if shown(val):
+            own += len(val)
+        elif k in used and k != "points":
+            omitted.append(k)
+    return own, sorted(set(omitted))
 
 
 def render(comp: dict, settings: dict, size: tuple[int, int] | None = None) -> tuple[Image.Image, dict]:
@@ -1589,14 +1848,15 @@ def render_all(comp: dict, settings: dict, size=None) -> tuple[list[Image.Image]
     if not is_carousel(comp):
         im, info = render(comp, settings, size)
         return [im], info
-    images, warnings = [], []
+    images, warnings, per = [], [], []
     n = len(comp["slides"])
     for i in range(n):
         im, info = render_slide(comp, i, settings, size)
         images.append(im)
+        per.append(info)
         for w in info["warnings"]:
             warnings.append({"code": w["code"], "slide": i + 1, "message": f"Slide {i + 1}: {w['message']}"})
-    return images, {"warnings": warnings, "slides": n}
+    return images, {"warnings": warnings, "slides": n, "per_slide": per}
 
 
 def render_overlay(comp: dict, settings: dict, size=None) -> tuple[Image.Image, Image.Image | None, tuple | None]:

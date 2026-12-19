@@ -150,12 +150,11 @@ def render_developer(comp: dict, settings: dict, size=None):
     fmt = comp.get("format", "portrait")
     header_mode = comp.get("logo_mode", "bar")
     header_h = 150 if header_mode == "bar" else 0
-    footer_h = int(1350 * 0.105) if comp.get("show_footer", True) else 0
-    W = 1080
+    W = size[0] if size else 1080
+    # the same shared contact footer as every other poster (an old "show_footer": false is ignored)
+    footer_h = engine.footer_layout(settings, W)["h"]
     if src is None:
-        im = Image.new("RGB", (W, 1350), (40, 40, 40))
-        return im, {"warnings": [{"code": "missing_source", "message": "The developer image could not be found."}],
-                    "min_text_px": None, "size": [W, 1350]}
+        return _missing_source(comp, settings, size or (W, 1350), header_h)
     pad = int(comp.get("padding", 24))
     if fmt == "original":
         img_w = W - 2 * pad
@@ -188,14 +187,35 @@ def render_developer(comp: dict, settings: dict, size=None):
         engine.draw_logo_and_wordmark(ctx)
     engine.draw_qr(ctx)
     engine.draw_footer(ctx)
-    if scale < 0.8:
-        pct = int(scale * 100)
+    # how much smaller the art is shown than it could be at full poster width (a larger source
+    # file is not "smaller on screen", so equal designs get equal advice)
+    shown = fw / min(src.width, aw)
+    if shown < 0.8:
+        pct = int(shown * 100)
         ctx.warn("dense_shrunk", f"The developer poster is shown at {pct}% of its size to fit. Small print may be hard "
                                  "to read on a phone; try the 'Original shape' format.")
     if src.width < 800:
         ctx.warn("low_res", "The uploaded image is small (low resolution). Ask the developer for a larger file if possible.")
+    ctx.boxes.append(("art", (fx, fy, fx + fw, fy + fh)))
     info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": [W, H], "scale": round(scale, 3),
-            "image_box": [fx, fy, fw, fh]}
+            "image_box": [fx, fy, fw, fh], "footer": engine.footer_info(ctx), "boxes": ctx.boxes, "qr": ctx.qrs}
+    return ctx.canvas.convert("RGB"), info
+
+
+def _missing_source(comp: dict, settings: dict, size, header_h: int):
+    """The developer picture is gone: a clearly branded 'missing' card (never a plain grey
+    image that could pass as a finished poster). The warning blocks approval."""
+    W, H = size
+    ctx = engine.Ctx(comp, settings, (W, H))
+    if header_h:
+        _compact_header(ctx, 0, header_h)
+    engine.text_box(ctx, "The developer picture is missing. Please upload it again.", "sans_b",
+                    (ctx.M, int(H * 0.38), W - 2 * ctx.M, int(H * 0.2)), max_size=52, min_size=30,
+                    color=ctx.c("ink"), align="center", valign="middle")
+    engine.draw_footer(ctx)
+    ctx.warn("missing_source", "The developer picture could not be found. Please upload it again.")
+    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": [W, H], "footer": engine.footer_info(ctx),
+            "boxes": ctx.boxes, "qr": ctx.qrs}
     return ctx.canvas.convert("RGB"), info
 
 

@@ -87,7 +87,9 @@ def test_suggestions_add_a_trust_post_when_there_is_material(client):
 
 def test_whatsapp_link_from_settings():
     assert engine.whatsapp_url({"phone": "+971 50 150 8601"}) == ""     # phone is never assumed to be WhatsApp
-    assert engine.whatsapp_url({"phone": "x", "whatsapp": "00971 55 000 1111"}) == "https://wa.me/971550001111"
-    assert engine.whatsapp_url({"whatsapp": "+971 50 150 8601"}) == "https://wa.me/971501508601"
+    assert engine.whatsapp_url({"phone": "x", "whatsapp": "00971 55 000 1111",
+                                "whatsapp_confirmed": "971550001111"}) == "https://wa.me/971550001111"
+    assert engine.whatsapp_url({"whatsapp": "+971 50 150 8601", "whatsapp_confirmed": "971501508601"}) == "https://wa.me/971501508601"
+    assert engine.whatsapp_url({"whatsapp": "+971 50 150 8601"}) == ""   # saved but not yet confirmed
     q = engine.qr_image("https://wa.me/971501508601", 250)
     assert 120 <= q.width <= 250 and q.getpixel((0, 0)) == (0, 0, 0)       # finder pattern corner is black
