@@ -4,3 +4,11 @@ __pycache__/
 .pytest_cache/
 data/
 !tests/fixtures/
+
+# Private photos added by the business (the empty folder itself stays tracked)
+photos/my-photos/*
+!photos/my-photos/.gitkeep
+
+# Per-machine preview/launch settings
+.claude/launch.json
+.claude/settings.local.json

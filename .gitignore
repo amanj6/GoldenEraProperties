@@ -1,0 +1,13 @@
+# Private, local-only material: backups, review packages, generated samples, temporary test data.
+/.local/
+
+# Operating system and editor clutter
+.DS_Store
+
+# Secrets and environment files (safe examples stay tracked)
+.env
+.env.*
+!.env.example
+
+# Personal Claude Code settings
+**/.claude/settings.local.json
