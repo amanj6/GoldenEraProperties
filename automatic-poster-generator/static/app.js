@@ -2043,11 +2043,15 @@ function itemThumb(it) {
   if (it.post && !it.post.deleted) return `/api/posts/${it.post.id}/thumb?v=${it.post.thumb_v}`;
   return `/api/today/items/${it.id}/thumb`;
 }
+// Finished for today: posted, or Ready with files that can still be offered. A Ready post whose
+// files are missing, changed or show old contacts (it.fresh, from the server) must be looked at again.
+const isDone = (it) => !!it.post && (it.post.status === 'posted' || (it.post.status === 'ready' && !it.fresh));
 function itemBadge(it) {
   const p = it.post;
   if (p && p.status === 'posted') return ['posted', 'Posted'];
-  if (p && p.status === 'ready' && p.export_state === 'current') return ['ready', 'Ready ✓'];
+  if (isDone(it)) return ['ready', 'Ready ✓'];
   if (it.held) return ['warn', 'Needs family review'];
+  if (it.fresh && it.decision !== 'keep') return ['warn', 'Needs a fresh look'];
   if (it.outcome === 'family' || (p && p.family)) return ['warn', 'Family will check'];
   if (it.outcome === 'failed') return ['warn', 'Not finished – try again'];
   if (it.changed || it.outcome === 'changed') return ['warn', 'Changed – look again'];
@@ -2059,7 +2063,7 @@ function todayCounts(b) {
   const c = { total: b.items.length, kept: 0, skipped: 0, open: 0, ready: 0, eligible: 0, family: 0, held: 0 };
   for (const it of b.items) {
     const p = it.post;
-    if (p && (p.status === 'ready' && p.export_state === 'current' || p.status === 'posted')) { c.ready++; continue; }
+    if (isDone(it)) { c.ready++; continue; }
     if (it.held) { c.held++; continue; }
     if (it.decision === 'keep' && !it.changed) { c.kept++; if (it.eligible) c.eligible++; else c.family++; }
     else if (it.decision === 'skip') c.skipped++;
@@ -2076,7 +2080,7 @@ function nextOpenItem(b) {
   const n = b.items.length;
   for (let k = 0; k < n; k++) {
     const it = b.items[(b.cursor + k) % n];
-    if (it && !it.decision && !it.held && !(it.post && (it.post.status === 'ready' && it.post.export_state === 'current' || it.post.status === 'posted'))) return it;
+    if (it && !it.decision && !it.held && !isDone(it)) return it;
   }
   return null;
 }
@@ -2169,7 +2173,7 @@ async function viewTodayReview(itemId) {
   const n = p.slides || 1;
   let slide = 0;
   const seen = new Set([0]);
-  const ready = p.status === 'ready' && p.export_state === 'current' || p.status === 'posted';
+  const ready = isDone(it);
   const heldWhy = ready ? null : (it.held || info.held);
   // Held for something only the family can do (a developer deal, a date): no Keep, just "why" and Next.
   const familyOnly = !!heldWhy && !heldWhy.startsWith('Needs a family check: ');
@@ -2266,6 +2270,10 @@ async function viewTodayReview(itemId) {
         familyOnly ? h('div', { class: 'notice warn hold-box review-hold', role: 'status' }, h('strong', { class: 'hold-title' }, 'Needs family review'),
           h('p', {}, h('strong', {}, 'This post cannot be posted yet. '), heldWhy),
           h('p', { class: 'small' }, 'You do not need to do anything. It will not be approved until the family has checked it.')) : null,
+        it.fresh && !familyOnly ? h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, 'Approved before, but it needs a fresh look. '),
+          ({ missing: 'The saved picture is not on this computer.', changed: 'The saved picture was changed after it was checked.',
+            stale_contacts: 'Our company contact details changed after it was checked.', needs_recheck: 'It was made before the current contact footer.' })[it.fresh]
+            || 'Its saved picture can no longer be used.', ' Keep it to approve it again with a new picture; Skip leaves it waiting.') : null,
         h('div', { class: 'review-actions' + (ready || familyOnly ? ' single' : '') },
           keepBtn,
           ready || familyOnly ? null : h('button', { class: 'btn', onclick: skip }, 'Skip')),
@@ -2299,8 +2307,9 @@ async function viewTodaySummary() {
   const b = st.batch;
   if (!b) { location.hash = '#/'; return; }
   const c = todayCounts(b);
-  const open = b.items.filter((it) => !it.decision && !it.held && !(it.post && it.post.status !== 'draft'));
-  const kept = b.items.filter((it) => it.decision === 'keep' && it.post && it.post.status === 'draft' && !it.changed && !it.held);
+  // the same set the server approves: kept drafts, and Ready posts kept again after they needed a fresh look
+  const open = b.items.filter((it) => !it.decision && !it.held && !isDone(it));
+  const kept = b.items.filter((it) => it.decision === 'keep' && it.post && !isDone(it) && !it.changed && !it.held);
   const elig = kept.filter((it) => it.eligible);
   const fam = kept.filter((it) => !it.eligible);
   const heldItems = b.items.filter((it) => it.held);
@@ -2349,12 +2358,12 @@ async function viewTodayReady() {
   const st = await GET('/api/today');
   const b = st.batch;
   if (!b) { location.hash = '#/'; return; }
-  const ready = b.items.filter((it) => it.post && it.post.status === 'ready' && it.post.export_state === 'current');
+  const ready = b.items.filter((it) => isDone(it) && it.post.status === 'ready');
   const fam = b.items.filter((it) => it.outcome === 'family' && !it.held);
-  const heldItems = b.items.filter((it) => it.held && !(it.post && it.post.status !== 'draft'));
+  const heldItems = b.items.filter((it) => it.held && !isDone(it));
   const failed = b.items.filter((it) => it.outcome === 'failed');
   const changed = b.items.filter((it) => it.outcome === 'changed');
-  const stale = b.items.filter((it) => it.post && it.post.status === 'ready' && it.post.export_state !== 'current');
+  const stale = b.items.filter((it) => it.post && it.post.status === 'ready' && it.fresh);
   const card = (it, k) => {
     const p = it.post;
     const n = it.slides > 1 ? it.slides : 1;

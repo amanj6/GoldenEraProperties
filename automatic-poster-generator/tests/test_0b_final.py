@@ -3,6 +3,8 @@ only the eligible posts (with the acknowledgement scoped to general posts), tick
 problem the app can see, and the laptop's Save to Downloads folder holding the right files in order."""
 from __future__ import annotations
 
+import pytest
+
 from app import config, db, posts, today
 from app.content.checks import checklist_for
 from tests.helpers import flyer, six_ideas
@@ -178,3 +180,89 @@ def test_family_caption_edit_through_the_save_path_clears_only_after_ticks(clien
     code = (p.get("review") or {}).get("cta_code")
     if code:
         assert code in final
+
+
+def _approve_second_idea(client):
+    today.prepare(make_ideas=six_ideas)
+    it = client.get("/api/today").json()["batch"]["items"][1]
+    client.post(f"/api/today/items/{it['id']}/open")
+    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep"})
+    client.post("/api/today/approve", json={"acknowledged": True})
+    return it["id"], client.get("/api/today").json()["batch"]["items"][1]["post_id"]
+
+
+def _item(client, item_id):
+    return next(i for i in client.get("/api/today").json()["batch"]["items"] if i["id"] == item_id)
+
+
+def _summary_set(client):
+    """What the summary screen lists as 'Will be approved' (same filter as viewTodaySummary)."""
+    out = set()
+    for it in client.get("/api/today").json()["batch"]["items"]:
+        p = it["post"] or {}
+        done = p.get("status") == "posted" or (p.get("status") == "ready" and not it.get("fresh"))
+        if it.get("decision") == "keep" and p and not done and not it.get("changed") and not it.get("held") and it.get("eligible"):
+            out.add(it["id"])
+    return out
+
+
+def _out_of_date(how, client, pid):
+    if how == "missing":
+        (config.DATA_DIR / posts.get(pid)["export_file"]).unlink()
+    elif how == "changed":
+        f = config.DATA_DIR / posts.get(pid)["export_file"]
+        f.write_bytes(f.read_bytes() + b"x")
+    else:
+        client.put("/api/settings", json={"phone": "+971 50 111 2222"})
+
+
+
+@pytest.mark.parametrize("how,state", [("missing", "missing"), ("changed", "changed"), ("contacts", "stale_contacts")])
+def test_out_of_date_ready_post_is_never_reapproved_on_an_old_keep(client, how, state):
+    item_id, pid = _approve_second_idea(client)
+    _out_of_date(how, client, pid)
+    it = _item(client, item_id)
+    assert it["fresh"] == state and it["fresh_note"] and it["decision"] is None     # shown as "needs a fresh look"
+    assert _summary_set(client) == set()
+    res = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
+    assert res["approved"] == [] and res["already"] == []                           # the old Keep does not count
+    assert today.fresh_review(posts.get(pid)) == state
+    # a fresh look and Keep: the summary and the server agree on exactly this post
+    client.post(f"/api/today/items/{item_id}/open")
+    assert client.post(f"/api/today/items/{item_id}/decide", json={"decision": "keep"}).status_code == 200
+    assert _summary_set(client) == {item_id}
+    assert client.post("/api/today/approve", json={"acknowledged": False}).status_code == 400
+    assert today.fresh_review(posts.get(pid)) == state                              # unticked: nothing redone
+    res = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
+    assert res["approved"] == [item_id]
+    p = posts.get(pid)
+    assert today.fresh_review(p) is None and p["review"]["acknowledgement"] == today.ACKNOWLEDGEMENT
+    assert _summary_set(client) == set() and not _item(client, item_id).get("fresh")
+    # and it is not reapproved again by another press
+    res = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
+    assert res["approved"] == [] and res["already"] == [item_id]
+
+
+def test_out_of_date_ready_developer_deal_goes_back_to_the_family(client):
+    today.prepare(make_ideas=six_ideas)
+    pid = _deal(client, seed=6)["id"]
+    _clear(client, pid)
+    client.post(f"/api/today/add/{pid}")
+    item = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
+    client.post(f"/api/today/items/{item['id']}/open")
+    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"})
+    assert client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]["approved"] == [item["id"]]
+    assert not client.get(f"/api/posts/{pid}").json()["family_hold"]               # Ready and current: not held
+    client.put("/api/settings", json={"phone": "+971 50 111 2222"})
+    assert client.get(f"/api/posts/{pid}").json()["family_hold"]                   # needs the family again
+    assert pid in {p["id"] for p in client.get("/api/family/held").json()["posts"]}
+    assert _item(client, item["id"])["held"] and _summary_set(client) == set()
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 400
+    items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items}).status_code == 200
+    client.post(f"/api/today/add/{pid}")
+    client.post(f"/api/today/items/{item['id']}/open")
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 200
+    assert _summary_set(client) == {item["id"]}
+    assert client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]["approved"] == [item["id"]]
+    assert client.get(f"/api/posts/{pid}").json()["export_state"] == "current"
