@@ -8,8 +8,8 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
 - **Milestone 0 engineering is merged** (0A in PR #10; 0B and 0C in PR #11; this handover in
   PR #12). The family trial on real devices (section 9) is still outstanding.
 - **Milestone 1A Stage A (mock-only) is approved by the owner** and committed on branch
-  `poster-1a-mock` (from `origin/main` at `c193c32`), pushed, with a **draft PR against `main`**
-  (not merged).
+  `poster-1a-mock` (from `origin/main` at `c193c32`; Stage A commit `8f95b46`), pushed, with
+  **draft [PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13) against `main`** (not merged).
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
 - **Next permission needed:** separate decisions on (a) merging the draft PR, (b) the family
@@ -266,11 +266,28 @@ be able to turn original material into accurate, branded posts independently.
   against source material and set QR rules from a real authorised example; 2A direct uploads,
   material analysis and branded drafts; 2B QR handling, family review and approval before the deal
   workflow is released; 2C regular-post design, imagery and layout; 3 onward eligible deals join
-  daily selection. Existing release safeguards and budgets (USD 15 / 13.50 / separate USD 1 pilot)
-  apply throughout.
+  daily selection. Existing release safeguards apply throughout: the USD 15 monthly marketing
+  budget and USD 13.50 internal ceiling; the proposed USD 1 pilot needs separate approval and
+  counts towards that ceiling.
 - **Milestone 2 acceptance:** Uncle and Granddad can each add a deal, leave, resume, resolve the QR
   decision and find the correct approved poster and caption without technical help; separately,
   an unresolved deal stays on hold while regular posts proceed normally.
+
+**AI keys and budgets across Golden Era apps (architecture note, 20 Dec 2026; planned only, no
+1A work):** marketing's OpenAI integration stays in this app; mocks need no key, and 1A adds no
+shared service, screens, migration or acceptance criteria.
+- **While the apps are separate:** only once the live pilot is approved, marketing uses its own
+  dedicated key in its private backend. Each other app that gains paid AI gets its own backend key
+  under the same OpenAI organisation, with an explicitly agreed allowance. The marketing key is
+  never copied to another app, browser, phone or repository. The owner plans to raise the total
+  budget as apps are added; no new amount is approved and marketing keeps its allocation.
+- **When the apps combine:** AI requests, credentials, usage reporting and spending decisions move
+  to the combined backend (separate keys per module where useful), reusing the marketing client,
+  Batch handling and budget logic where practical; copywriting, rendering, approvals and local
+  fallback stay in marketing. Move one module at a time; one ledger checks the overall limit and
+  the module allowance in the same transaction before submission; outstanding Batch jobs are
+  reconciled or their IDs and reservations transferred before switching; unresolved charges stay
+  reserved; each request counts once and only one system can authorise new spend per module.
 
 ## 13. Deferred features and reasons
 
@@ -287,7 +304,8 @@ be able to turn original material into accurate, branded posts independently.
 a final Batch fix (3 cases: spend limits in error-file response bodies and on cancellation), the
 owner approved Stage A. Full suite 449 passed, 0 failed, 0 skipped (6 min 25 s); zero live calls,
 no key, no spend; `LIVE_AUTHORISED = False`. The 16 reviewed files were committed on
-`poster-1a-mock`, pushed, and opened as a draft PR against `main` (not merged). Models, prices,
+`poster-1a-mock` (`8f95b46`), pushed, and opened as draft PR #13 against `main` (not merged); a
+confirming re-run before the final handover commit again gave 449 passed, 0 failed (6 min 17 s). Models, prices,
 reservations, the pilot limit, pacing, fallback and the UI are unchanged. Still pending: the
 trusted live ledger (section 9), any paid authorisation, Stage B, and the family trial. Sessions in
 this folder are read-only unless the owner says otherwise.
