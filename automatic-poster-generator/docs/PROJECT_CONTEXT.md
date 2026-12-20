@@ -7,13 +7,16 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
 
 - **Milestone 0 engineering is merged** (0A in PR #10; 0B and 0C in PR #11; this handover in
   PR #12). The family trial on real devices (section 9) is still outstanding.
-- **Milestone 1A Stage A (mock-only) is approved by the owner** and committed on branch
-  `poster-1a-mock` (from `origin/main` at `c193c32`; Stage A commit `8f95b46`), pushed, with
-  **draft [PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13) against `main`** (not merged).
+- **Milestone 1A Stage A (mock-only) is merged:** [PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13)
+  was squash-merged into `main` at `7345401` (20 Dec 2026).
+- **1A Stage B1 (offline live readiness, mock-only) is in draft
+  [PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14)** on `poster-1a-stage-b` (from
+  `main` at `7345401`): B1 commit `16b59fd`, then a review-corrections commit. Not merged.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** separate decisions on (a) merging the draft PR, (b) the family
-  trial, (c) the trusted-ledger prerequisite and Stage B, (d) any live USD 1 pilot (section 10).
+- **Next permission needed:** the owner's independent review of PR #14, then separate decisions on
+  (a) marking it ready / merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
+  explicit approval), (d) any live spend.
 
 ## 2. Original product vision
 
@@ -67,8 +70,9 @@ portrait plus supported square formats. Code layout and environment variables: R
 - Rules: [docs/development/workflow.md](../../docs/development/workflow.md). Private material
   lives in ignored `.local/`. No worktrees, sibling copies or nested repositories.
 - **Observed 20 Dec 2026 (1A start):** `origin/main` at `c193c32` (PR #12 merge) contains PR #11
-  merge `619a5b3`. Branch `poster-1a-mock` was created from it in this checkout; Stage A is
-  committed and pushed there (draft PR). Local `main` is behind `origin/main`; verify the base before any new branch.
+  merge `619a5b3`. Stage A was merged as `7345401` (PR #13); local `main` was fast-forwarded
+  to it. B1 work is on `poster-1a-stage-b`, created from `7345401` in this checkout and
+  pushed to `origin/poster-1a-stage-b` (draft PR #14). Verify the base before any new branch.
 - Other people's uncommitted work exists in the checkout (contract generator edits, an untracked
   contract test, `Milestone0-evidence.zip`). Leave it alone.
 - Claude Code sessions: start every marketing session in `automatic-poster-generator/` so
@@ -82,7 +86,8 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 0A ([PR #10](https://github.com/amanj6/GoldenEraProperties/pull/10), merge `4947edf`) | R1 branding and 40 px footer ([notes](milestones/R1-footer.md)); R2 recovery, backups and history ([notes](milestones/R2-safety.md)); R3A essential output validation (`tests/test_r3a.py`). | PR reported 339 passing |
 | 0B ([PR #11](https://github.com/amanj6/GoldenEraProperties/pull/11), merge `619a5b3`, tip `59e7be5`) | Three-tab flow, direct poster selection, Keep/Skip/Back/Undo, one batch approval, Saved posts statuses, Help & settings, phone and large-text layouts. Final fixes: family caption editing, approval bound to shown IDs and versions, retries of failed items only, stale exports and carousels need a fresh full review, changed deal files return to family review. The old API-only caption workaround is obsolete. | PR and the 0B chat reported 377 passed, 0 failed, 0 skipped (361 and 368 were interim) |
 | 0C (same PR) | [Lovable feasibility desk note](0C-feasibility.md); no account, migration or deployment. | Desk study, prices unverified |
-| 1A Stage A mocks (branch `poster-1a-mock`, draft PR against `main`, base `c193c32`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
+| 1A Stage A mocks ([PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13), squash `7345401`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
+| 1A Stage B1 readiness ([draft PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), base `7345401`, not merged) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
 
 No tests were re-run for this handover.
 
@@ -137,14 +142,45 @@ added: status is via `scripts/openai_trial.py status`; `openai_enabled` is a lap
 sent), but a missing or moved ledger is silently recreated empty by any ordinary command
 (including `status`).
 
-**Prerequisite before any live use (recorded, not built; no live enablement):** a missing or
-moved ledger must never silently restore a live allowance, and checking that a file exists is not
-enough because `status` can create an empty one. The future paid pilot needs a distinct,
-deliberately initialised trusted ledger, isolated from mocks and bound to the chosen installation;
-no ordinary command may auto-initialise a replacement, and other installations stay off. The
-12,000 output / 3,000 reference image token figures are estimates of exposure, not enforceable
-provider caps; where no defensible bound exists the request stays local. No relaxation and no new
-paid tests.
+**Trusted live ledger (built in B1, mock-tested only; no live enablement):** no ordinary command
+creates a ledger any more (`status` and `preflight` report "missing" and create nothing). A live
+ledger is made only by `init-live-ledger first-time`, once per installation, together with an
+installation record in the secrets folder; both carry a fixed identity. A missing, blank,
+damaged, mock or mismatched ledger or installation record blocks new spending; there is no
+automatic replacement or recovery (exceptional recovery is a separately reviewed owner decision).
+If both are lost, the laptop no longer knows what was spent or is open; only OpenAI's records,
+reviewed by the owner, can show that. The 12,000 output / 3,000 reference image token figures
+stay exposure allowances, not provider caps.
+
+**B1 live-readiness controls (mock-tested; delivered with `LIVE_AUTHORISED = False` and
+`PILOT_MANIFEST = None`):** live work needs a reviewed approval list (`PILOT_MANIFEST`) bound to
+the trusted ledger's identity; an empty list sends nothing. Only an exact approved request is
+reserved (pilot envelope, category, endpoint, mode, model, exact payload digest including the
+picture bytes, one item, at most its approved maximum; the reservation is recomputed and a lower
+offered amount refused). One open pilot request at a time and one request per pilot Batch,
+checked inside the ledger transaction. Every live condition is rechecked before the upload, batch
+creation and a standard request. An attempted request never gets another paid attempt (even after
+release, expiry or cancellation); a proven pre-send stop stays eligible. Recovery-only clients
+(resume, cancel) can look up, retrieve or cancel, never upload, create or send. `live-on` /
+`live-off` set the laptop live setting (never the web app); an environment key is refused for live
+work; `credit_balance_exhausted` and `organization_usage_limit_exceeded` also freeze. All money
+rules are unchanged. Review corrections (PR #14): an ordinary open never creates or repairs schema,
+and a ledger missing any required table, trigger or index is untrusted; the last checks (switch,
+freeze, job and reservation state, trusted ledger, exact approval, earlier attempt) run inside the
+same write transaction that records the attempt, with network I/O after it commits; each request
+is rechecked against its exact approval before the upload and before dispatch; one attempt per
+approved operation (mode, endpoint, payload digest), whatever the local target or version labels;
+non-zero or inconsistent cache-write usage stays unresolved (not settled as ordinary input);
+`preflight` reports `dispatch_possible` with its blocking conditions and counts all open pilot rows.
+
+**B2 is blocked (all four requests on hold):** OpenAI publishes no output or reference-image token
+count for `gpt-image-2.5-flare` at 1024×1280 medium, so the three image requests have no
+demonstrable maximum; for the copy request the output cap includes reasoning, but the serialised
+byte length does not prove the billable input maximum and cache writes are unaccounted. Also open:
+the minimum project/key hard limit, Batch acceptance of edit data URLs, 1024×1280 acceptance in
+practice, billing-month timing, and the USD 5 minimum credit purchase (owner decision).
+USD 0.755777 is the original simulated reservation, never a bill; the 63/31 figures only show how
+many full reservations fit, not limits or forecasts.
 
 **Review fixes (mock-only, 20 Dec 2026):** mock commands validate their resolved folders before
 reading or changing anything and never run key commands; conflicting `--actual-usd`/`--unbilled`
@@ -167,7 +203,8 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 
 ## 10. Current and future AI strategy
 
-- **Now:** 1A Stage A mock-only OpenAI integration is on `poster-1a-mock` (draft PR), off by
+- **Now:** 1A Stage A mock-only OpenAI integration is merged (PR #13); B1 readiness controls are on
+  `poster-1a-stage-b` (draft PR #14, mock-only). Both are off by
   default and refused live in code. Optional Cloudflare free-plan backgrounds (README section 8)
   remain, off unless configured.
 - **Worked pilot plan (simulated authorised maxima from unverified prices):** standard generation
@@ -224,7 +261,7 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 | Stage | Intent |
 |---|---|
 | 0 | Essential reliability, simplified interface, feasibility. **Merged.** |
-| 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A (mock-only) approved; draft PR open, not merged.** Any live pilot needs separate permission. |
+| 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A merged (PR #13); B1 offline readiness in draft PR #14, awaiting review; B2 blocked.** Any live pilot needs separate permission. |
 | 1B | Essential factual verification and source safeguards; unsupported claims stay out of production. |
 | 2 | Developer-deal intake and preparation first (proposed 2A/2B), then professional AI-assisted poster design, imagery and stronger calls to action (2C). See "Developer deals" below. |
 | 3 | Automated Dubai news and project research, six daily posts, rolling advance preparation, broader verification. Scheduling begins here. |
@@ -299,15 +336,18 @@ shared service, screens, migration or acceptance criteria.
 
 ## 14. Latest handover and next authorised decision
 
-20 Dec 2026: the owner authorised 1A mock-only implementation on `poster-1a-mock` (base
-`origin/main` `c193c32`). After the closeout, a focused correction pass (25 regression cases) and
-a final Batch fix (3 cases: spend limits in error-file response bodies and on cancellation), the
-owner approved Stage A. Full suite 449 passed, 0 failed, 0 skipped (6 min 25 s); zero live calls,
-no key, no spend; `LIVE_AUTHORISED = False`. The 16 reviewed files were committed on
-`poster-1a-mock` (`8f95b46`), pushed, and opened as draft PR #13 against `main` (not merged); a
-confirming re-run before the final handover commit again gave 449 passed, 0 failed (6 min 17 s). Models, prices,
-reservations, the pilot limit, pacing, fallback and the UI are unchanged. Still pending: the
-trusted live ledger (section 9), any paid authorisation, Stage B, and the family trial. Sessions in
+20 Dec 2026: Stage A was squash-merged as `7345401` (PR #13; 449 passed reported). The owner then
+approved the Stage B plan's B1 part (offline readiness only, USD 0) with four amendments: no
+`--replace-lost`, the exact approved subset, one open pilot request, unchanged money rules. B1 is
+on `poster-1a-stage-b` from `7345401`, in draft PR #14 (commit `16b59fd`): trusted live ledger and
+installation identity, approval list gate, recovery-only clients, live switch commands and an
+offline `preflight` (section 9). Full suite 489 passed, 0 failed, 0 skipped (6 min 23 s): the 449 reported for Stage A plus 40 B1 cases (`tests/test_ai_1a.py` now 112); two existing subprocess tests now set up their ledger first, because nothing creates one silently any more. Zero provider traffic, no key, no spend;
+`LIVE_AUTHORISED = False`, `PILOT_MANIFEST = None`. An independent review of PR #14 reproduced
+four defects offline; the authorised focused corrections (section 9) were committed to the same
+draft PR: full suite 511 passed, 0 failed, 0 skipped (489 + 22 regression cases;
+`tests/test_ai_1a.py` now 134), zero provider traffic, no spend. B2 stays blocked (section 9) and
+needs its own explicit approval. Next decision for the owner: independent review of PR #14 (then
+ready/merge), the family trial, and later any B2 authorisation. Sessions in
 this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·

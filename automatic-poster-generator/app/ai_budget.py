@@ -24,14 +24,27 @@ Limits (all enforced together on every new reservation):
 
 Provider limits lag and can be exceeded; this ledger is a local safeguard, not a guarantee about
 OpenAI's bill.
+
+Ledger identity (Stage B1): no ordinary command ever creates a ledger. A missing ledger is refused
+(``LedgerMissing``) instead of silently becoming a fresh, empty budget. A *live* ledger is made only
+by the deliberate first-time ``init_ledger("live")``, which also writes this installation's record
+in the secrets folder; both carry a fixed identity, and live work needs them to match. A missing,
+blank, damaged, mock or mismatched ledger or installation record blocks new spending; there is no
+automatic replacement or recovery. Synthetic (mock) ledgers are created only by tests and by
+``--mock`` runs in isolated folders (``AUTO_MOCK_LEDGER``) or explicitly by ``init_ledger("mock")``.
+If both the ledger and the installation record are lost, this laptop no longer knows what was
+spent or is still open: only OpenAI's own records, reviewed by the owner, can show that.
 """
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import math
+import os
 import sqlite3
 import uuid
+from urllib.parse import quote
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -77,6 +90,17 @@ class BudgetRefused(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class LedgerMissing(BudgetRefused):
+    def __init__(self, message: str = "The spending ledger is missing, so new spending is blocked. Nothing was "
+                                      "created; the owner must review this before any paid work."):
+        super().__init__("ledger_missing", message)
+
+
+class LedgerUntrusted(BudgetRefused):
+    def __init__(self, message: str):
+        super().__init__("ledger_untrusted", message)
 
 
 class NoSafeBound(Exception):
@@ -188,6 +212,22 @@ def actual_text(model: str, mode: str, usage) -> int | None:
         return None
     if "total_tokens" in usage and _count(usage["total_tokens"]) != total_in + out:
         return None
+    det = usage.get("input_tokens_details")
+    if det is not None:
+        if not isinstance(det, dict):
+            return None
+        cached, writes = det.get("cached_tokens", 0), det.get("cache_write_tokens", 0)
+        if _count(cached) is None or _count(writes) is None or cached > total_in or writes > total_in:
+            return None
+        wd = det.get("cache_write_tokens_details")
+        if wd is not None and (not isinstance(wd, dict) or any(_count(v) is None for v in wd.values())
+                               or sum(wd.values()) != writes):
+            return None
+        # Cache writes are priced differently and no price is pinned here: never settle them as
+        # ordinary input. Any other unknown non-zero input detail is treated the same way.
+        if writes > 0 or any(v for k, v in det.items()
+                             if k not in ("cached_tokens", "cache_write_tokens", "cache_write_tokens_details")):
+            return None
     return _cost(total_in, p["in"]) + _cost(out, p["out"])
 
 
@@ -208,6 +248,10 @@ CREATE TRIGGER IF NOT EXISTS ai_spend_no_negative_update BEFORE UPDATE ON ai_spe
          OR (NEW.actual IS NOT NULL AND typeof(NEW.actual) != 'integer')
     BEGIN SELECT RAISE(ABORT, 'negative or non-integer amount refused'); END;
 CREATE TABLE IF NOT EXISTS ai_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS ai_identity_fixed_update BEFORE UPDATE ON ai_state WHEN OLD.key = 'ledger_identity'
+    BEGIN SELECT RAISE(ABORT, 'the ledger identity is fixed'); END;
+CREATE TRIGGER IF NOT EXISTS ai_identity_fixed_delete BEFORE DELETE ON ai_state WHEN OLD.key = 'ledger_identity'
+    BEGIN SELECT RAISE(ABORT, 'the ledger identity is fixed'); END;
 CREATE TABLE IF NOT EXISTS ai_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
     spend_id TEXT, detail TEXT DEFAULT ''
@@ -238,19 +282,188 @@ def db_path() -> Path:
     return config.ai_trial_dir() / "ledger.db"
 
 
-def connect() -> sqlite3.Connection:
-    p = db_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(p), timeout=30, isolation_level=None, check_same_thread=False)
+AUTO_MOCK_LEDGER = False      # tests and isolated --mock runs only: may create a synthetic ledger
+
+# Every object a usable ledger must already have. Ordinary opens check them and never create or
+# repair anything; the schema is applied only when a new ledger is deliberately made.
+REQUIRED = {"table": {"ai_spend", "ai_state", "ai_events", "ai_jobs", "ai_job_items", "ai_trial_results"},
+            "trigger": {"ai_spend_no_negative_insert", "ai_spend_no_negative_update",
+                        "ai_identity_fixed_update", "ai_identity_fixed_delete"},
+            "index": {"ai_one_live_request"}}
+
+
+def _check_structure(c: sqlite3.Connection) -> None:
+    try:
+        have = {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master")}
+    except sqlite3.DatabaseError:
+        raise LedgerUntrusted("The spending ledger is damaged, so new spending is blocked.")
+    missing = sorted(n for t, names in REQUIRED.items() for n in names if (t, n) not in have)
+    if missing:
+        raise LedgerUntrusted(f"The spending ledger is incomplete ({', '.join(missing)} missing), so new "
+                              "spending is blocked. It was not repaired.")
+
+
+def installation_file() -> Path:
+    return config.secrets_dir() / "ai-installation.json"
+
+
+def _open(p: Path, mode: str) -> sqlite3.Connection:
+    c = sqlite3.connect(f"file:{quote(str(p))}?mode={mode}", uri=True, timeout=30, isolation_level=None,
+                        check_same_thread=False)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA busy_timeout=30000")
-    try:
-        if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-            c.execute("PRAGMA journal_mode=WAL")
-    except sqlite3.OperationalError:
-        pass                       # another process is switching it at this moment; it persists
-    c.executescript(SCHEMA)
     return c
+
+
+def _identity_of(c: sqlite3.Connection) -> dict | None:
+    try:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_state'").fetchone():
+            return None
+        r = c.execute("SELECT value FROM ai_state WHERE key='ledger_identity'").fetchone()
+    except sqlite3.DatabaseError:
+        raise LedgerUntrusted("The spending ledger is damaged, so new spending is blocked.")
+    try:
+        v = json.loads(r[0]) if r else None
+    except ValueError:
+        v = None
+    return v if isinstance(v, dict) and v.get("kind") in ("live", "mock") and v.get("ledger_id") else None
+
+
+def _create(p: Path, identity: dict) -> None:
+    """Builds the complete ledger beside its final name, then links it into place, so another
+    process never sees a half-made file and an existing ledger is never replaced."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex}.init")
+    try:
+        c = _open(tmp, "rwc")
+        try:
+            c.execute("PRAGMA journal_mode=DELETE")
+            c.executescript(SCHEMA)
+            c.execute("INSERT INTO ai_state(key, value) VALUES('ledger_identity', ?)", (json.dumps(identity),))
+        finally:
+            c.close()
+        os.link(tmp, p)                 # fails if a ledger already exists: nothing is overwritten
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def connect() -> sqlite3.Connection:
+    """Opens the existing ledger. Never creates one (except a synthetic one in tests or isolated
+    --mock runs) and never writes to a file without a valid identity."""
+    p = db_path()
+    if not p.exists():
+        if not AUTO_MOCK_LEDGER:
+            raise LedgerMissing()
+        try:
+            _create(p, {"kind": "mock", "ledger_id": uuid.uuid4().hex, "created_at": _iso()})
+        except FileExistsError:
+            pass                        # another session made it a moment ago
+    try:
+        c = _open(p, "rw")
+    except sqlite3.DatabaseError:
+        raise LedgerUntrusted("The spending ledger cannot be opened, so new spending is blocked.")
+    try:
+        if _identity_of(c) is None:
+            raise LedgerUntrusted("The spending ledger is blank or not a Golden Era ledger, so new spending "
+                                  "is blocked. It was not changed.")
+        _check_structure(c)
+        try:
+            if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                c.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass                       # another process is switching it at this moment; it persists
+    except BaseException:
+        c.close()
+        raise
+    return c
+
+
+def init_ledger(kind: str) -> dict:
+    """Deliberate first-time setup. ``live``: only once for this installation, never over an
+    existing ledger or installation record (a missing one after setup stays blocked). ``mock``:
+    a synthetic ledger for tests and rehearsals. Returns a redacted summary."""
+    if kind not in ("live", "mock"):
+        raise ValueError("kind must be live or mock")
+    p = db_path()
+    if p.exists() or p.with_name(p.name + "-wal").exists():
+        raise LedgerUntrusted("A spending ledger already exists here; it is never replaced.")
+    ident = {"kind": kind, "ledger_id": uuid.uuid4().hex, "created_at": _iso()}
+    if kind == "live":
+        inst = installation_file()
+        if inst.exists():
+            raise LedgerUntrusted("This installation was already set up once. A missing or replaced ledger "
+                                  "stays blocked until the owner decides; it is never recreated here.")
+        ident["installation_id"] = uuid.uuid4().hex
+        inst.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(inst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"installation_id": ident["installation_id"], "ledger_id": ident["ledger_id"],
+                       "created_at": ident["created_at"]}, f)
+    _create(p, ident)
+    return {"kind": kind, "identity": identity_digest(ident)[:12] + "…" if kind == "live" else None}
+
+
+def identity_digest(ident: dict) -> str:
+    return hashlib.sha256(f"{ident.get('installation_id')}:{ident.get('ledger_id')}".encode()).hexdigest()
+
+
+def verify_live(c: sqlite3.Connection | None = None) -> str:
+    """The digest that binds a reviewed pilot approval to this one live ledger and installation.
+    Raises LedgerMissing / LedgerUntrusted, so live work stops before anything is sent."""
+    own = c is None
+    c = c or connect()
+    try:
+        ident = _identity_of(c)
+        if not ident or ident.get("kind") != "live":
+            raise LedgerUntrusted("This is not the trusted live ledger (a synthetic or unmarked one), so "
+                                  "nothing may be sent.")
+        try:
+            inst = json.loads(installation_file().read_text("utf-8"))
+        except (OSError, ValueError):
+            raise LedgerUntrusted("This installation's record is missing or damaged, so nothing may be sent.")
+        if not isinstance(inst, dict) or inst.get("installation_id") != ident.get("installation_id") \
+                or inst.get("ledger_id") != ident.get("ledger_id"):
+            raise LedgerUntrusted("The ledger belongs to another installation, so nothing may be sent.")
+        _check_structure(c)
+        try:
+            ok = c.execute("PRAGMA quick_check").fetchone()[0]
+        except sqlite3.DatabaseError:
+            ok = "damaged"
+        if ok != "ok":
+            raise LedgerUntrusted("The spending ledger failed its integrity check, so nothing may be sent.")
+        return identity_digest(ident)
+    finally:
+        if own:
+            c.close()
+
+
+def ledger_state() -> dict:
+    """Read-only description for status and preflight. Never creates or changes a file."""
+    p = db_path()
+    if not p.exists() and AUTO_MOCK_LEDGER:
+        connect().close()                       # tests and isolated --mock runs: a synthetic ledger
+    if not p.exists():
+        return {"state": "missing", "kind": None, "detail": "No ledger: new spending is blocked."}
+    try:
+        c = _open(p, "ro")
+    except sqlite3.DatabaseError:
+        return {"state": "untrusted", "kind": None, "detail": "The ledger cannot be opened."}
+    try:
+        ident = _identity_of(c)
+        if ident is None:
+            return {"state": "untrusted", "kind": None, "detail": "Blank or unmarked ledger: spending blocked."}
+        _check_structure(c)
+        if ident["kind"] == "mock":
+            return {"state": "ok", "kind": "mock", "detail": "Synthetic ledger: never used for live work."}
+        try:
+            digest = verify_live(c)
+        except BudgetRefused as e:
+            return {"state": "untrusted", "kind": "live", "detail": e.message}
+        return {"state": "ok", "kind": "live", "identity": digest[:12] + "…", "detail": "Trusted live ledger."}
+    except BudgetRefused as e:
+        return {"state": "untrusted", "kind": None, "detail": e.message}
+    finally:
+        c.close()
 
 
 @contextmanager
@@ -463,13 +676,18 @@ def reconcile_manually(sid: str, actual: int | None, confirmed_unbilled: bool = 
 
 
 def status() -> dict:
+    led = ledger_state()
+    if led["state"] != "ok":                     # report only: nothing is created or repaired
+        return {"ledger": led, "spending": "blocked"}
     c = read()
     try:
         t = totals(c)
-        t.update({"ceiling": CEILING, "pilot_limit": PILOT, "writing_allocation": WRITING,
+        t.update({"ledger": led, "ceiling": CEILING, "pilot_limit": PILOT, "writing_allocation": WRITING,
                   "pacing_allowance": pacing_allowance(), "frozen": frozen(c),
                   "available": max(0, CEILING - t["committed"]),
                   "pilot_available": max(0, PILOT - t["pilot"]),
+                  "open_pilot_items": _sum(c, "SELECT COUNT(*) FROM ai_spend WHERE envelope='pilot' "
+                                              "AND state IN ('reserved','submitted','unresolved')"),
                   "recent": [dict(r) for r in c.execute(
                       "SELECT id, envelope, purpose, label, reserved, actual, state, bill_month, updated_at "
                       "FROM ai_spend ORDER BY updated_at DESC, rowid DESC LIMIT 10")]})
