@@ -175,6 +175,13 @@ const routes = [
   [/^#\/property\/(\w+)$/, viewProperty],
 ];
 let leaveGuard = null;
+// Keep the tab bar just under the top bar, whatever the text size (the top bar grows with large text).
+(() => {
+  const bar = document.querySelector('.topbar');
+  if (!bar || !window.ResizeObserver) return;
+  new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', bar.offsetHeight + 'px')).observe(bar);
+})();
+
 function markTab(hash) {
   const tab = /^#\/(developer|deal\/)/.test(hash) ? 'developer'
     : /^#\/(posts|post\/|week)/.test(hash) ? 'posts'
@@ -319,7 +326,7 @@ async function viewSuggest() {
     h('li', {}, 'Choosing four different ideas'),
     h('li', {}, 'Drawing the posters'));
   setView(
-    backLink('#/', 'Home'),
+    backLink('#/family', 'Family tools'),
     h('div', { class: 'progress', role: 'status', 'aria-live': 'polite' },
       h('div', { class: 'spinner', 'aria-hidden': 'true' }),
       h('h1', {}, 'Checking the latest Dubai property news…'),
@@ -332,7 +339,7 @@ async function viewSuggest() {
     data = await POST('/api/suggest', {});
   } catch (e) {
     clearTimeout(controller);
-    setView(backLink('#/', 'Home'), errorBox(e), h('button', { class: 'btn primary', onclick: viewSuggest }, 'Try again'));
+    setView(backLink('#/family', 'Family tools'), errorBox(e), h('button', { class: 'btn primary', onclick: viewSuggest }, 'Try again'));
     return;
   }
   clearTimeout(controller);
@@ -349,7 +356,7 @@ async function viewSuggest() {
     sourceSummary(n.sources));
   const cards = h('div', { class: 'ideas' });
   const view = [
-    backLink('#/', 'Home'),
+    backLink('#/family', 'Family tools'),
     h('h1', {}, 'Four ideas for today'),
     statusBox,
     h('p', { class: 'small' }, 'Pick the one you like. You can change words, colours, pictures and the logo next. These are suggestions, not a promise that one will perform best.'),
@@ -766,7 +773,7 @@ async function viewEditor(id) {
   } }, 'Discard this news draft') : null;
 
   setView(
-    backLink('#/posts', 'My saved posts'),
+    backLink('#/posts', 'Saved posts'),
     h('h1', {}, 'Make it yours'),
     banner,
     h('div', { class: 'editor' },
@@ -1000,13 +1007,15 @@ function postActions(p) {
 }
 
 // ----------------------------------------------------------------- gallery
-const STATUS_LABEL = { draft: 'Draft', ready: 'Checked – ready', posted: 'Posted' };
-// A Ready post checked before the contact footer existed is shown honestly, not as ready.
-// A Ready post whose saved picture is missing or changed is not offered for posting: say so in lists too.
-const readyHeld = (p) => p.status === 'ready' && ['missing', 'changed'].includes(p.export_state);
-const statusLabel = (p) => (p.needs_recheck ? 'Needs a fresh check' : readyHeld(p) ? 'Picture missing – check again'
-  : (STATUS_LABEL[p.status] || p.status));
-const statusClass = (p) => (p.needs_recheck || readyHeld(p) ? 'draft' : p.status);
+const STATUS_LABEL = { draft: 'Draft', ready: 'Ready', posted: 'Posted' };
+// A Ready post that cannot be offered for posting (made before the contact footer, picture missing or
+// changed, or the company contact details changed since it was checked) is shown honestly, not as ready.
+const readyHeld = (p) => p.status === 'ready' && ['missing', 'changed', 'stale_contacts', 'needs_recheck'].includes(p.export_state);
+const needsFamily = (p) => p.status === 'draft' && !!(p.review && p.review.needs_family);
+const statusLabel = (p) => (p.export_state === 'stale_contacts' ? 'Needs review – contact details changed'
+  : p.needs_recheck ? 'Needs review – made before the footer' : readyHeld(p) ? 'Needs review – picture missing'
+    : needsFamily(p) ? 'Needs family review' : (STATUS_LABEL[p.status] || p.status));
+const statusClass = (p) => (readyHeld(p) || needsFamily(p) ? 'warn' : p.status);
 async function viewPosts() {
   const [all, del] = await Promise.all([GET('/api/posts'), GET('/api/posts?include_deleted=true')]);
   let tab = sessionStorage.getItem('gep_tab') || 'all';
@@ -1014,10 +1023,10 @@ async function viewPosts() {
   const tabs = h('div', { class: 'tabs', role: 'tablist' });
   const deleted = del.posts.filter((p) => p.deleted);
   const draw = () => {
-    tabs.replaceChildren(...[['all', 'All'], ['draft', 'Drafts'], ['ready', 'Ready'], ['posted', 'Posted'], ['deleted', 'Deleted']].map(([id, n]) =>
+    tabs.replaceChildren(...[['all', 'All'], ['review', 'Needs review'], ['draft', 'Drafts'], ['ready', 'Ready'], ['posted', 'Posted'], ['deleted', 'Deleted']].map(([id, n]) =>
       h('button', { class: 'chip', role: 'tab', 'aria-selected': String(tab === id), 'aria-pressed': String(tab === id), onclick: () => { tab = id; sessionStorage.setItem('gep_tab', id); draw(); } }, n)));
-    const list = tab === 'deleted' ? deleted : all.posts.filter((p) => tab === 'all' || p.status === tab);
-    if (!list.length) { grid.replaceChildren(h('div', { class: 'empty' }, tab === 'all' ? 'No saved posts yet. Press “What should I post today?” on the home screen.' : 'Nothing here.')); return; }
+    const list = tab === 'deleted' ? deleted : all.posts.filter((p) => tab === 'all' || (tab === 'review' ? (readyHeld(p) || needsFamily(p)) : p.status === tab && !readyHeld(p)));
+    if (!list.length) { grid.replaceChildren(h('div', { class: 'empty' }, tab === 'all' ? 'No saved posts yet. Press “Prepare today’s posts” in Today.' : 'Nothing here.')); return; }
     grid.replaceChildren(...list.map((p) => h('a', { class: 'post-card', href: '#/post/' + p.id },
       h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v || p.version}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'meta' },
@@ -1025,7 +1034,7 @@ async function viewPosts() {
         h('span', {}, h('span', { class: 'badge ' + statusClass(p) }, statusLabel(p)), ' ', h('span', { class: 'small' }, p.category_name || '')),
         h('span', { class: 'small' }, p.posted_date ? 'Posted ' + fmtDate(p.posted_date) : (p.planned_date ? 'Planned for ' + fmtDate(p.planned_date) : 'Saved ' + fmtDate(p.updated_at)))))));
   };
-  setView(backLink('#/', 'Home'), h('h1', {}, 'My saved posts'),
+  setView(h('div', { class: 'row' }, h('h1', { style: { flex: 1 } }, 'Saved posts'), h('a', { class: 'btn small', href: '#/week' }, '📅 My week')),
     h('p', { class: 'small' }, window.GEP_NET && GEP_NET.mode === 'away' ? 'The laptop is off: these are the copies on this phone. New posts and changes go to the laptop when it is on again.' : 'Everything here is stored on the laptop, so it is the same on your phone and laptop.'), tabs, grid);
   draw();
 }
@@ -1056,21 +1065,25 @@ async function viewPost(id) {
   const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note;
   const canCheck = p.status !== 'posted' && (!ready);
   setView(
-    backLink('#/posts', 'My saved posts'),
+    backLink('#/posts', 'Saved posts'),
     h('h1', {}, p.title || 'Post'),
-    h('div', { class: 'grid2' },
-      h('div', {}, h('img', { src: `/api/posts/${id}/thumb?v=${p.thumb_v || p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
+    h('div', { class: 'grid2 post-detail' },
+      h('div', {}, h('img', { class: 'post-img', src: `/api/posts/${id}/thumb?v=${p.thumb_v || p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
         p.composition && p.composition.slides ? h('p', { class: 'small' }, `🖐 Swipe post: cover shown, ${p.composition.slides.length} slides in total.`) : null,
         h('p', {}, h('span', { class: 'badge ' + statusClass(p) }, statusLabel(p)), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : ''),
-        p.ready_note ? h('p', { class: 'notice warn', role: 'status' }, p.ready_note) : null),
+        p.ready_note ? h('div', { class: 'notice warn', role: 'status' }, p.ready_note,
+          p.status === 'ready' ? h('div', { class: 'row', style: { marginTop: '8px' } },
+            h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/add/' + id); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, 'Look at it again in Today')) : null) : null,
+        needsFamily(p) ? h('div', { class: 'notice warn' }, h('strong', {}, 'Waiting for a family check. '), p.review.needs_family.reason || '',
+          h('div', { class: 'row', style: { marginTop: '8px' } }, h('a', { class: 'btn small', href: '#/family/check/' + id }, 'Family check'))) : null),
       h('div', {},
-        h('div', { class: 'row' },
-          h('a', { class: 'btn primary', href: editHref }, '✏️ Edit'),
-          canCheck ? h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting') : null,
-          ready ? null : h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')),
         ready ? (isDev ? h('div', { class: 'row' }, h('a', { class: 'btn gold', href: `/api/posts/${id}/download`, download: '' }, '⬇ Download picture'),
           h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')) : postActions(p))
           : (p.ready_note ? null : h('p', { class: 'small' }, 'Download becomes available after “Check before posting”.')),
+        h('div', { class: 'row' },
+          h('a', { class: ready ? 'btn' : 'btn primary', href: editHref }, '✏️ Edit'),
+          canCheck ? h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting') : null,
+          ready || readyHeld(p) ? null : h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy draft caption')),
         h('h2', {}, 'Caption'),
         h('div', { class: 'card', style: { whiteSpace: 'pre-wrap' } }, p.caption || '(no caption)', '\n\n', p.hashtags || ''),
         p.source && p.source.url ? sourceBox(p.source, null) : null,
@@ -1103,7 +1116,7 @@ async function viewDeveloper(postId) {
     Object.assign(D, { asset: { id: c.source_asset }, patches: c.patches || [], cut: c.cut_bottom || null, format: c.format || 'portrait', palette: c.palette || 'navy_gold', project: D.post.title, step: 2 });
   }
   const wrap = h('div');
-  setView(backLink(postId ? '#/post/' + postId : '#/', postId ? 'Back to the post' : 'Home'), h('h1', {}, 'Brand a developer image'), wrap);
+  setView(backLink(postId ? '#/post/' + postId : '#/developer', postId ? 'Back to the post' : 'Developer deals'), h('h1', {}, 'Brand a developer image'), wrap);
   const draw = () => { if (D.step === 1) step1(); else if (D.step === 2) step2(); else step3(); };
 
   function step1() {
@@ -1244,7 +1257,7 @@ async function viewDeveloper(postId) {
 // ------------------------------------------------------------------ Developer deals (0B.2)
 async function viewDeals() {
   const d = await GET('/api/developer/deals');
-  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', class: 'sr', id: 'dealFile' });
+  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', class: 'sr', id: 'dealFile', tabindex: '-1' });
   const out = h('div', { 'aria-live': 'polite' });
   file.onchange = async () => {
     if (!file.files[0]) return;
@@ -1324,7 +1337,7 @@ async function viewWeek(startArg) {
         d.plan.slots.map((s) => h('span', { class: 'badge ' + (s.done ? 'posted' : 'draft') }, (s.done ? '✓ ' : '◻ ') + `${s.day}: ${s.label}`))),
       h('p', { class: 'small' }, d.note), grid);
   };
-  setView(backLink('#/', 'Home'), h('h1', {}, 'My week'),
+  setView(backLink('#/posts', 'Saved posts'), h('h1', {}, 'My week'),
     h('p', { class: 'lead' }, 'Optional: plan which saved drafts you might post on which day. “Planned” is only a reminder; the app never posts for you.'), wrap);
   await load();
 }
@@ -1344,7 +1357,7 @@ async function viewReplies() {
           r.edited ? h('button', { class: 'btn small', onclick: async () => { if (confirm('Go back to the original wording?')) { const x = await DEL('/api/replies/' + r.id); draw(x.replies); } } }, 'Reset to original') : null));
     }));
   };
-  setView(backLink('#/', 'Home'), h('h1', {}, 'Reply templates'),
+  setView(backLink('#/family', 'Family tools'), h('h1', {}, 'Reply templates'),
     h('p', { class: 'lead' }, 'Copy a reply, paste it into WhatsApp, Instagram or email, replace the [words in brackets], and send it yourself.'),
     h('div', { class: 'notice info' }, 'The app does not read or send messages and does not store customer details. Never promise prices or availability before checking.'),
     list);
@@ -1386,7 +1399,7 @@ async function viewNews() {
     } catch (e) { out.replaceChildren(errorBox(e)); showManual(); }
   };
   const items = await GET('/api/news/items?include_old=false');
-  setView(backLink('#/', 'Home'), h('h1', {}, 'Paste a news link'),
+  setView(backLink('#/family', 'Family tools'), h('h1', {}, 'Paste a news link'),
     h('p', { class: 'lead' }, 'Found a useful article (for example on the Dubai Land Department website)? Paste its address. The app reads only the headline, publisher and date.'),
     h('div', { class: 'card' }, h('label', { class: 'field' }, 'Article address', url), h('button', { class: 'btn primary', onclick: go }, 'Read headline and date')),
     out, manual,
@@ -1498,7 +1511,7 @@ async function viewSettings() {
     sections.push(h('div', { class: 'notice info' }, 'Some settings (phone connection, news sources, AI pictures, backups) can only be changed on the laptop.'));
   }
   sections.push(await insightsSection(), h('a', { class: 'btn', href: '#/help', style: { marginTop: '12px' } }, '❓ How to use this app'));
-  setView(backLink('#/', 'Home'), h('h1', {}, 'Settings / Help'), ...sections);
+  setView(backLink('#/more', 'Help & settings'), h('h1', {}, 'Settings'), ...sections);
 }
 
 async function newsSettings() {
@@ -1683,7 +1696,7 @@ async function viewProperty(id) {
     h('div', { class: 'inner' }, h('div', { class: 'thumbs enquiry-posts' }, meta.listings.map((l) => h('a', { class: 'thumb-btn', href: '#/property/' + l.id },
       l.photo_ids[0] ? h('img', { src: `/api/assets/${l.photo_ids[0]}/image?w=240`, alt: '' }) : '',
       h('span', { class: 'small' }, `${l.area} · ${meta.statuses[l.status] || l.status}`)))))) : null;
-  setView(backLink('#/', 'Home'), h('h1', {}, '🏠 A property we have'), list, body);
+  setView(backLink('#/family', 'Family tools'), h('h1', {}, '🏠 A property we have'), list, body);
   step(1);
 }
 
@@ -1738,7 +1751,7 @@ async function viewEnquiry() {
       `${fmtDate(e.created_at)} · ${d.channels[e.channel] || e.channel} · ${d.who[e.who] || e.who}`,
       e.post_title ? h('span', { class: 'small' }, ` · about “${e.post_title}”`) : h('span', { class: 'small' }, ' · post not known'),
       ' ', h('button', { class: 'btn small', onclick: async (ev) => { await DEL(`/api/enquiries/${e.id}`); ev.target.closest('li').remove(); } }, 'Remove')))))) : null;
-  setView(backLink('#/', 'Home'), h('h1', {}, 'Someone got in touch'),
+  setView(backLink('#/family', 'Family tools'), h('h1', {}, 'Someone got in touch'),
     h('p', { class: 'lead' }, 'Three taps. Over a few weeks this shows which kinds of post bring enquiries.'), body, list);
 }
 
@@ -1847,7 +1860,7 @@ async function viewTrust() {
   };
   const list = (table, items, fmt) => items.length ? h('div', { class: 'trust-list' }, items.map((it) => itemCard(table, it, ...fmt(it)))) : h('p', { class: 'small' }, 'Nothing added yet.');
   setView(
-    backLink('#/', 'Home'),
+    backLink('#/family', 'Family tools'),
     h('h1', {}, 'Our clients & team'),
     h('p', { class: 'lead' }, 'People choose an agent mainly on reputation and honesty. Real client words, real deals and real faces are the strongest posts you can make.'),
     h('p', { class: 'small' }, 'Only add what people have agreed to share. Nothing is posted automatically; each post still goes through “Check before posting”.'),
@@ -1894,7 +1907,7 @@ async function viewSwipeLibrary() {
     h('button', { class: 'btn primary', onclick: (e) => make(c.id, e.currentTarget) }, 'Use this one'));
   const weekBtn = h('button', { class: 'btn primary', onclick: (e) => make('news-week', e.currentTarget) }, '📰 Make this week’s news swipe post');
   setView(
-    backLink('#/', 'Home'),
+    backLink('#/family', 'Family tools'),
     h('h1', {}, 'Swipe posts'),
     h('p', { class: 'lead' }, 'A swipe post (carousel) is several pictures in one post. People swipe through them and save them for later, so they usually get more engagement than a single picture.'),
     h('p', { class: 'small' }, 'Each one starts with a strong cover, has one idea per slide, and ends with how to contact you. You can change every word. “What should I post today?” also suggests one every time, and once a week a news swipe post when there are enough new stories.'),
@@ -1909,26 +1922,27 @@ async function viewSwipeLibrary() {
 }
 
 function viewHelp() {
-  setView(backLink('#/settings', 'Settings'), h('h1', {}, 'How to use Golden Era Posters'),
-    h('div', { class: 'card' },
-      h('h2', {}, 'Making a post'),
+  setView(backLink('#/more', 'Help & settings'), h('h1', {}, 'How to use Golden Era Posters'),
+    h('div', { class: 'card help' },
+      h('h2', {}, 'Every day (Today)'),
       h('ol', {},
-        h('li', {}, 'Press “What should I post today?”. The app checks the news first, then shows four posters.'),
-        h('li', {}, 'Press “Use this one” under the poster you like.'),
-        h('li', {}, 'Change the words, colours or picture if you wish. Everything saves by itself. “Undo” goes back a step.'),
-        h('li', {}, 'Press “Next: Check before posting”, tick each check, then “make the final image”.'),
-        h('li', {}, 'On the laptop: “Download picture” and “Copy caption + hashtags”.'),
-        h('li', {}, 'Open Meta Business Suite, create a post, add the picture, paste the caption, and publish.'),
-        h('li', {}, 'Come back and press “Mark as posted”.')),
-      h('h2', {}, 'News posts'),
-      h('p', {}, 'News posters use the publisher’s headline. Always open the article and check the words, numbers and dates before posting. If a story is old, it is labelled old.'),
-      h('h2', {}, 'Developer posters'),
-      h('p', {}, 'Upload the poster, draw boxes over the salesperson’s name and number, check the before/after, and save. Never cover the developer’s name, project details or QR code.'),
+        h('li', {}, 'Open ', h('strong', {}, 'Today'), '. If there is no list yet, press ', h('strong', {}, 'Prepare today’s posts'), '. The app checks the news and makes a few different posts.'),
+        h('li', {}, h('strong', {}, 'Tap a poster to review'), ' it. For a swipe post, press ', h('strong', {}, 'Next slide'), ' until you have seen every slide.'),
+        h('li', {}, 'Press ', h('strong', {}, 'Keep & next'), ' for posts you like, or ', h('strong', {}, 'Skip'), '. ', h('strong', {}, 'Back'), ' and ', h('strong', {}, 'Undo'), ' fix a mistake. If a post asks you to tick something you are not sure about, leave it: the family will check it.'),
+        h('li', {}, 'Tick the box, then press ', h('strong', {}, 'Approve'), ' (it shows how many posts).'),
+        h('li', {}, 'In ', h('strong', {}, 'Posts ready'), ': press ', h('strong', {}, 'Download'), ' and ', h('strong', {}, 'Copy caption'), ' for each post, then ', h('strong', {}, 'Open Meta Business Suite'), ', create the post, add the picture (all slides for a swipe post) and paste the caption.'),
+        h('li', {}, 'Afterwards open the post in ', h('strong', {}, 'Saved posts'), ' and press ', h('strong', {}, 'Mark as posted'), '.')),
+      h('h2', {}, 'Developer deals'),
+      h('p', {}, 'Press ', h('strong', {}, 'Upload developer deal'), ' and choose the flyer. Then press ', h('strong', {}, 'Use today'), ' or ', h('strong', {}, 'Try another file'), '. The family checks every new deal before it can be approved; it does not hold up your other posts.'),
+      h('h2', {}, 'Finding a finished post'),
+      h('p', {}, h('strong', {}, 'Saved posts'), ' shows everything, newest first. Tap a post to download it or copy its caption. “Needs review” means the post must be looked at again before posting; the post explains why and has a button for it.'),
+      h('h2', {}, 'Phone and laptop'),
+      h('p', {}, 'The phone and the laptop share the same posts when they are on the same Wi‑Fi. With the laptop off, the phone can still prepare and review posts; finished pictures are made on the laptop, so download them and mark them as posted there (or after the phone has connected to the laptop again).'),
       h('h2', {}, 'If something goes wrong'),
       h('ul', {},
         h('li', {}, '“Cannot reach the laptop”: make sure the laptop is on, the black app window is open, and the phone is on the same Wi‑Fi.'),
-        h('li', {}, '“News unavailable”: the internet or a news site is down. You still get good ideas from the saved list.'),
-        h('li', {}, 'Text too small warning: shorten the words a little.'))));
+        h('li', {}, 'News could not be checked: press ', h('strong', {}, 'Try again'), ', or use the saved ideas the app shows instead.'),
+        h('li', {}, 'Family tools (under Help & settings) has everything else: the editor, properties, client stories, enquiries and reply templates.'))));
 }
 
 // ===================================================================== Today (0B)
@@ -2124,7 +2138,7 @@ async function viewTodayReview(itemId) {
   const items = st.batch ? st.batch.items : [];
   const idx = items.findIndex((x) => x.id === it.id);
   const prevItem = idx > 0 ? items[idx - 1] : null;
-  const capFull = (p.caption || '') + (p.hashtags ? '\n\n' + p.hashtags : '');
+  const capFull = (p.caption_final || p.caption || '') + (p.hashtags ? '\n\n' + p.hashtags : '');
   const capShort = capFull.length > 260 ? capFull.slice(0, 260).replace(/\s+\S*$/, '') + '…' : capFull;
   const capBox = h('div', { class: 'caption-box' }, capShort);
   const src = p.source || {};
@@ -2143,6 +2157,8 @@ async function viewTodayReview(itemId) {
         h('div', { class: 'review-actions' + (ready ? ' single' : '') },
           keepBtn,
           ready ? null : h('button', { class: 'btn', onclick: skip }, 'Skip')),
+        checks.length && !ready ? h('button', { class: 'check-hint', onclick: () => { const c = document.querySelector('.checks'); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); const i = c.querySelector('input'); if (i) i.focus({ preventScroll: true }); } } },
+          `☐ ${checks.length === 1 ? '1 thing' : checks.length + ' things'} to tick below the picture ↓`) : null,
         h('div', { class: 'row review-nav' },
           prevItem ? h('a', { class: 'btn small', href: '#/today/review/' + prevItem.id }, '← Back') : null,
           h('button', { class: 'btn small', onclick: undo }, '↶ Undo')),
@@ -2155,7 +2171,7 @@ async function viewTodayReview(itemId) {
           src.url ? h('p', {}, h('a', { class: 'btn small', href: src.url, target: '_blank', rel: 'noopener' }, `Open the article (${src.publisher || 'source'}) ↗`)) : null,
           h('p', { class: 'small' }, 'If you are not sure, leave it unticked. The family will check it, and your other posts are not held up.'),
           checks) : null,
-        h('h2', {}, 'Caption'),
+        h('h2', {}, 'Caption (as it will be posted)'),
         capBox,
         capFull.length > capShort.length ? h('button', { class: 'btn small', onclick: (e) => { capBox.textContent = capFull; e.target.remove(); } }, 'Show the full caption') : null,
         src.url ? h('p', { class: 'small' }, 'Source: ', h('strong', {}, src.publisher || 'news website'), src.published ? `, ${fmtDate(src.published)}` : '', ' · ',
@@ -2241,17 +2257,16 @@ async function viewTodayReady() {
   setView(
     backLink('#/', 'Today'),
     h('h1', {}, 'Posts ready'),
-    ready.length ? h('div', { class: 'notice ok' },
-      h('strong', {}, `${ready.length} post${ready.length === 1 ? ' is' : 's are'} ready.`),
-      ' For each one: Download, Copy caption, then create the post in Meta Business Suite and paste the caption.',
-      h('div', { class: 'row', style: { marginTop: '8px' } },
-        h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗'),
-        h('span', { class: 'small' }, 'Downloading or opening Meta does not mark anything as posted.'))) : h('p', { class: 'notice info' }, 'No posts are ready yet.'),
+    ready.length ? h('p', { class: 'ready-lead' }, h('strong', {}, `${ready.length} ready.`), ' Download and copy the caption for each, then post it in ',
+      h('a', { href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Meta Business Suite ↗'), '.') : h('p', { class: 'notice info' }, 'No posts are ready yet.'),
     failed.length ? h('div', { class: 'notice bad' }, `${failed.length} post${failed.length === 1 ? '' : 's'} could not be finished. `,
       h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/approve', { acknowledged: true }); route(); } catch (e) { toast(e.message, 5000); } } }, 'Try again')) : null,
     changed.length ? h('p', { class: 'notice warn' }, `${changed.length} post${changed.length === 1 ? ' was' : 's were'} changed after you kept ${changed.length === 1 ? 'it' : 'them'}. `, h('a', { href: '#/today/review/' + changed[0].id }, 'Look again')) : null,
     stale.length ? h('p', { class: 'notice warn' }, stale[0].post.ready_note || 'Some posts need a fresh look.') : null,
     h('div', { class: 'ready-list' }, ready.map(card)),
+    ready.length ? h('div', { class: 'row', style: { marginTop: '14px' } },
+      h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗'),
+      h('span', { class: 'small' }, 'Downloading or opening Meta does not mark anything as posted.')) : null,
     fam.length ? [h('h2', {}, `Waiting for the family (${fam.length})`),
       h('ul', {}, fam.map((it) => h('li', {}, h('strong', {}, it.title), ': ', it.note || '')))] : null,
     h('p', { class: 'small' }, 'After posting, open the post in Saved posts and press “Mark as posted”.'));

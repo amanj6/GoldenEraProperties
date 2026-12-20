@@ -326,6 +326,18 @@ def test_phone_marks_posted_only_with_a_laptop_confirmed_export(client, monkeypa
     assert client.post(f"/api/posts/{p['id']}/posted", json={}).status_code == 200
 
 
+def test_review_shows_the_caption_as_it_will_be_posted(client):
+    client.put("/api/settings", json={"whatsapp": WA})
+    client.put("/api/settings", json={"whatsapp_confirm": WA})
+    _prepare(client)
+    info = _open(client, _items(client)[1]["id"])
+    code = posts.get(info["post"]["id"])["review"]["cta_code"]
+    assert code in info["post"]["caption_final"] and "wa.me/971500000000" in info["post"]["caption_final"]
+    _keep(client, _items(client)[1])
+    client.post("/api/today/approve", json={"acknowledged": True})
+    assert posts.get(info["post"]["id"])["caption"] == info["post"]["caption_final"]   # exactly what was reviewed
+
+
 def test_lead_journey_caption_reply_word_and_attribution(client):
     client.put("/api/settings", json={"whatsapp": WA})
     client.put("/api/settings", json={"whatsapp_confirm": WA})

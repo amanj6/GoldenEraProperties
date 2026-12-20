@@ -215,6 +215,12 @@ def prepare(make_ideas=None, seed: int | None = None) -> dict:
         b["news"] = {"state": n.get("state"), "text": n.get("text"), "checked_at": n.get("checked_at")}
         b["prepared"] = True
         _save(b)
+    for it in b["items"]:          # draw each small picture once now, so Today opens with pictures
+        try:
+            if it.get("idea") and not it.get("post_id"):
+                idea_thumb(it["id"])
+        except Exception as e:     # a picture that cannot be drawn is shown as missing, nothing more
+            print("Today: could not draw a small picture:", type(e).__name__)
     return state()
 
 
@@ -330,6 +336,7 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
     idx = b["items"].index(it)
     return {"item": _view(b)["items"][idx], "position": idx + 1, "total": len(b["items"]),
             "post": dict(_post_view(p), source=p.get("source") or {}, category=p.get("category"),
+                         caption_final=posts.final_caption(p) if p["status"] == "draft" else (p.get("caption") or ""),
                          slides=len((p.get("composition") or {}).get("slides") or [])),
             "specific": specific, "family_only": family_only,
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}
