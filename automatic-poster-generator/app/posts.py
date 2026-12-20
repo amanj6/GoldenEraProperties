@@ -34,7 +34,16 @@ def _hashtags_str(h) -> str:
     return (h or "").strip()
 
 
+def _refuse_trial(comp) -> None:
+    """Milestone 1A: trial (synthetic, unverified) pictures never enter a real post."""
+    comp = comp if isinstance(comp, dict) else {}
+    if any((bg or {}).get("kind") == "trial" for bg in
+           [comp.get("background")] + [x.get("background") for x in comp.get("slides") or [] if isinstance(x, dict)]):
+        raise ValueError("A trial picture cannot be used in a real post.")
+
+
 def create(data: dict) -> dict:
+    _refuse_trial(data.get("composition"))
     pid = db.new_id()
     now = db.now_iso()
     row = {
@@ -78,6 +87,8 @@ def update(pid: str, data: dict, version: int | None) -> dict:
         if version is not None and int(version) != int(p["version"]):
             raise Conflict("This post was changed on another device. Reload to see the latest version.")
         fields = {k: v for k, v in data.items() if k in EDITABLE}
+        if "composition" in fields:
+            _refuse_trial(fields["composition"])
         if "hashtags" in fields:
             fields["hashtags"] = _hashtags_str(fields["hashtags"])
         content_changed = any(k in fields for k in ("composition", "caption", "hashtags", "title"))
@@ -271,6 +282,8 @@ def refresh_thumb(pid: str) -> None:
 
 
 BRANDING_PROBLEMS = {
+    "trial_background": "This post uses a trial picture, which is never allowed in a real post. Choose a photo "
+                        "or the drawn background.",
     "logo_placeholder": "The real Golden Era logo is missing (a placeholder is shown). Add the logo in Settings.",
     "footer_incomplete": "The company phone, email or website is missing in Settings → Company, so the contact "
                          "footer is incomplete.",
@@ -308,7 +321,7 @@ def checklist(pid: str) -> dict:
 BLOCKER_CODES = {"missing_background": "missing_image", "missing_source": "missing_image",
                  "logo_placeholder": "logo_placeholder", "footer_incomplete": "contacts",
                  "footer_too_long": "contacts", "truncated": "truncated", "content_dropped": "content_dropped",
-                 "content_omitted": "content_omitted"}
+                 "content_omitted": "content_omitted", "trial_background": "trial_background"}
 ADVICE_CODES = ("small_text", "long_headline", "low_res")
 MIN_SLIDES, MAX_SLIDES = 2, 20       # Instagram's limits for a swipe post
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")

@@ -3,8 +3,10 @@
 A small app that runs on the Windows laptop and helps make Facebook/Instagram posters for
 Golden Era Properties. It works in the laptop's browser and on a phone on the same Wi‑Fi.
 
-* **Free to run.** No subscriptions, no OpenAI key, no paid services. The optional AI
+* **Free to run.** No subscriptions and no paid services are needed. The optional AI
   backgrounds use Cloudflare's free daily allowance and are off unless you set them up.
+  Optional OpenAI support (Milestone 1A) exists for mock testing only: it is off by default,
+  live use is refused in code (USD 0 authorised) and no OpenAI key is needed or used.
 * **News first.** "Prepare today’s posts" (Today tab) checks Dubai property news sources first,
   shows where each story came from and when it was published, and says plainly when news
   could not be checked. It never makes up facts or figures.
@@ -355,7 +357,7 @@ the PIN, connected-phone keys or the Cloudflare token.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 121 tests, no network needed (feeds and Cloudflare are mocked)
+.venv/bin/python -m pytest -q          # no network needed (feeds, Cloudflare and OpenAI are mocked)
 GEP_NO_BROWSER=1 .venv/bin/python -m app.run
 ```
 
@@ -363,7 +365,12 @@ GEP_NO_BROWSER=1 .venv/bin/python -m app.run
   * `app/main.py`: API.
   * `app/render/`: Pillow poster engine, with 16 layouts (including swipe-post slides and trust posts), 7 palettes, drawn backgrounds and the developer rebrand. `video.py` makes the short videos.
   * `app/news/`: source adapters, ranking and drafts.
-  * `app/providers/`: Cloudflare.
+  * `app/providers/`: Cloudflare; `openai_api.py` (OpenAI client, live use refused in code) and
+    `openai_mock.py` (synthetic stand-in for tests).
+  * `app/ai_budget.py`, `app/ai_jobs.py`, `app/ai_copy.py`, `app/ai_trial.py`: Milestone 1A
+    spending ledger, Batch/standard jobs and recovery, copy fixture and isolated trial storage.
+    `python scripts/openai_trial.py status` shows the ledger; `--mock` commands run only with
+    `GEP_DATA_DIR`, `GEP_SECRETS_DIR` and `GEP_AI_TRIAL_DIR` inside `.local/tmp`.
   * `app/content/`: the 40 topics, 12 swipe posts (`carousels.py`), reply templates and checklists.
   * `app/trust.py`: client stories, team and deals.
   * `static/`: the web UI (no build step).
@@ -378,6 +385,7 @@ GEP_NO_BROWSER=1 .venv/bin/python -m app.run
   * `GEP_DATA_DIR`
   * `GEP_PORT`
   * `GEP_SECRETS_DIR`
+  * `GEP_AI_TRIAL_DIR` (1A ledger and trial results; default `<secrets dir>/ai-trial`)
   * `GEP_NO_BROWSER=1`
   * `GEP_CF_ACCOUNT_ID` / `GEP_CF_API_TOKEN` (override the saved token)
 * **Fonts:** DM Serif Display and Lato, under the SIL Open Font License.

@@ -1,0 +1,532 @@
+"""Milestone 1A: OpenAI image jobs (Batch and standard) with persistent recovery.
+
+Lifecycle of every item (one picture or one draft):
+  reserve (with every budget limit, atomically) -> submitting -> submitted (batch id recorded)
+  -> settled from the billed usage -> picture saved in trial storage (imported) or unusable.
+Money and pictures are handled separately: a completed line is settled from its usage *before*
+the picture is decoded or saved, so a billed but corrupt picture is still counted, and a restart
+between settling and saving finishes the import later without settling again.
+
+Rules:
+* One item per logical request: request_key = target + visual version + source asset id and
+  sha256 + prompt + model + settings + endpoint + mode. Including the mode allows exactly one
+  deliberate standard/Batch pair on the same brief. Any other repeat is refused, also after a
+  successful import, until a previous attempt is released as confirmed unbilled.
+* Released only when confirmed unbilled: refused at creation, Batch "failed" validation, or a
+  line reported batch_expired / batch_cancelled. Everything else that could have run is settled
+  or kept unresolved (counted in full, in every month) until reconciled.
+* A refusal while retrieving a batch or file proves nothing about billing: nothing changes.
+* A lost batch id is looked up read-only by metadata.local_job; if it cannot be found the items
+  become unresolved. Nothing is ever resubmitted or retried automatically.
+* Resume, cancel and reconcile need no budget, so they work while spending is disabled or frozen.
+* Every failure to start paid work returns {"fallback": "local"}: the app keeps its approved photo
+  or local design and Granddad never waits.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import uuid
+
+from . import ai_budget, ai_trial, config, db
+from .ai_budget import BudgetRefused, NoSafeBound
+from .providers import openai_api
+from .providers.openai_api import ApiError, LiveRefused
+
+GEN = "/v1/images/generations"
+EDIT = "/v1/images/edits"
+BATCH_IMAGE_MODEL = "gpt-image-2.5-flare-2026-09-08"
+SIZE = "1024x1280"
+ALLOWED_IMAGE_FIELDS = {"model", "prompt", "size", "quality", "n", "images"}   # nothing else is ever sent
+TERMINAL_BATCH = ("completed", "expired", "cancelled", "failed")
+ITEM_DONE = ("imported", "unusable", "released", "unresolved", "lost")
+
+
+class Duplicate(Exception):
+    pass
+
+
+def _checkpoint(name: str) -> None:
+    """Tests replace this to simulate the laptop stopping at a given point."""
+
+
+def _code(e: Exception) -> str:
+    return getattr(e, "code", None) or {"NoSafeBound": "no_bound", "Duplicate": "duplicate",
+                                        "LiveRefused": "live_refused"}.get(type(e).__name__, "refused")
+
+
+def _fallback(code: str, reason: str) -> dict:
+    return {"ok": False, "fallback": "local", "code": code, "reason": reason}
+
+
+def image_body(kind: str, model: str, prompt: str, quality: str, source_png: bytes | None = None) -> dict:
+    """Payload per endpoint and model, with only supported fields (no complexity, input_fidelity,
+    background or format options), one picture, the portrait size and an explicit quality."""
+    body = {"model": model, "prompt": prompt, "size": SIZE, "quality": quality, "n": 1}
+    if kind == "edit":
+        if not source_png:
+            raise NoSafeBound("An edit needs its synthetic source picture.")
+        # Edit input as a data URL: an assumption to confirm in the official docs before any live use.
+        body["images"] = [{"image_url": "data:image/png;base64," + base64.b64encode(source_png).decode()}]
+    assert set(body) <= ALLOWED_IMAGE_FIELDS
+    return body
+
+
+def request_key(kind: str, mode: str, endpoint: str, body: dict, spec: dict) -> str:
+    src = spec.get("source") or {}
+    ident = {"kind": kind, "mode": mode, "endpoint": endpoint, "target": spec["target"],
+             "target_version": spec["target_version"], "source_id": src.get("id"),
+             "source_sha256": src.get("sha256"),
+             "body": {k: v for k, v in body.items() if k not in ("images",)}}
+    return hashlib.sha256(json.dumps(ident, sort_keys=True).encode()).hexdigest()
+
+
+def _endpoint(kind: str) -> str:
+    if kind not in ("generate", "edit"):
+        raise NoSafeBound(f"Unknown image job kind {kind}.")
+    return GEN if kind == "generate" else EDIT
+
+
+def _prepare(kind: str, mode: str, specs: list[dict], model: str, quality: str):
+    endpoint = _endpoint(kind)
+    prepared = []
+    for spec in specs:
+        body = image_body(kind, model, spec["prompt"], quality, (spec.get("source") or {}).get("png"))
+        n_img = len(body.get("images") or [])
+        prepared.append({"spec": spec, "body": body, "key": request_key(kind, mode, endpoint, body, spec),
+                         "authorised": ai_budget.authorise_image(model, mode, endpoint, body, n_img),
+                         "estimate": ai_budget.estimate_image(model, mode, endpoint, body, n_img)})
+    return endpoint, prepared
+
+
+def _open_job(c, kind: str, mode: str, endpoint: str, model: str, prepared: list[dict], envelope: str,
+              purpose: str, settings: dict, label: str) -> tuple[str, list[dict]]:
+    """Inside one ledger transaction: refuse duplicates, reserve every item, record the job."""
+    if len({p["key"] for p in prepared}) != len(prepared):
+        raise Duplicate("The same request appears twice in this batch; it is not paid for twice.")
+    for p in prepared:
+        if c.execute("SELECT 1 FROM ai_job_items WHERE request_key=? AND status != 'released'", (p["key"],)).fetchone():
+            raise Duplicate("This exact request was already made (or is still open); it is not paid for twice.")
+    job_id = uuid.uuid4().hex
+    ts = ai_budget._iso()
+    c.execute("INSERT INTO ai_jobs(id, kind, mode, endpoint, model, status, created_at, updated_at) "
+              "VALUES (?,?,?,?,?,?,?,?)", (job_id, kind, mode, endpoint, model, "submitting", ts, ts))
+    items = []
+    for p in prepared:
+        sid = ai_budget.reserve(c, envelope, purpose, p["authorised"], f"{kind}/{mode} {label}".strip(),
+                                p["estimate"], settings)
+        iid = uuid.uuid4().hex
+        c.execute("INSERT INTO ai_job_items(id, job_id, custom_id, request_key, spend_id, target, target_version, "
+                  "status, body, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (iid, job_id, iid, p["key"], sid, p["spec"]["target"], p["spec"]["target_version"], "reserved",
+                   json.dumps(p["body"], sort_keys=True), ts, ts))
+        items.append({"id": iid, "custom_id": iid, "spend_id": sid, "body": p["body"]})
+    return job_id, items
+
+
+def _set_job(c, job_id: str, **fields) -> None:
+    fields["updated_at"] = ai_budget._iso()
+    c.execute(f"UPDATE ai_jobs SET {', '.join(k + '=?' for k in fields)} WHERE id=?", [*fields.values(), job_id])
+
+
+def _set_item(c, item_id: str, status: str, note: str = "") -> None:
+    c.execute("UPDATE ai_job_items SET status=?, note=TRIM(note || ' ' || ?), updated_at=? WHERE id=?",
+              (status, note, ai_budget._iso(), item_id))
+
+
+def _release_job(job_id: str, reason: str, freeze: bool = False) -> None:
+    with ai_budget.tx() as c:
+        for it in c.execute("SELECT id, spend_id FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall():
+            ai_budget.release(c, it["spend_id"], reason)
+            _set_item(c, it["id"], "released", reason)
+        _set_job(c, job_id, status="refused", note=reason)
+        if freeze:
+            ai_budget.freeze(c, f"OpenAI refused for spending reasons: {reason}")
+
+
+def _unresolve_job(job_id: str, reason: str, status: str = "unknown", item_status: str = "unresolved") -> None:
+    with ai_budget.tx() as c:
+        if status == "lost" and c.execute("SELECT batch_id FROM ai_jobs WHERE id=?", (job_id,)).fetchone()[0]:
+            return                       # the submitter saved a confirmed batch id meanwhile: not lost
+        for it in c.execute("SELECT id, spend_id, status FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall():
+            if it["status"] in ("reserved", "submitted"):
+                ai_budget.mark_unresolved(c, it["spend_id"], reason)
+                _set_item(c, it["id"], item_status, reason)
+        _set_job(c, job_id, status=status, note=reason)
+
+
+def _dispatch_allowed(job_id: str) -> str | None:
+    """Checked immediately before anything billable is sent: the current spend switch, the freeze,
+    and that no one has meanwhile treated this job as lost. Returns a reason to stop, or None."""
+    if not db.get_settings().get("openai_enabled"):
+        return "new OpenAI spending was switched off before sending"
+    c = ai_budget.read()
+    try:
+        f = ai_budget.frozen(c)
+        st = c.execute("SELECT status FROM ai_jobs WHERE id=?", (job_id,)).fetchone()[0]
+    finally:
+        c.close()
+    if f:
+        return f"spending was frozen before sending: {f.get('reason')}"
+    if st != "submitting":
+        return f"the job was marked {st} before sending"
+    return None
+
+
+def _freeze_for(e: Exception, where: str) -> None:
+    if getattr(e, "freeze", False):
+        with ai_budget.tx() as c:
+            ai_budget.freeze(c, f"OpenAI reported a spend limit during {where} ({e.code}); amounts kept")
+
+
+# ---------------------------------------------------------------- Batch
+
+def submit_batch(kind: str, specs: list[dict], *, envelope: str, settings: dict, transport=None,
+                 model: str = BATCH_IMAGE_MODEL, quality: str = "medium", label: str = "") -> dict:
+    """Reserve and submit one Batch of generations or of edits (never mixed)."""
+    try:
+        client = openai_api.Client(settings, transport)          # refused before anything is reserved
+        endpoint, prepared = _prepare(kind, "batch", specs, model, quality)
+        with ai_budget.tx() as c:
+            job_id, items = _open_job(c, kind, "batch", endpoint, model, prepared, envelope, "image", settings, label)
+    except (LiveRefused, NoSafeBound, BudgetRefused, Duplicate) as e:
+        return _fallback(_code(e), getattr(e, "message", str(e)))
+    _checkpoint("after_reserve")
+    lines = [{"custom_id": it["custom_id"], "method": "POST", "url": endpoint, "body": it["body"]} for it in items]
+    try:
+        f = client.upload_batch_file(openai_api.jsonl(lines))
+    except ApiError as e:            # no batch exists, so nothing can have run
+        _release_job(job_id, f"input upload failed ({e.code}); nothing ran", freeze=e.freeze)
+        return _fallback(e.code, e.message) | {"job_id": job_id}
+    with ai_budget.tx() as c:
+        _set_job(c, job_id, input_file_id=f["id"])
+    _checkpoint("before_create")
+    stop = _dispatch_allowed(job_id)
+    if stop:                                                      # never dispatched: safe to release
+        _release_job(job_id, stop + "; nothing was sent")
+        return _fallback("stopped", stop) | {"job_id": job_id}
+    try:
+        b = client.create_batch(f["id"], endpoint, {"local_job": job_id})
+    except ApiError as e:
+        if e.refused:
+            _release_job(job_id, f"batch creation refused ({e.code}); nothing ran", freeze=e.freeze)
+            return _fallback(e.code, e.message) | {"job_id": job_id}
+        with ai_budget.tx() as c:                                 # may exist: found later by metadata
+            _set_job(c, job_id, note=f"creation answer lost ({e.code}); resume will look it up")
+        return _fallback(e.code, "The batch may have started; it is kept reserved and checked on resume.") | {"job_id": job_id}
+    with ai_budget.tx() as c:
+        _mark_submitted(c, job_id, b["id"])
+    return {"ok": True, "job_id": job_id, "batch_id": b["id"], "items": [i["id"] for i in items]}
+
+
+def _mark_submitted(c, job_id: str, batch_id: str) -> None:
+    """Records a confirmed batch id. Items of a job that was meanwhile treated as lost are revived
+    (their unresolved amount becomes submitted again, counted once); an amount the family has
+    already reconciled by hand is left exactly as reconciled."""
+    _set_job(c, job_id, status="submitted", batch_id=batch_id)
+    for it in c.execute("SELECT id, spend_id, status FROM ai_job_items WHERE job_id=? AND status IN ('reserved','lost')",
+                        (job_id,)).fetchall():
+        if it["status"] == "reserved":
+            ai_budget.mark_submitted(c, it["spend_id"])
+        else:
+            ai_budget.revive(c, it["spend_id"], f"batch id {batch_id} confirmed")
+        _set_item(c, it["id"], "submitted", "revived" if it["status"] == "lost" else "")
+
+
+def _job(job_id: str) -> dict:
+    c = ai_budget.read()
+    try:
+        j = c.execute("SELECT * FROM ai_jobs WHERE id=?", (job_id,)).fetchone()
+        if not j:
+            raise KeyError(job_id)
+        out = dict(j)
+        out["items"] = [dict(r) for r in c.execute("SELECT * FROM ai_job_items WHERE job_id=? ORDER BY rowid", (job_id,))]
+        return out
+    finally:
+        c.close()
+
+
+def jobs(open_only: bool = False) -> list[dict]:
+    c = ai_budget.read()
+    try:
+        sql = "SELECT id FROM ai_jobs" + (" WHERE status NOT IN ('done','refused')" if open_only else "") + \
+              " ORDER BY created_at"
+        ids = [r[0] for r in c.execute(sql)]
+    finally:
+        c.close()
+    return [_job(i) for i in ids]
+
+
+def _saved_file(job_id: str, name: str, client, file_id: str | None) -> bytes | None:
+    """The output or error file, kept in trial storage after the first download, so an import
+    after a restart reads the local copy (no second download, no second charge)."""
+    if not file_id:
+        return None
+    p = ai_trial.jobs_dir() / job_id / name
+    if p.exists():
+        return p.read_bytes()
+    data = client.file_content(file_id)
+    ai_trial.atomic_write(p, data)
+    return data
+
+
+def _lines(data: bytes | None) -> dict[str, dict]:
+    out = {}
+    for ln in (data or b"").decode("utf-8", "replace").splitlines():
+        try:
+            j = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(j, dict) and j.get("custom_id"):
+            out[j["custom_id"]] = j
+    return out
+
+
+def _settle_line(job: dict, item: dict, body: dict) -> None:
+    """Money first, independently of the picture."""
+    if job["endpoint"] == "/v1/responses":
+        cost = ai_budget.actual_text(job["model"], job["mode"], body.get("usage"))
+    else:
+        n_images = len(json.loads(item["body"]).get("images") or []) if item.get("body") else 0
+        cost = ai_budget.actual_image(job["model"], job["mode"], body.get("usage"), n_images)
+    with ai_budget.tx() as c:
+        cur = c.execute("SELECT status FROM ai_job_items WHERE id=?", (item["id"],)).fetchone()["status"]
+        if cur not in ("reserved", "submitted"):
+            return                                                  # already settled or recorded
+        spend = c.execute("SELECT state FROM ai_spend WHERE id=?", (item["spend_id"],)).fetchone()["state"]
+        if spend in ("settled", "released"):                        # the family reconciled it by hand
+            _set_item(c, item["id"], "settled", f"cost already reconciled by the family ({spend}); not settled again")
+            return
+        if cost is None:
+            ai_budget.mark_unresolved(c, item["spend_id"], "usage missing, impossible or inconsistent; "
+                                                           "reconcile from OpenAI usage")
+            _set_item(c, item["id"], "unresolved", "unreliable usage: reconcile")
+        else:
+            ai_budget.settle(c, item["spend_id"], cost, body.get("usage"))
+            _set_item(c, item["id"], "settled")
+
+
+def _import_picture(job: dict, item: dict, body: dict) -> None:
+    c = ai_budget.read()
+    try:
+        cur = c.execute("SELECT status FROM ai_job_items WHERE id=?", (item["id"],)).fetchone()["status"]
+        has = c.execute("SELECT 1 FROM ai_trial_results WHERE item_id=?", (item["id"],)).fetchone()
+    finally:
+        c.close()
+    if cur in ("imported", "unusable", "released") or has:
+        return
+    if job["endpoint"] == "/v1/responses":
+        from . import ai_copy
+        return ai_copy.import_draft(job, item, body)
+    try:
+        png = ai_trial.decode_picture(((body.get("data") or [{}])[0]).get("b64_json"))
+    except ValueError as e:
+        with ai_budget.tx() as c:
+            _set_item(c, item["id"], "unusable", str(e))           # still counted: it was billed
+        return
+    rel = ai_trial.save_picture(item["id"], png)
+    with ai_budget.tx() as c:
+        ai_trial.record(c, item, job["kind"], job["mode"], job["model"], rel)
+        if c.execute("SELECT status FROM ai_job_items WHERE id=?", (item["id"],)).fetchone()["status"] == "settled":
+            _set_item(c, item["id"], "imported")
+        else:
+            _set_item(c, item["id"], "imported", "picture kept; cost still to reconcile")
+
+
+def _line_spend_limit(line: dict) -> bool:
+    # HTTP failures carry their error in the response body, including in the error file.
+    response = line.get("response")
+    body = response.get("body") if isinstance(response, dict) else None
+    return (openai_api.is_spend_limit(line.get("error"))
+            or (isinstance(body, dict) and openai_api.is_spend_limit(body.get("error"))))
+
+
+def _apply_files(job: dict, out: dict[str, dict], err: dict[str, dict]) -> None:
+    if any(_line_spend_limit(line) for records in (out, err) for line in records.values()):
+        with ai_budget.tx() as c:
+            ai_budget.freeze(c, "a batch record reported a spend limit; amounts kept")
+    for item in job["items"]:
+        if item["status"] in ITEM_DONE:
+            continue
+        cid = item["custom_id"]
+        if cid in out:
+            resp = out[cid].get("response") or {}
+            body = resp.get("body") or {}
+            if resp.get("status_code") == 200:
+                _settle_line(job, item, body)
+                _checkpoint("after_settle")
+                _import_picture(job, item, body)
+            else:
+                with ai_budget.tx() as c:
+                    ai_budget.mark_unresolved(c, item["spend_id"], f"line ended with {resp.get('status_code')}; may be billed")
+                    _set_item(c, item["id"], "unresolved", "line error after running")
+        elif cid in err and ((err[cid].get("error") or {}).get("code") in ("batch_expired", "batch_cancelled")):
+            with ai_budget.tx() as c:
+                ai_budget.release(c, item["spend_id"], f"{err[cid]['error']['code']}: never run")
+                _set_item(c, item["id"], "released", err[cid]["error"]["code"])
+        else:
+            e = (err.get(cid) or {}).get("error")
+            with ai_budget.tx() as c:
+                ai_budget.mark_unresolved(c, item["spend_id"], "outcome not confirmed; reconcile")
+                _set_item(c, item["id"], "unresolved", "error line" if e else "missing from output and error files")
+
+
+def _finish_job(jid: str, note: str) -> None:
+    if all(i["status"] in ITEM_DONE for i in _job(jid)["items"]):
+        with ai_budget.tx() as c:
+            _set_job(c, jid, status="done", note=note)
+
+
+def resume(job_id: str | None = None, *, settings: dict | None = None, transport=None) -> list[dict]:
+    """Check open jobs and import finished work. Needs no budget, so it also runs while new spending
+    is disabled or frozen. Never submits or retries anything."""
+    report = []
+    try:
+        client = openai_api.Client(settings, transport)
+    except LiveRefused as e:
+        return [{"job_id": job_id, "state": "not_checked", "reason": str(e)}]
+    for job in ([_job(job_id)] if job_id else jobs(open_only=True)):
+        report.append(_resume_one(job, client))
+    return report
+
+
+def _resume_one(job: dict, client) -> dict:
+    jid = job["id"]
+    if job["status"] in ("done", "refused"):
+        return {"job_id": jid, "state": job["status"]}
+    if job["mode"] == "standard":
+        if job["status"] == "submitting":     # the laptop stopped while waiting: no way to look it up
+            _unresolve_job(jid, "standard request interrupted; reconcile from OpenAI usage", "unknown")
+        elif job["status"] == "submitted":    # answered and kept, but not finished before a restart
+            p = ai_trial.jobs_dir() / jid / "output.jsonl"
+            _apply_files(job, _lines(p.read_bytes() if p.exists() else None), {})
+            _finish_job(jid, "standard")
+        return {"job_id": jid, "state": _job(jid)["status"],
+                "items": {i["id"]: i["status"] for i in _job(jid)["items"]}}
+    if not job["batch_id"]:
+        try:
+            found = [b for b in client.list_batches() if (b.get("metadata") or {}).get("local_job") == jid]
+        except ApiError as e:
+            _freeze_for(e, "listing")
+            return {"job_id": jid, "state": "not_checked", "reason": f"listing refused ({e.code}); reservations kept"}
+        if not found:
+            _unresolve_job(jid, "batch id lost and not found by metadata; reconcile", "lost", "lost")
+            return {"job_id": jid, "state": _job(jid)["status"]}
+        with ai_budget.tx() as c:
+            _mark_submitted(c, jid, found[0]["id"])
+        job = _job(jid)
+    try:
+        b = client.get_batch(job["batch_id"])
+    except ApiError as e:
+        _freeze_for(e, "retrieval")
+        return {"job_id": jid, "state": "not_checked", "reason": f"retrieval refused ({e.code}); reservations kept"}
+    if b.get("status") not in TERMINAL_BATCH:
+        return {"job_id": jid, "state": b.get("status"), "reason": "still running; the app uses local designs meanwhile"}
+    if b["status"] == "failed":
+        _release_job(jid, "batch failed validation; nothing ran")
+        return {"job_id": jid, "state": "refused"}
+    try:
+        out = _lines(_saved_file(jid, "output.jsonl", client, b.get("output_file_id")))
+        err = _lines(_saved_file(jid, "errors.jsonl", client, b.get("error_file_id")))
+    except ApiError as e:
+        _freeze_for(e, "file retrieval")
+        return {"job_id": jid, "state": "not_checked", "reason": f"file retrieval refused ({e.code}); reservations kept"}
+    with ai_budget.tx() as c:
+        _set_job(c, jid, output_file_id=b.get("output_file_id"), error_file_id=b.get("error_file_id"))
+    _apply_files(_job(jid), out, err)
+    _finish_job(jid, f"batch {b['status']}")
+    return {"job_id": jid, "state": _job(jid)["status"], "batch": b["status"],
+            "items": {i["id"]: i["status"] for i in _job(jid)["items"]}}
+
+
+def cancel(job_id: str, *, settings: dict | None = None, transport=None) -> dict:
+    """Asks OpenAI to stop a batch. Completed lines are still billed and imported on resume."""
+    job = _job(job_id)
+    if not job.get("batch_id"):
+        return {"job_id": job_id, "state": job["status"], "reason": "no batch id yet; resume looks it up first"}
+    try:
+        b = openai_api.Client(settings, transport).cancel_batch(job["batch_id"])
+    except (LiveRefused, ApiError) as e:
+        _freeze_for(e, "cancellation")
+        return {"job_id": job_id, "state": job["status"], "reason": str(e)}
+    return {"job_id": job_id, "state": b.get("status")}
+
+
+# ---------------------------------------------------------------- standard (synchronous)
+
+def run_standard_request(*, kind: str, endpoint: str, model: str, body: dict, spec: dict, authorised: int,
+                         estimate: int, purpose: str, envelope: str, settings: dict, transport=None,
+                         label: str = "") -> tuple[dict, dict | None]:
+    """Reserve, send once, then settle from usage. Returns (result, response body or None)."""
+    try:
+        client = openai_api.Client(settings, transport)
+        key = request_key(kind, "standard", endpoint, body, spec)
+        prepared = [{"spec": spec, "body": body, "key": key, "authorised": authorised, "estimate": estimate}]
+        with ai_budget.tx() as c:
+            job_id, items = _open_job(c, kind, "standard", endpoint, model, prepared, envelope, purpose, settings, label)
+    except (LiveRefused, NoSafeBound, BudgetRefused, Duplicate) as e:
+        return _fallback(_code(e), getattr(e, "message", str(e))), None
+    item = items[0]
+    _checkpoint("after_reserve")
+    stop = _dispatch_allowed(job_id)
+    if stop:                                                      # never dispatched: safe to release
+        _release_job(job_id, stop + "; nothing was sent")
+        return _fallback("stopped", stop) | {"job_id": job_id, "item_id": item["id"]}, None
+    try:
+        if endpoint == "/v1/responses":
+            resp = client.response(body)
+        else:
+            resp = client.image(endpoint, body)
+    except ApiError as e:
+        if e.refused:
+            _release_job(job_id, f"refused ({e.code}); nothing ran", freeze=e.freeze)
+        else:
+            _unresolve_job(job_id, f"no answer ({e.code}); may be billed; reconcile")
+        return _fallback(e.code, e.message) | {"job_id": job_id, "item_id": item["id"]}, None
+    # keep the answer before anything else, so a restart can finish without asking again
+    ai_trial.atomic_write(ai_trial.jobs_dir() / job_id / "output.jsonl", openai_api.jsonl(
+        [{"custom_id": item["custom_id"], "response": {"status_code": 200, "body": resp}}]))
+    with ai_budget.tx() as c:
+        _mark_submitted(c, job_id, "standard")
+    return {"ok": True, "job_id": job_id, "item_id": item["id"]}, resp
+
+
+def submit_standard(kind: str, spec: dict, *, envelope: str, settings: dict, transport=None,
+                    model: str = BATCH_IMAGE_MODEL, quality: str = "medium", label: str = "") -> dict:
+    """One standard image request: for a deliberate comparison or justified urgency only."""
+    try:
+        endpoint, prepared = _prepare(kind, "standard", [spec], model, quality)
+    except NoSafeBound as e:
+        return _fallback("no_bound", str(e))
+    p = prepared[0]
+    res, body = run_standard_request(kind=kind, endpoint=endpoint, model=model, body=p["body"], spec=spec,
+                                     authorised=p["authorised"], estimate=p["estimate"], purpose="image",
+                                     envelope=envelope, settings=settings, transport=transport, label=label)
+    if body is None:
+        return res
+    return _complete_standard(res, body)
+
+
+def _complete_standard(res: dict, body: dict) -> dict:
+    job = _job(res["job_id"])
+    item = job["items"][0]
+    _settle_line(job, item, body)
+    _checkpoint("after_settle")
+    _import_picture(job, item, body)
+    _finish_job(job["id"], "standard")
+    res["status"] = _job(job["id"])["items"][0]["status"]
+    return res
+
+
+def item_cost_state(item_id: str) -> dict:
+    c = ai_budget.read()
+    try:
+        r = c.execute("SELECT s.* FROM ai_spend s JOIN ai_job_items i ON i.spend_id=s.id WHERE i.id=?", (item_id,)).fetchone()
+        return dict(r) if r else {}
+    finally:
+        c.close()
+
+
+__all__ = ["submit_batch", "submit_standard", "resume", "cancel", "jobs", "image_body", "request_key",
+           "Duplicate", "config"]

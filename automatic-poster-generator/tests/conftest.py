@@ -3,6 +3,7 @@ network access: news feeds and Cloudflare are replaced by httpx MockTransports."
 from __future__ import annotations
 
 import io
+import socket
 from email.utils import format_datetime
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +13,7 @@ from PIL import Image
 
 from app import auth, config, db
 from app.news import service
-from app.providers import images
+from app.providers import images, openai_api
 
 
 def _no_network(request: httpx.Request) -> httpx.Response:
@@ -34,6 +35,19 @@ def isolated(tmp_path, monkeypatch):
     images._inflight.clear()
     monkeypatch.setattr(service, "TRANSPORT", httpx.MockTransport(_no_network))
     monkeypatch.setattr(images, "TRANSPORT", httpx.MockTransport(_no_network))
+    # Milestone 1A: OpenAI is mock-only. Trial data in its own temporary folder, no key, no live
+    # switch, and any attempt to even resolve an OpenAI host fails the test.
+    monkeypatch.setenv("GEP_AI_TRIAL_DIR", str(tmp_path / "ai-trial"))
+    for var in ("GEP_OPENAI_LIVE", "GEP_OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(openai_api, "TRANSPORT", httpx.MockTransport(_no_network))
+    real_getaddrinfo = socket.getaddrinfo
+
+    def guarded(host, *a, **k):
+        if "openai" in str(host).lower():
+            raise AssertionError(f"Unexpected OpenAI network lookup in a test: {host}")
+        return real_getaddrinfo(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", guarded)
     yield tmp_path
     db.reset_connection()
 

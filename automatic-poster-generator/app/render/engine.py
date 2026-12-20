@@ -7,6 +7,7 @@ user sees is exactly what is downloaded.
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import re
 import threading
@@ -280,6 +281,12 @@ def cover(im: Image.Image, size, focus=(0.5, 0.5)) -> Image.Image:
     return ImageOps.fit(im.convert("RGB"), (int(size[0]), int(size[1])), Image.LANCZOS, centering=focus)
 
 
+# Milestone 1A: the picture for a {"kind": "trial"} background, set only while
+# app.ai_trial.render_trial draws into the isolated trial folder. Anywhere else such a background
+# is refused (drawn background plus a blocking "trial_background" warning).
+TRIAL_IMAGE: contextvars.ContextVar = contextvars.ContextVar("TRIAL_IMAGE", default=None)
+
+
 def background_image(ctx: Ctx, size) -> Image.Image:
     bg = ctx.comp.get("background") or {}
     focus = tuple(bg.get("focus") or (0.5, 0.5))
@@ -293,6 +300,11 @@ def background_image(ctx: Ctx, size) -> Image.Image:
             ctx.used_photo = meta
             return _maybe_under(ctx, im, size, focus)
         ctx.warn("missing_background", "The chosen photo could not be found, so a drawn background is used.")
+    if bg.get("kind") == "trial":
+        im = TRIAL_IMAGE.get()
+        if im is not None:                 # only inside app.ai_trial.render_trial
+            return _maybe_under(ctx, im, size, focus)
+        ctx.warn("trial_background", "A trial picture can never be used in a real post, so a drawn background is used.")
     if bg.get("kind") == "asset" and bg.get("asset_id"):
         im = storage.load_asset_image(bg["asset_id"])
         if im is not None:
@@ -371,6 +383,8 @@ def vertical_fade(size, top_alpha: int, bottom_alpha: int, color) -> Image.Image
 
 def is_photo(ctx: Ctx) -> bool:
     bg = ctx.comp.get("background") or {}
+    if bg.get("kind") == "trial":
+        return TRIAL_IMAGE.get() is not None
     return bg.get("kind") in ("photo", "asset") and bool(bg.get("photo_id") or bg.get("asset_id"))
 
 

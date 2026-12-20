@@ -143,7 +143,8 @@ def put_settings(request: Request, body: dict = Body(...)):
                     "onboarding_done", "audience_notes", "customer_questions", "preferred_areas", "export_format",
                     "signature_palettes", "orn", "whatsapp", "google_review_url", "show_whatsapp_qr"}
     admin_keys = {"news_fresh_days", "news_timeout_seconds", "ai_daily_cap", "ai_max_per_action", "ai_auto_generate",
-                  "ranking_weights", "news_sources_enabled", "use_bundled_logo"}
+                  "ranking_weights", "news_sources_enabled", "use_bundled_logo",
+                  "openai_enabled"}   # 1A: laptop-only switch for NEW OpenAI spending (reconciling still works)
     vals = {}
     for k, v in body.items():
         if k in allowed_keys or (k in admin_keys and auth.is_local(request)):
@@ -152,6 +153,8 @@ def put_settings(request: Request, body: dict = Body(...)):
             vals[k] = v
         elif k in admin_keys:
             err(403, "That setting can only be changed on the laptop.")
+    if "openai_enabled" in vals:
+        vals["openai_enabled"] = vals["openai_enabled"] is True
     if "ai_daily_cap" in vals:
         vals["ai_daily_cap"] = max(0, min(50, int(vals["ai_daily_cap"])))
     if "ai_max_per_action" in vals:

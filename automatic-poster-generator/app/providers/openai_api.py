@@ -1,0 +1,159 @@
+"""Milestone 1A: a small OpenAI HTTP client (Batch, Files, Images, Responses) for the laptop only.
+
+MOCK-ONLY. Authorised live spend is USD 0, so ``LIVE_AUTHORISED`` is False and every request that
+is not sent to an injected ``httpx.MockTransport`` is refused before any connection is made,
+whatever the key or switches say. A later, separately authorised pilot would change that
+constant in a reviewed commit; live work would then still need all of:
+  * the laptop setting ``openai_live`` = true,
+  * the environment variable ``GEP_OPENAI_LIVE=1``,
+  * a project key (secrets.load_openai_key), and
+  * not phone mode.
+
+Error meaning for spending (callers decide what to do with the reservation):
+  * ``refused``   a definite rejection (400/401/403/404/422, or an explicit spend-limit or
+                  quota signal) of a *create* request: it never ran, not billed.
+  * ``ambiguous`` everything else, including 408, 409, 425, generic 429 rate limits, 5xx,
+                  timeouts and dropped connections: it may have run, so it may be billed.
+  * ``freeze``    an explicit key, project or organisation spend-limit (or quota) signal, at
+                  submission or retrieval. A generic rate limit never freezes.
+A refusal while *reading* (retrieving a batch or a file) says nothing about billing.
+"""
+from __future__ import annotations
+
+import json
+import os
+
+import httpx
+
+from .. import config
+from . import secrets
+
+LIVE_AUTHORISED = False          # USD 0 authorised. Change only with the owner's written approval.
+BASE_URL = "https://api.openai.com"
+TRANSPORT: httpx.BaseTransport | None = None     # tests inject a MockTransport
+TIMEOUT = 60.0
+
+SPEND_LIMIT_CODES = {"api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
+                     "organization_spend_limit_exceeded", "insufficient_quota", "billing_hard_limit_reached"}
+
+
+DEFINITE_REJECTIONS = {400, 401, 403, 404, 422}
+
+
+def is_spend_limit(err) -> bool:
+    """An explicit key, project or organisation spend-limit (or quota) signal. A generic rate
+    limit is not one."""
+    if not isinstance(err, dict):
+        return False
+    return str(err.get("code")) in SPEND_LIMIT_CODES or str(err.get("type")) in SPEND_LIMIT_CODES
+
+
+class LiveRefused(Exception):
+    """No request was made: live OpenAI work is not allowed here."""
+
+
+class ApiError(Exception):
+    def __init__(self, code: str, message: str, status: int | None = None, *, refused: bool = False,
+                 ambiguous: bool = False, freeze: bool = False):
+        super().__init__(message)
+        self.code, self.message, self.status = code, message, status
+        self.refused, self.ambiguous, self.freeze = refused, ambiguous, freeze
+
+
+def live_gate(settings: dict | None) -> tuple[bool, str]:
+    if config.PHONE_MODE:
+        return False, "OpenAI is never used from the phone."
+    if not LIVE_AUTHORISED:
+        return False, "Live OpenAI work is not authorised (USD 0). Nothing was sent."
+    if not (settings or {}).get("openai_live"):
+        return False, "The laptop setting for live OpenAI work is off."
+    if os.environ.get("GEP_OPENAI_LIVE") != "1":
+        return False, "GEP_OPENAI_LIVE=1 is not set."
+    if not secrets.load_openai_key():
+        return False, "No OpenAI key is set up on this laptop."
+    return True, "Live"
+
+
+class Client:
+    def __init__(self, settings: dict | None = None, transport: httpx.BaseTransport | None = None):
+        t = transport if transport is not None else TRANSPORT
+        if config.PHONE_MODE:
+            raise LiveRefused("OpenAI is never used from the phone.")
+        self.mock = isinstance(t, httpx.MockTransport)
+        if not self.mock:
+            ok, why = live_gate(settings)
+            if not ok or not LIVE_AUTHORISED:       # belt and braces: fail closed
+                raise LiveRefused(why)
+        self.transport = t
+        self.key = "mock-key-not-a-secret" if self.mock else secrets.load_openai_key()
+
+    def _call(self, method: str, path: str, *, json_body=None, files=None, data=None, read: bool = False):
+        try:
+            with httpx.Client(base_url=BASE_URL, timeout=TIMEOUT, transport=self.transport) as c:
+                r = c.request(method, path, json=json_body, files=files, data=data,
+                              headers={"Authorization": f"Bearer {self.key}"})
+        except httpx.TimeoutException:
+            raise ApiError("timeout", "OpenAI did not answer in time.", ambiguous=True)
+        except httpx.TransportError:
+            raise ApiError("network", "The connection to OpenAI failed.", ambiguous=True)
+        if r.status_code >= 500:
+            raise ApiError("server", f"OpenAI server error {r.status_code}.", r.status_code, ambiguous=True)
+        if r.status_code >= 400:
+            try:
+                err = (r.json() or {}).get("error") or {}
+            except ValueError:
+                err = {}
+            code = str(err.get("code") or err.get("type") or f"http_{r.status_code}")
+            spend = is_spend_limit(err)
+            # Only a definite rejection proves the request never ran. Timeouts (408), conflicts,
+            # "too early", generic rate limits and anything else stay uncertain.
+            definite = spend or r.status_code in DEFINITE_REJECTIONS
+            raise ApiError(code, str(err.get("message") or f"OpenAI answered {r.status_code}."), r.status_code,
+                           refused=definite, ambiguous=not definite, freeze=spend)
+        if read:
+            return r.content
+        try:
+            return r.json()
+        except ValueError:
+            raise ApiError("bad_response", "OpenAI's answer could not be read.", r.status_code, ambiguous=True)
+
+    # ---- Batch and Files
+    def upload_batch_file(self, jsonl: bytes) -> dict:
+        return self._call("POST", "/v1/files", files={"file": ("batch.jsonl", jsonl, "application/jsonl")},
+                          data={"purpose": "batch"})
+
+    def create_batch(self, input_file_id: str, endpoint: str, metadata: dict) -> dict:
+        return self._call("POST", "/v1/batches", json_body={"input_file_id": input_file_id, "endpoint": endpoint,
+                                                            "completion_window": "24h", "metadata": metadata})
+
+    def get_batch(self, batch_id: str) -> dict:
+        return self._call("GET", f"/v1/batches/{batch_id}")
+
+    def cancel_batch(self, batch_id: str) -> dict:
+        return self._call("POST", f"/v1/batches/{batch_id}/cancel")
+
+    def list_batches(self, max_pages: int = 10) -> list[dict]:
+        """Read-only listing, used to find a batch whose id was lost (matched by metadata)."""
+        out, after = [], None
+        for _ in range(max_pages):
+            q = "/v1/batches?limit=100" + (f"&after={after}" if after else "")
+            page = self._call("GET", q)
+            out += page.get("data") or []
+            if not page.get("has_more") or not out:
+                break
+            after = out[-1].get("id")
+        return out
+
+    def file_content(self, file_id: str) -> bytes:
+        return self._call("GET", f"/v1/files/{file_id}/content", read=True)
+
+    # ---- standard (synchronous) requests
+    def image(self, endpoint: str, body: dict) -> dict:
+        return self._call("POST", endpoint, json_body=body)
+
+    def response(self, body: dict) -> dict:
+        return self._call("POST", "/v1/responses", json_body=body)
+
+
+def jsonl(lines: list[dict]) -> bytes:
+    return ("\n".join(json.dumps(x, ensure_ascii=False, sort_keys=True) for x in lines) + "\n").encode("utf-8")
