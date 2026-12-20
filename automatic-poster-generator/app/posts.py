@@ -621,6 +621,7 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
     review["render_version"] = engine.RENDER_VERSION
     review["export_files"] = _file_hashes(export_file)
     review["render_inputs"] = render_inputs_key(p)
+    review["contacts"] = contact_fingerprint(db.get_settings())
     review.pop("video", None)                     # a video belongs to one approved export
     db.update("posts", "id", pid, {"review": review, "status": "ready",
                                    "export_file": export_file, "updated_at": db.now_iso(),
@@ -704,8 +705,44 @@ LEGACY_NOTE = ("This picture was made before the contact footer was added to eve
                "was, but it is not offered for posting. Open “Check before posting” to make a new version.")
 MISSING_NOTE = "The saved picture isn't on this computer. Open “Check before posting” to make it again."
 MISSING_POSTED_NOTE = "The posted picture isn't on this computer, so it cannot be downloaded here."
+STALE_CONTACTS_NOTE = ("The company phone, email, website or WhatsApp number changed after this post was checked, "
+                       "so its picture and caption may show old details. Look at it again and approve it to make a "
+                       "new version.")
 CHANGED_NOTE = ("The saved picture was changed on this computer after it was checked. Open “Check before "
                 "posting” to make it again.")
+
+
+def _norm_phone(v) -> str:
+    d = re.sub(r"\D", "", str(v or ""))
+    return d[2:] if d.startswith("00") else d
+
+
+def _norm_site(v) -> str:
+    w = str(v or "").strip().lower()
+    w = re.sub(r"^https?://", "", w)
+    w = re.sub(r"^www\.", "", w)
+    return w.rstrip("/")
+
+
+def contact_fingerprint(settings: dict) -> dict:
+    """The public contact details a customer would use, normalised so that a different way of
+    writing the same number or address is not a change."""
+    return {"phone": _norm_phone(settings.get("phone")), "email": str(settings.get("email") or "").strip().lower(),
+            "website": _norm_site(settings.get("website")), "whatsapp": engine.whatsapp_number(settings)}
+
+
+def contacts_stale(p: dict, settings: dict | None = None) -> bool:
+    """True when an unposted Ready post was checked with different public contact details."""
+    if p.get("status") != "ready":
+        return False
+    review = p.get("review") or {}
+    s = settings or db.get_settings()
+    if review.get("contacts") is not None:
+        return review["contacts"] != contact_fingerprint(s)
+    if review.get("render_inputs"):
+        # approved before contact fingerprints were stored: any change to what the picture shows counts
+        return review["render_inputs"] != render_inputs_key(p, s)
+    return False
 
 
 def needs_recheck(p: dict) -> bool:
@@ -726,6 +763,8 @@ def export_state(p: dict, verify: bool = False) -> tuple[str | None, str | None]
         return None, None
     if needs_recheck(p):
         return "needs_recheck", LEGACY_NOTE
+    if contacts_stale(p):
+        return "stale_contacts", STALE_CONTACTS_NOTE
     missing = MISSING_POSTED_NOTE if p["status"] == "posted" else MISSING_NOTE
     if not p.get("export_file"):
         return "missing", missing
@@ -901,6 +940,11 @@ def mark_posted(pid: str, posted_date: str | None) -> dict:
         raise NotReady("Please complete 'Check before posting' before marking as posted.")
     if needs_recheck(p):
         raise NotReady(LEGACY_NOTE)
+    if p["status"] == "ready" and config.PHONE_MODE:
+        # the phone holds no finished pictures: only a post whose complete files the laptop
+        # confirmed (for this exact version, at the last sync) can be marked as posted here
+        if not laptop_confirmed(p):
+            raise NotReady(PHONE_POSTED_NOTE)
     if p["status"] == "ready" and not config.PHONE_MODE:
         # only the checked, complete files can be the ones that were posted (the phone's own copy
         # never holds finished pictures, so it cannot check them; the laptop's files are checked here)
@@ -910,6 +954,19 @@ def mark_posted(pid: str, posted_date: str | None) -> dict:
     db.update("posts", "id", pid, {"status": "posted", "posted_date": d, "updated_at": db.now_iso(),
                                    "version": int(p["version"]) + 1})
     return get(pid)
+
+
+PHONE_POSTED_NOTE = ("The laptop has not confirmed this post's finished picture yet. Open the app on the laptop "
+                     "(or connect the phone to it) and mark it as posted there.")
+
+
+def laptop_confirmed(p: dict) -> bool:
+    """Phone side: did the laptop's last snapshot record complete, checked files for this version?"""
+    try:
+        row = db.one("SELECT version, state FROM laptop_exports WHERE post_id=?", (p["id"],))
+    except Exception:            # no snapshot information on this device
+        return False
+    return bool(row and row["state"] == "current" and int(row["version"]) == int(p["version"]))
 
 
 def unmark_posted(pid: str) -> dict:

@@ -322,6 +322,22 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
 
 # ------------------------------------------------------------ snapshot
 
+def _record_laptop_exports(dst: sqlite3.Connection) -> None:
+    """In the copy only: which Ready posts have complete, checked files on the laptop right now.
+    The phone allows "Mark as posted" only for those (same version), since it holds no pictures."""
+    from . import posts
+    dst.execute("DROP TABLE IF EXISTS laptop_exports")
+    dst.execute("CREATE TABLE laptop_exports (post_id TEXT PRIMARY KEY, version INTEGER, state TEXT)")
+    for p in posts.list_posts():
+        if p["status"] != "ready":
+            continue
+        try:
+            state = posts.export_state(p, verify=True)[0]
+        except Exception:
+            state = "missing"
+        dst.execute("INSERT INTO laptop_exports VALUES(?,?,?)", (p["id"], int(p["version"]), state or "missing"))
+
+
 def make_snapshot(have: dict[str, int] | None = None, budget: int | None = None) -> bytes:
     """Laptop side: database copy (without private parts) + pictures the phone lacks."""
     have = have or {}
@@ -337,6 +353,7 @@ def make_snapshot(have: dict[str, int] | None = None, budget: int | None = None)
             dst.execute(f"DELETE FROM settings WHERE key IN ({','.join('?' * len(PRIVATE_SETTING_KEYS))})",
                         sorted(PRIVATE_SETTING_KEYS))
             dst.execute("DROP TABLE IF EXISTS sync_log")
+            _record_laptop_exports(dst)
             dst.commit()
             dst.execute("VACUUM")
         finally:

@@ -5,7 +5,7 @@ Golden Era Properties. It works in the laptop's browser and on a phone on the sa
 
 * **Free to run.** No subscriptions, no OpenAI key, no paid services. The optional AI
   backgrounds use Cloudflare's free daily allowance and are off unless you set them up.
-* **News first.** "What should I post today?" checks Dubai property news sources first,
+* **News first.** "Prepare today’s posts" (Today tab) checks Dubai property news sources first,
   shows where each story came from and when it was published, and says plainly when news
   could not be checked. It never makes up facts or figures.
 * **Nothing is posted automatically.** You download the picture on the laptop and post
@@ -215,7 +215,7 @@ Checked when building the app on **9 December 2026**:
 
 How suggestions work:
 
-1. Pressing *What should I post today?* **always** checks the enabled sources first, with an
+1. Pressing *Prepare today’s posts* **always** checks the enabled sources first, with an
    8‑second limit per source and polite caching.
 2. Only stories about Dubai/UAE **and** property, infrastructure or the economy are kept.
    Stories older than 14 days are not shown as current; they are listed separately as older.

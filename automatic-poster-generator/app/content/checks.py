@@ -61,6 +61,7 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
             {"id": "old_contact", "text": "No old salesperson names, phone numbers or emails remain anywhere on the image."},
             {"id": "project_details", "text": "The developer name, project details, prices and offer text are unchanged and still clear."},
             {"id": "current_offer", "text": "This promotion is still current."},
+            {"id": "broker_lines", "text": "No broker-only lines remain (for example “Push your clients now” or agent commission), and any “last day” or deadline wording has a real date that has not passed."},
             {"id": "permission", "text": "We have permission to adapt and share this developer material."},
             {"id": "permit", "text": "The advert permit / QR code (if required) is correct for this revised advert and scans."},
         ]

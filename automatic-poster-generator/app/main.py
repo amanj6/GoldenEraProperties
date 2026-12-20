@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, trust
+from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
@@ -415,12 +415,108 @@ def _post_out(p: dict) -> dict:
     p = dict(p)
     p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
     p["has_video"] = posts.has_video(p)
-    state, note = posts.export_state(p)
+    state, note = posts.export_state(p, verify=p.get("kind") == "developer")   # deal files are always hash-checked
     p["needs_recheck"] = state == "needs_recheck"
     p["export_state"] = state
     p["ready_note"] = note
     p["thumb_v"] = posts.thumb_key(p)
+    p["family_hold"] = today.family_hold(p)
     return p
+
+
+# ------------------------------------------------------------------ Today
+
+def _today(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except today.TodayError as e:
+        err(400, str(e))
+
+
+@app.get("/api/today")
+def today_state():
+    return today.state()
+
+
+@app.post("/api/today/prepare")
+def today_prepare(body: dict = Body(default={})):
+    return _today(today.prepare, seed=body.get("seed"))
+
+
+@app.post("/api/today/new-day")
+def today_new_day():
+    return _today(today.start_new_day)
+
+
+@app.post("/api/today/resume")
+def today_resume():
+    return _today(today.resume_earlier)
+
+
+@app.post("/api/today/add/{pid}")
+def today_add(pid: str):
+    return _today(today.add_post, pid)
+
+
+@app.get("/api/today/items/{item_id}/thumb")
+def today_thumb(item_id: str):
+    b = _today(today.idea_thumb, item_id)
+    if b is None:
+        err(404, "Not found")
+    return Response(b, media_type="image/jpeg")
+
+
+@app.post("/api/today/items/{item_id}/open")
+def today_open(item_id: str):
+    return _today(today.open_item, item_id)
+
+
+@app.post("/api/today/items/{item_id}/decide")
+def today_decide(item_id: str, body: dict = Body(default={})):
+    return _today(today.decide, item_id, body.get("decision"), bool(body.get("seen_all")), body.get("confirmed"))
+
+
+@app.post("/api/today/cursor")
+def today_cursor(body: dict = Body(default={})):
+    return _today(today.set_cursor, int(body.get("cursor") or 0))
+
+
+@app.post("/api/today/approve")
+def today_approve(body: dict = Body(default={})):
+    return _today(today.approve, bool(body.get("acknowledged")), body.get("items"), body.get("retry"))
+
+
+@app.get("/api/family/held")
+def family_held():
+    return {"posts": today.family_list()}
+
+
+@app.post("/api/family/confirm/{pid}")
+def family_confirm(pid: str, body: dict = Body(default={})):
+    return _post_out(_today(today.family_confirm, pid, body.get("checked") or []))
+
+
+_PREVIEW_CACHE: dict = {}
+
+
+@app.get("/api/posts/{pid}/preview")
+def post_preview(pid: str, slide: int | None = None, w: int = 720):
+    """A review-size picture of a draft (or the saved picture of a Ready post), cached so that
+    opening the same post again does not draw it again."""
+    p = posts.get(pid)
+    if not p:
+        err(404, "Not found")
+    w = max(240, min(1080, int(w)))
+    key = (pid, posts.thumb_key(p), slide, w)
+    if key not in _PREVIEW_CACHE:
+        try:
+            jpg, _info = posts.preview_jpeg(p["composition"], w, slide)
+        except Exception as e:
+            err(400, f"Could not draw this post ({type(e).__name__}).")
+        if len(_PREVIEW_CACHE) > 60:
+            _PREVIEW_CACHE.clear()
+        _PREVIEW_CACHE[key] = jpg
+    return Response(_PREVIEW_CACHE[key], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/posts")
@@ -819,8 +915,35 @@ def dev_create(body: dict = Body(...)):
                       "composition": comp, "caption": caption,
                       "hashtags": ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"],
                       "source": {"asset_id": asset_id, "confirmations_at_upload": conf},
-                      "review": {"status": "needs_review", "label": "Check no old contact details remain"}})
+                      "review": {"status": "needs_review", "label": "Check no old contact details remain",
+                                 "needs_family": {"reason": DEV_FAMILY_NOTE, "at": db.now_iso()}}})
     return _post_out(p)
+
+
+DEV_FAMILY_NOTE = ("New developer deal: the family checks it first. The app cannot read the flyer, so someone "
+                   "must check for agent names, phone numbers or QR codes, broker-only lines, and the offer dates "
+                   "and permission.")
+
+
+@app.get("/api/developer/deals")
+def dev_deals():
+    """Developer deals for the Developer deals tab: waiting for the family, verified and ready to
+    use, and earlier (posted) deals. Newest first."""
+    out = {"held": [], "verified": [], "earlier": []}
+    for p in posts.list_posts():
+        if p.get("kind") != "developer":
+            continue
+        r = p.get("review") or {}
+        row = {"id": p["id"], "title": p.get("title"), "status": p["status"], "thumb_v": posts.thumb_key(p),
+               "updated_at": p.get("updated_at"), "reason": (r.get("needs_family") or {}).get("reason")}
+        if p["status"] == "posted":
+            out["earlier"].append(row)
+        elif today.family_hold(p):
+            row["reason"] = row["reason"] or DEV_FAMILY_NOTE
+            out["held"].append(row)
+        else:
+            out["verified"].append(row)
+    return out
 
 
 @app.get("/api/developer/{asset_id}/original")
