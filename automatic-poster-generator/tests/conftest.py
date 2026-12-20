@@ -41,6 +41,8 @@ def isolated(tmp_path, monkeypatch):
     for var in ("GEP_OPENAI_LIVE", "GEP_OPENAI_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(openai_api, "TRANSPORT", httpx.MockTransport(_no_network))
+    from app import ai_budget                       # synthetic ledgers may be created in tests only
+    monkeypatch.setattr(ai_budget, "AUTO_MOCK_LEDGER", True)
     real_getaddrinfo = socket.getaddrinfo
 
     def guarded(host, *a, **k):

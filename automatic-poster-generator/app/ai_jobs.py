@@ -21,6 +21,12 @@ Rules:
 * Resume, cancel and reconcile need no budget, so they work while spending is disabled or frozen.
 * Every failure to start paid work returns {"fallback": "local"}: the app keeps its approved photo
   or local design and Granddad never waits.
+* Live (Stage B1, never enabled in delivered code): only an exact request on the reviewed pilot
+  list (openai_api.PILOT_MANIFEST) may be reserved, one request per pilot batch and one open pilot
+  request at a time, checked inside the ledger transaction. Every live condition is checked again
+  before the upload, the batch creation and a standard request. A dispatch attempt is recorded
+  before sending; an attempted request never gets another paid attempt (even after a release,
+  expiry or cancellation), while a proven pre-send stop leaves it eligible.
 """
 from __future__ import annotations
 
@@ -73,6 +79,48 @@ def image_body(kind: str, model: str, prompt: str, quality: str, source_png: byt
     return body
 
 
+def payload_digest(body: dict) -> str:
+    """The exact request body, picture bytes included (an edit's data URL carries them)."""
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _pilot_check(c, kind: str, mode: str, endpoint: str, model: str, prepared: list[dict], envelope: str,
+                 purpose: str) -> None:
+    """Live only, inside the ledger transaction and before anything is reserved: the request must be
+    exactly one item of the reviewed pilot list, on this trusted ledger, with nothing else open."""
+    m = openai_api.PILOT_MANIFEST
+    if not openai_api.LIVE_AUTHORISED or not isinstance(m, dict) or not m.get("items"):
+        raise LiveRefused("There is no approved pilot request, so nothing may be sent.")
+    if ai_budget.verify_live(c) != m.get("identity"):
+        raise LiveRefused("The pilot approval belongs to another ledger or installation, so nothing may be sent.")
+    if envelope != "pilot":
+        raise BudgetRefused("pilot_only", "Live work uses only the pilot allowance.")
+    if len(prepared) != 1:
+        raise BudgetRefused("one_request", "A pilot batch carries exactly one approved request.")
+    p = prepared[0]
+    body, digest = p["body"], payload_digest(p["body"])
+    item = next((i for i in m["items"] if isinstance(i, dict) and i.get("payload_sha256") == digest
+                 and i.get("mode") == mode and i.get("endpoint") == endpoint), None)
+    if item is None:
+        raise BudgetRefused("not_approved", "This exact request is not on the approved pilot list.")
+    expect = {"envelope": envelope, "purpose": purpose, "kind": kind, "model": model}
+    if any(item.get(k) != v for k, v in expect.items()) or item.get("count") != 1 \
+            or int(body.get("n") or 1) != 1:
+        raise BudgetRefused("not_approved", "The request does not match its approval.")
+    png = (p["spec"].get("source") or {}).get("png")
+    if kind == "edit" and (not png or hashlib.sha256(png).hexdigest() != item.get("source_sha256")):
+        raise BudgetRefused("not_approved", "The source picture is not the approved one.")
+    cap = item.get("max_micro")
+    if not isinstance(cap, int) or isinstance(cap, bool) or p["authorised"] > cap:
+        raise BudgetRefused("above_approved", "The required reservation is above the approved maximum.")
+    if c.execute("SELECT 1 FROM ai_spend WHERE envelope='pilot' AND state IN ('reserved','submitted','unresolved')"
+                 ).fetchone():
+        raise BudgetRefused("pilot_busy", "Another pilot request is still open; reconcile it first.")
+    if c.execute("SELECT 1 FROM ai_events WHERE kind='dispatch_attempt' AND detail=?", (p["key"],)).fetchone():
+        raise BudgetRefused("already_attempted", "This approved request was already sent once; it never gets "
+                                                 "another paid attempt.")
+
+
 def request_key(kind: str, mode: str, endpoint: str, body: dict, spec: dict) -> str:
     src = spec.get("source") or {}
     ident = {"kind": kind, "mode": mode, "endpoint": endpoint, "target": spec["target"],
@@ -101,8 +149,10 @@ def _prepare(kind: str, mode: str, specs: list[dict], model: str, quality: str):
 
 
 def _open_job(c, kind: str, mode: str, endpoint: str, model: str, prepared: list[dict], envelope: str,
-              purpose: str, settings: dict, label: str) -> tuple[str, list[dict]]:
+              purpose: str, settings: dict, label: str, live: bool = False) -> tuple[str, list[dict]]:
     """Inside one ledger transaction: refuse duplicates, reserve every item, record the job."""
+    if live:
+        _pilot_check(c, kind, mode, endpoint, model, prepared, envelope, purpose)
     if len({p["key"] for p in prepared}) != len(prepared):
         raise Duplicate("The same request appears twice in this batch; it is not paid for twice.")
     for p in prepared:
@@ -156,10 +206,19 @@ def _unresolve_job(job_id: str, reason: str, status: str = "unknown", item_statu
         _set_job(c, job_id, status=status, note=reason)
 
 
+def _live_recheck(client) -> str | None:
+    """Every live condition again (switches, key, approval, trusted ledger); mocks skip it."""
+    if client is None or client.mock:
+        return None
+    ok, why = openai_api.live_gate(db.get_settings(), "dispatch")
+    return None if ok else f"a live condition changed before sending: {why}"
+
+
 def _dispatch_allowed(job_id: str) -> str | None:
     """Checked immediately before anything billable is sent: the current spend switch, the freeze,
     and that no one has meanwhile treated this job as lost. Returns a reason to stop, or None."""
-    if not db.get_settings().get("openai_enabled"):
+    settings = db.get_settings()
+    if not settings.get("openai_enabled"):
         return "new OpenAI spending was switched off before sending"
     c = ai_budget.read()
     try:
@@ -171,6 +230,18 @@ def _dispatch_allowed(job_id: str) -> str | None:
         return f"spending was frozen before sending: {f.get('reason')}"
     if st != "submitting":
         return f"the job was marked {st} before sending"
+    return None
+
+
+def _begin_dispatch(job_id: str, client) -> str | None:
+    """The last check before the billable send, then the attempt is recorded in the same ledger
+    transaction. After this point the request counts as attempted, whatever happens next."""
+    stop = _dispatch_allowed(job_id) or _live_recheck(client)
+    if stop:
+        return stop
+    with ai_budget.tx() as c:
+        for it in c.execute("SELECT request_key FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall():
+            ai_budget.event(c, "dispatch_attempt", None, it[0])
     return None
 
 
@@ -189,10 +260,15 @@ def submit_batch(kind: str, specs: list[dict], *, envelope: str, settings: dict,
         client = openai_api.Client(settings, transport)          # refused before anything is reserved
         endpoint, prepared = _prepare(kind, "batch", specs, model, quality)
         with ai_budget.tx() as c:
-            job_id, items = _open_job(c, kind, "batch", endpoint, model, prepared, envelope, "image", settings, label)
+            job_id, items = _open_job(c, kind, "batch", endpoint, model, prepared, envelope, "image", settings, label,
+                                      live=not client.mock)
     except (LiveRefused, NoSafeBound, BudgetRefused, Duplicate) as e:
         return _fallback(_code(e), getattr(e, "message", str(e)))
     _checkpoint("after_reserve")
+    stop = _dispatch_allowed(job_id) or _live_recheck(client)
+    if stop:                                                      # before the upload: nothing was sent
+        _release_job(job_id, stop + "; nothing was sent")
+        return _fallback("stopped", stop) | {"job_id": job_id}
     lines = [{"custom_id": it["custom_id"], "method": "POST", "url": endpoint, "body": it["body"]} for it in items]
     try:
         f = client.upload_batch_file(openai_api.jsonl(lines))
@@ -202,7 +278,7 @@ def submit_batch(kind: str, specs: list[dict], *, envelope: str, settings: dict,
     with ai_budget.tx() as c:
         _set_job(c, job_id, input_file_id=f["id"])
     _checkpoint("before_create")
-    stop = _dispatch_allowed(job_id)
+    stop = _begin_dispatch(job_id, client)
     if stop:                                                      # never dispatched: safe to release
         _release_job(job_id, stop + "; nothing was sent")
         return _fallback("stopped", stop) | {"job_id": job_id}
@@ -383,7 +459,7 @@ def resume(job_id: str | None = None, *, settings: dict | None = None, transport
     is disabled or frozen. Never submits or retries anything."""
     report = []
     try:
-        client = openai_api.Client(settings, transport)
+        client = openai_api.Client(settings, transport, purpose="recover")
     except LiveRefused as e:
         return [{"job_id": job_id, "state": "not_checked", "reason": str(e)}]
     for job in ([_job(job_id)] if job_id else jobs(open_only=True)):
@@ -446,7 +522,7 @@ def cancel(job_id: str, *, settings: dict | None = None, transport=None) -> dict
     if not job.get("batch_id"):
         return {"job_id": job_id, "state": job["status"], "reason": "no batch id yet; resume looks it up first"}
     try:
-        b = openai_api.Client(settings, transport).cancel_batch(job["batch_id"])
+        b = openai_api.Client(settings, transport, purpose="recover").cancel_batch(job["batch_id"])
     except (LiveRefused, ApiError) as e:
         _freeze_for(e, "cancellation")
         return {"job_id": job_id, "state": job["status"], "reason": str(e)}
@@ -461,15 +537,23 @@ def run_standard_request(*, kind: str, endpoint: str, model: str, body: dict, sp
     """Reserve, send once, then settle from usage. Returns (result, response body or None)."""
     try:
         client = openai_api.Client(settings, transport)
+        # The reservation is recomputed from the exact payload: a lower amount is never accepted.
+        if endpoint == "/v1/responses":
+            needed = ai_budget.authorise_text(model, body)
+        else:
+            needed = ai_budget.authorise_image(model, "standard", endpoint, body, len(body.get("images") or []))
+        if not isinstance(authorised, int) or isinstance(authorised, bool) or authorised < needed:
+            raise BudgetRefused("understated", "The reservation offered is below what this exact request needs.")
         key = request_key(kind, "standard", endpoint, body, spec)
         prepared = [{"spec": spec, "body": body, "key": key, "authorised": authorised, "estimate": estimate}]
         with ai_budget.tx() as c:
-            job_id, items = _open_job(c, kind, "standard", endpoint, model, prepared, envelope, purpose, settings, label)
+            job_id, items = _open_job(c, kind, "standard", endpoint, model, prepared, envelope, purpose, settings, label,
+                                      live=not client.mock)
     except (LiveRefused, NoSafeBound, BudgetRefused, Duplicate) as e:
         return _fallback(_code(e), getattr(e, "message", str(e))), None
     item = items[0]
     _checkpoint("after_reserve")
-    stop = _dispatch_allowed(job_id)
+    stop = _begin_dispatch(job_id, client)
     if stop:                                                      # never dispatched: safe to release
         _release_job(job_id, stop + "; nothing was sent")
         return _fallback("stopped", stop) | {"job_id": job_id, "item_id": item["id"]}, None

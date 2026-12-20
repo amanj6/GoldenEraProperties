@@ -11,6 +11,12 @@
     python scripts/openai_trial.py clear-freeze
     python scripts/openai_trial.py enable | disable      # new spending switch (openai_enabled)
     python scripts/openai_trial.py set-key | remove-key  # getpass; never in a browser or chat
+    python scripts/openai_trial.py live-on | live-off    # the laptop's live setting (openai_live)
+    python scripts/openai_trial.py preflight             # every live condition, offline; changes nothing
+    python scripts/openai_trial.py init-live-ledger first-time   # deliberate, once per installation
+
+Live work stays refused in code (LIVE_AUTHORISED = False, PILOT_MANIFEST = None): no switch, key
+or command here can enable it. A missing ledger is reported, never recreated.
 
 Every paid command here uses the PILOT envelope (USD 1 in total, for ever) and refuses when it is
 used up: it never falls back to the monthly envelope. Live work is refused in code (USD 0 is
@@ -102,6 +108,55 @@ def specs(kind: str) -> list[dict]:
     return [{"target": "trial:waterfront", "target_version": "v1", "prompt": PILOT_PROMPT}]
 
 
+CANDIDATES = (("batch-generation", "generate", "batch"), ("standard-generation", "generate", "standard"),
+              ("batch-edit", "edit", "batch"))
+
+
+def pilot_candidates() -> list[dict]:
+    """The four Stage A fixtures as a candidate list for a future, separately authorised pilot.
+    Only a reviewed subset may ever be put in openai_api.PILOT_MANIFEST (with the ledger identity)."""
+    import hashlib
+    out = []
+    for name, kind, mode in CANDIDATES:
+        ep, prep = ai_jobs._prepare(kind, mode, specs(kind), ai_jobs.BATCH_IMAGE_MODEL, "medium")
+        p = prep[0]
+        row = {"name": name, "envelope": "pilot", "purpose": "image", "kind": kind, "mode": mode, "endpoint": ep,
+               "model": ai_jobs.BATCH_IMAGE_MODEL, "payload_sha256": ai_jobs.payload_digest(p["body"]),
+               "count": 1, "max_micro": p["authorised"]}
+        if kind == "edit":
+            row["source_sha256"] = hashlib.sha256(synthetic_flyer()).hexdigest()
+        out.append(row)
+    body = ai_copy.request_body(FIXTURE_FACTS)
+    out.append({"name": "standard-copy", "envelope": "pilot", "purpose": "writing", "kind": "copy",
+                "mode": "standard", "endpoint": "/v1/responses", "model": ai_copy.MODEL,
+                "payload_sha256": ai_jobs.payload_digest(body), "count": 1,
+                "max_micro": ai_budget.authorise_text(ai_copy.MODEL, body)})
+    return out
+
+
+def cmd_preflight(s: dict) -> dict:
+    """Offline: reports every live condition. No network, and nothing is created or changed."""
+    from app.providers import openai_api
+    m = openai_api.PILOT_MANIFEST
+    led = ai_budget.ledger_state()
+    ok, why = openai_api.live_gate(s, "dispatch")
+    out = {"phone_mode": config.PHONE_MODE, "live_authorised_in_code": openai_api.LIVE_AUTHORISED,
+           "pilot_manifest": None if not isinstance(m, dict) else
+           {"id": m.get("id"), "items": [i.get("name") for i in m.get("items") or []]},
+           "ledger": led, "live_setting": bool(s.get("openai_live")),
+           "live_env": os.environ.get("GEP_OPENAI_LIVE") == "1",
+           "key_stored": bool(secrets.load_openai_key()) if not os.environ.get("GEP_OPENAI_API_KEY") else "environment key (refused)",
+           "spending_enabled": bool(s.get("openai_enabled")),
+           "dispatch_possible": ok, "reason": why}
+    if led["state"] == "ok":
+        st = ai_budget.status()
+        out.update({"frozen": st["frozen"], "pilot_used": ai_budget.usd(st["pilot"]),
+                    "pilot_left": ai_budget.usd(st["pilot_available"]), "month_committed": ai_budget.usd(st["committed"]),
+                    "open_pilot_items": sum(1 for r in st["recent"] if r["envelope"] == "pilot"
+                                            and r["state"] in ai_budget.OPEN)})
+    return out
+
+
 def cmd_plan() -> dict:
     """The pilot's authorised amounts (enforced) and typical estimates (information only)."""
     rows, total = [], 0
@@ -141,14 +196,46 @@ def main(argv=None) -> int:
     if args.actual_usd is not None and args.unbilled:
         print("Refused: give either --actual-usd or --unbilled, not both. Nothing was changed.", file=sys.stderr)
         return 2
+    if args.mock and cmd in ("live-on", "live-off", "init-live-ledger"):
+        print("Refused: live settings and the live ledger are never touched in mock mode.", file=sys.stderr)
+        return 2
+    if not args.mock and args.quality != "medium" and cmd in ("standard", "submit", "edit"):
+        print("Refused: the pilot requests are approved at medium quality only. Nothing was sent.", file=sys.stderr)
+        return 2
+    if args.mock:
+        ai_budget.AUTO_MOCK_LEDGER = True               # isolated folders were checked above
+    try:
+        return _run(cmd, args)
+    except ai_budget.BudgetRefused as e:
+        print(f"Refused: {e.message}", file=sys.stderr)
+        return 2
+
+
+def _run(cmd: str, args) -> int:
     s = db.get_settings()
     if cmd == "status":
         st = ai_budget.status()
         st.update({"enabled": bool(s.get("openai_enabled")), "live_setting": bool(s.get("openai_live")),
-                   "open_jobs": len(ai_jobs.jobs(open_only=True))})
+                   "open_jobs": len(ai_jobs.jobs(open_only=True)) if st["ledger"]["state"] == "ok"
+                   else "unknown: the ledger is not available"})
         _print(st)
     elif cmd == "plan":
-        _print(cmd_plan())
+        _print(cmd_plan() | {"candidates": [{k: (v[:12] + "…" if k.endswith("sha256") else v) for k, v in r.items()}
+                                            for r in pilot_candidates()]})
+    elif cmd == "preflight":
+        _print(cmd_preflight(s))
+    elif cmd in ("live-on", "live-off"):
+        if config.PHONE_MODE:
+            print("Refused: never on the phone.", file=sys.stderr)
+            return 2
+        db.set_settings({"openai_live": cmd == "live-on"})
+        print(f"The laptop's live setting is now {'on' if cmd == 'live-on' else 'off'}. Live work is still refused "
+              "in code unless a reviewed pilot approval exists.")
+    elif cmd == "init-live-ledger":
+        if args.arg != "first-time":
+            print("Refused: run 'init-live-ledger first-time' deliberately, once per installation.", file=sys.stderr)
+            return 2
+        _print(ai_budget.init_ledger("live"))
     elif cmd in ("enable", "disable"):
         db.set_settings({"openai_enabled": cmd == "enable"})
         print(f"New OpenAI spending is now {'allowed (within every limit)' if cmd == 'enable' else 'switched off'}.")

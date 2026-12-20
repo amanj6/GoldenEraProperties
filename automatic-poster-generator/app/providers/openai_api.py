@@ -2,12 +2,17 @@
 
 MOCK-ONLY. Authorised live spend is USD 0, so ``LIVE_AUTHORISED`` is False and every request that
 is not sent to an injected ``httpx.MockTransport`` is refused before any connection is made,
-whatever the key or switches say. A later, separately authorised pilot would change that
-constant in a reviewed commit; live work would then still need all of:
-  * the laptop setting ``openai_live`` = true,
-  * the environment variable ``GEP_OPENAI_LIVE=1``,
-  * a project key (secrets.load_openai_key), and
+whatever the key or switches say. There is no global unlock: a later, separately authorised
+pilot needs a reviewed commit that sets ``LIVE_AUTHORISED`` *and* ``PILOT_MANIFEST`` (the exact
+approved requests, bound to one trusted live ledger and installation). Live work then still
+needs all of:
+  * the laptop setting ``openai_live`` = true (``openai_trial.py live-on`` / ``live-off``),
+  * the environment variable ``GEP_OPENAI_LIVE=1`` (this shell only),
+  * the project key stored with ``set-key`` (an environment key is refused for live work),
+  * the trusted live ledger whose identity matches the manifest, and
   * not phone mode.
+A ``recover`` client (resume, cancel) may only look up, retrieve or cancel existing jobs; it can
+never upload, create a batch or send a request.
 
 Error meaning for spending (callers decide what to do with the reservation):
   * ``refused``   a definite rejection (400/401/403/404/422, or an explicit spend-limit or
@@ -29,12 +34,20 @@ from .. import config
 from . import secrets
 
 LIVE_AUTHORISED = False          # USD 0 authorised. Change only with the owner's written approval.
+# The exact approved pilot requests (B2 only, in a reviewed commit). None or an empty "items"
+# list means nothing may be sent. Shape:
+#   {"id": str, "identity": <ai_budget.verify_live() digest>, "items": [
+#       {"name", "envelope": "pilot", "purpose", "kind", "mode", "endpoint", "model",
+#        "payload_sha256", "source_sha256" (edits), "count": 1, "max_micro": int}, ...]}
+# Never put a key or a raw installation id here.
+PILOT_MANIFEST: dict | None = None
 BASE_URL = "https://api.openai.com"
 TRANSPORT: httpx.BaseTransport | None = None     # tests inject a MockTransport
 TIMEOUT = 60.0
 
 SPEND_LIMIT_CODES = {"api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
-                     "organization_spend_limit_exceeded", "insufficient_quota", "billing_hard_limit_reached"}
+                     "organization_spend_limit_exceeded", "insufficient_quota", "billing_hard_limit_reached",
+                     "credit_balance_exhausted", "organization_usage_limit_exceeded"}
 
 
 DEFINITE_REJECTIONS = {400, 401, 403, 404, 422}
@@ -60,7 +73,9 @@ class ApiError(Exception):
         self.refused, self.ambiguous, self.freeze = refused, ambiguous, freeze
 
 
-def live_gate(settings: dict | None) -> tuple[bool, str]:
+def live_gate(settings: dict | None, purpose: str = "dispatch") -> tuple[bool, str]:
+    """Every live condition, checked again before each upload, batch creation or request."""
+    from .. import ai_budget
     if config.PHONE_MODE:
         return False, "OpenAI is never used from the phone."
     if not LIVE_AUTHORISED:
@@ -69,19 +84,36 @@ def live_gate(settings: dict | None) -> tuple[bool, str]:
         return False, "The laptop setting for live OpenAI work is off."
     if os.environ.get("GEP_OPENAI_LIVE") != "1":
         return False, "GEP_OPENAI_LIVE=1 is not set."
+    if os.environ.get("GEP_OPENAI_API_KEY"):
+        return False, "A key in the environment is never used for live work; store it with set-key."
     if not secrets.load_openai_key():
         return False, "No OpenAI key is set up on this laptop."
+    m = PILOT_MANIFEST
+    if not isinstance(m, dict) or not m.get("identity"):
+        return False, "There is no reviewed pilot approval, so nothing may be sent."
+    if purpose == "dispatch" and not m.get("items"):
+        return False, "The approved pilot list is empty, so nothing may be sent."
+    try:
+        digest = ai_budget.verify_live()
+    except ai_budget.BudgetRefused as e:
+        return False, e.message
+    if digest != m.get("identity"):
+        return False, "The pilot approval belongs to another ledger or installation, so nothing may be sent."
     return True, "Live"
 
 
 class Client:
-    def __init__(self, settings: dict | None = None, transport: httpx.BaseTransport | None = None):
+    def __init__(self, settings: dict | None = None, transport: httpx.BaseTransport | None = None,
+                 purpose: str = "dispatch"):
         t = transport if transport is not None else TRANSPORT
         if config.PHONE_MODE:
             raise LiveRefused("OpenAI is never used from the phone.")
+        if purpose not in ("dispatch", "recover"):
+            raise LiveRefused("Unknown client purpose.")
+        self.purpose = purpose
         self.mock = isinstance(t, httpx.MockTransport)
         if not self.mock:
-            ok, why = live_gate(settings)
+            ok, why = live_gate(settings, purpose)
             if not ok or not LIVE_AUTHORISED:       # belt and braces: fail closed
                 raise LiveRefused(why)
         self.transport = t
@@ -117,12 +149,18 @@ class Client:
         except ValueError:
             raise ApiError("bad_response", "OpenAI's answer could not be read.", r.status_code, ambiguous=True)
 
+    def _sends(self) -> None:
+        if self.purpose != "dispatch":
+            raise LiveRefused("A recovery-only client never uploads, creates or sends anything.")
+
     # ---- Batch and Files
     def upload_batch_file(self, jsonl: bytes) -> dict:
+        self._sends()
         return self._call("POST", "/v1/files", files={"file": ("batch.jsonl", jsonl, "application/jsonl")},
                           data={"purpose": "batch"})
 
     def create_batch(self, input_file_id: str, endpoint: str, metadata: dict) -> dict:
+        self._sends()
         return self._call("POST", "/v1/batches", json_body={"input_file_id": input_file_id, "endpoint": endpoint,
                                                             "completion_window": "24h", "metadata": metadata})
 
@@ -149,9 +187,11 @@ class Client:
 
     # ---- standard (synchronous) requests
     def image(self, endpoint: str, body: dict) -> dict:
+        self._sends()
         return self._call("POST", endpoint, json_body=body)
 
     def response(self, body: dict) -> dict:
+        self._sends()
         return self._call("POST", "/v1/responses", json_body=body)
 
 

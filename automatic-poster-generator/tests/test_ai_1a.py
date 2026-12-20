@@ -450,6 +450,7 @@ def test_pilot_total_survives_other_processes_and_restarts(monkeypatch, on, tmp_
     code = ("from app import ai_budget, db\n"
             "with ai_budget.tx() as c:\n"
             "    ai_budget.reserve(c, 'pilot', 'image', 450000, 'other process', 0, {'openai_enabled': True})\n")
+    ai_budget.status()                  # B1: the ledger exists first; another process never creates one
     env = dict(os.environ, GEP_DATA_DIR=str(config.DATA_DIR))
     subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, check=True)
     db.reset_connection()
@@ -756,6 +757,7 @@ def _sentinel_install(base: Path) -> tuple[dict, str]:
     env = dict(os.environ, GEP_DATA_DIR=str(base / "data"), GEP_SECRETS_DIR=str(base / "secrets"),
                GEP_AI_TRIAL_DIR=str(base / "ai"), HOME=str(base / "home"))
     code = ("from app import ai_budget, db\nfrom app.providers import secrets\n"
+            "ai_budget.init_ledger('mock')\n"          # B1: a ledger is only ever made deliberately
             "db.set_settings({'openai_enabled': False})\nsecrets.save_openai_key('sk-sentinel-not-real')\n"
             "with ai_budget.tx() as c:\n"
             "    sid = ai_budget.reserve(c, 'pilot', 'image', 200000, 'sentinel', 0, {'openai_enabled': True})\n"
@@ -1018,3 +1020,399 @@ def test_cancel_spend_limit_freezes_and_keeps_original_reservation(fake, on):
     fake.finish(r["batch_id"])
     ai_jobs.resume(settings=on, transport=fake.transport())
     assert len(events("settle")) == len(ai_trial.results()) == 1
+
+
+# ================================================================== Stage B1: offline live readiness
+# Every live rule is exercised with a fake wire (not a MockTransport, so the client applies all
+# live checks). The approval and LIVE_AUTHORISED exist only in this test's memory; the delivered
+# code keeps both off, and conftest fails any OpenAI network lookup.
+import importlib.util  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+
+def _cli_module():
+    spec_ = importlib.util.spec_from_file_location("openai_trial_cli", ROOT / "scripts" / "openai_trial.py")
+    m = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(m)
+    return m
+
+
+class _Wire(httpx.BaseTransport):
+    """Forwards to the synthetic stand-in only; it never opens a socket."""
+
+    def __init__(self, fake):
+        self.inner = fake.transport()
+
+    def handle_request(self, request):
+        return self.inner.handle_request(request)
+
+
+def posts_to(fake, suffix):
+    return [c for c in fake.calls if c[0] == "POST" and c[1].endswith(suffix)]
+
+
+@pytest.fixture
+def live(monkeypatch, fake):
+    monkeypatch.setattr(ai_budget, "AUTO_MOCK_LEDGER", False)
+    ai_budget.init_ledger("live")                                  # synthetic, in the temporary folder
+    secrets.save_openai_key("sk-dummy-not-real")
+    db.set_settings({"openai_enabled": True, "openai_live": True})
+    monkeypatch.setenv("GEP_OPENAI_LIVE", "1")
+    cli = _cli_module()
+    items = cli.pilot_candidates()
+    manifest = {"id": "test-only", "identity": ai_budget.verify_live(), "items": items}
+    monkeypatch.setattr(openai_api, "LIVE_AUTHORISED", True)
+    monkeypatch.setattr(openai_api, "PILOT_MANIFEST", manifest)
+    monkeypatch.setattr(openai_api, "TRANSPORT", _Wire(fake))
+    fake.copy_output = cli.MOCK_DRAFT
+    return SimpleNamespace(cli=cli, manifest=manifest, items={i["name"]: i for i in items}, fake=fake)
+
+
+def _gen_batch(lv, **kw):
+    return ai_jobs.submit_batch("generate", lv.cli.specs("generate"), envelope=kw.pop("envelope", "pilot"),
+                                settings=db.get_settings(), **kw)
+
+
+def _gen_standard(lv, **kw):
+    return ai_jobs.submit_standard("generate", lv.cli.specs("generate")[0], envelope="pilot",
+                                   settings=db.get_settings(), **kw)
+
+
+def _edit_batch(lv, specs_=None):
+    return ai_jobs.submit_batch("edit", specs_ or lv.cli.specs("edit"), envelope="pilot", settings=db.get_settings())
+
+
+def _copy(lv):
+    return ai_copy.draft(lv.cli.FIXTURE_FACTS, target="trial:copy-fixture", target_version="v1", envelope="pilot",
+                         settings=db.get_settings())
+
+
+def _sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
+
+
+def test_b1_delivered_code_has_no_live_authority():
+    assert openai_api.LIVE_AUTHORISED is False and openai_api.PILOT_MANIFEST is None
+    src = (ROOT / "app" / "providers" / "openai_api.py").read_text()
+    assert "\nLIVE_AUTHORISED = False" in src and "\nPILOT_MANIFEST: dict | None = None" in src
+    assert ai_budget.AUTO_MOCK_LEDGER is True                       # set by conftest only
+    assert "AUTO_MOCK_LEDGER = False" in (ROOT / "app" / "ai_budget.py").read_text()
+
+
+def test_b1_ordinary_use_never_creates_a_ledger(monkeypatch, fake, on):
+    monkeypatch.setattr(ai_budget, "AUTO_MOCK_LEDGER", False)
+    with pytest.raises(ai_budget.LedgerMissing):
+        with ai_budget.tx():
+            pass
+    st = ai_budget.status()
+    assert st["ledger"]["state"] == "missing" and st["spending"] == "blocked"
+    r = batch(fake)
+    assert r["fallback"] == "local" and r["code"] == "ledger_missing" and fake.calls == []
+    assert not ai_budget.db_path().exists() and not ai_budget.db_path().parent.exists()
+
+
+def test_b1_cli_status_and_preflight_on_a_missing_store_create_nothing():
+    base = ROOT.parent / ".local" / "tmp" / f"pytest-1a-b1-{uuid.uuid4().hex[:8]}"
+    env = dict(os.environ, GEP_DATA_DIR=str(base / "data"), GEP_SECRETS_DIR=str(base / "secrets"),
+               GEP_AI_TRIAL_DIR=str(base / "ai"), HOME=str(base / "home"), GEP_HOST="127.0.0.1")
+    for v in ("GEP_OPENAI_LIVE", "GEP_OPENAI_API_KEY"):
+        env.pop(v, None)
+    try:
+        r = _cli(["status"], env)                                       # the real (not --mock) path
+        assert r.returncode == 0, r.stderr
+        st = json.loads(r.stdout)
+        assert st["ledger"]["state"] == "missing" and st["spending"] == "blocked"
+        assert st["open_jobs"].startswith("unknown")                    # the jobs lookup does not crash
+        r = _cli(["preflight"], env)
+        assert r.returncode == 0, r.stderr
+        pf = json.loads(r.stdout)
+        assert pf["dispatch_possible"] is False and pf["ledger"]["state"] == "missing"
+        assert pf["live_authorised_in_code"] is False and pf["pilot_manifest"] is None
+        for args in (["reconcile", "x", "--unbilled"], ["clear-freeze"], ["submit"], ["copy"]):
+            r = _cli(args, env)
+            assert r.returncode in (0, 2) and "Traceback" not in r.stderr, (args, r.stderr)
+        assert _cli(["resume"], env).returncode == 0
+        assert not (base / "ai").exists() or not any((base / "ai").iterdir())     # nothing created
+        assert not (base / "secrets" / "ai-installation.json").exists()
+    finally:
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.mark.parametrize("case", ["missing", "blank", "corrupt", "mock", "installation_missing",
+                                  "installation_other", "marker_tampered"])
+def test_b1_untrusted_ledger_or_installation_blocks_live_work(live, case):
+    p, inst = ai_budget.db_path(), ai_budget.installation_file()
+    for extra in (p.with_name(p.name + "-wal"), p.with_name(p.name + "-shm")):
+        extra.unlink(missing_ok=True)
+    if case == "missing":
+        p.unlink()
+    elif case == "blank":
+        p.write_bytes(b"")
+    elif case == "corrupt":
+        p.write_bytes(b"not a ledger " * 400)
+    elif case == "mock":
+        p.unlink()
+        ai_budget.init_ledger("mock")
+    elif case == "installation_missing":
+        inst.unlink()
+    elif case == "installation_other":
+        inst.write_text(json.dumps({"installation_id": "other", "ledger_id": "other"}))
+    elif case == "marker_tampered":
+        c = sqlite3.connect(p)
+        c.executescript("DROP TRIGGER ai_identity_fixed_update;")
+        v = json.loads(c.execute("SELECT value FROM ai_state WHERE key='ledger_identity'").fetchone()[0])
+        c.execute("UPDATE ai_state SET value=? WHERE key='ledger_identity'", (json.dumps(dict(v, ledger_id="x")),))
+        c.commit()
+        c.close()
+    before = _sha(p)
+    for attempt in (_gen_batch, _gen_standard, _edit_batch, _copy):
+        r = attempt(live)
+        assert r["fallback"] == "local", (case, attempt.__name__, r)
+    assert live.fake.calls == []                                       # nothing uploaded or sent
+    if case in ("blank", "corrupt", "missing"):
+        assert _sha(p) == before                                       # blank or damaged files untouched
+    if case in ("missing", "installation_missing"):
+        assert not (p.exists() if case == "missing" else inst.exists())
+
+
+def test_b1_live_ledger_is_set_up_once_and_an_old_approval_never_fits_a_fresh_one(live):
+    with pytest.raises(ai_budget.LedgerUntrusted):
+        ai_budget.init_ledger("live")                                  # never twice
+    p = ai_budget.db_path()
+    for f in (p, p.with_name(p.name + "-wal"), p.with_name(p.name + "-shm")):
+        f.unlink(missing_ok=True)
+    with pytest.raises(ai_budget.LedgerUntrusted):
+        ai_budget.init_ledger("live")                                  # no silent recreation after setup
+    ai_budget.installation_file().unlink()
+    ai_budget.init_ledger("live")                                      # both gone: a fresh identity...
+    r = _gen_batch(live)
+    assert r["fallback"] == "local" and "another ledger" in r["reason"]  # ...that the old approval never fits
+    assert live.fake.calls == []
+
+
+@pytest.mark.parametrize("manifest", [None, "empty"])
+def test_b1_no_approval_or_an_empty_list_sends_nothing(live, monkeypatch, manifest):
+    monkeypatch.setattr(openai_api, "PILOT_MANIFEST", None if manifest is None else dict(live.manifest, items=[]))
+    for attempt in (_gen_batch, _gen_standard, _edit_batch, _copy):
+        assert attempt(live)["fallback"] == "local"
+    assert live.fake.calls == [] and spend_rows() == []
+
+
+@pytest.mark.parametrize("variant", ["other_prompt", "quality_high", "other_flyer_same_hash", "two_in_one_batch",
+                                     "monthly_envelope", "not_in_subset", "standard_not_approved",
+                                     "wrong_source_digest"])
+def test_b1_only_the_exact_approved_request_is_reserved(live, monkeypatch, variant):
+    cli, items = live.cli, live.items
+    if variant == "other_prompt":
+        r = ai_jobs.submit_batch("generate", [dict(cli.specs("generate")[0], prompt=cli.PILOT_PROMPT + ".")],
+                                 envelope="pilot", settings=db.get_settings())
+    elif variant == "quality_high":
+        r = _gen_batch(live, quality="high")
+    elif variant == "other_flyer_same_hash":
+        s0 = cli.specs("edit")[0]
+        b = io.BytesIO()
+        Image.new("RGB", (1024, 1280), (1, 2, 3)).save(b, "PNG")
+        r = _edit_batch(live, [dict(s0, source=dict(s0["source"], png=b.getvalue()))])   # same id and hash text
+    elif variant == "two_in_one_batch":
+        g = cli.specs("generate")[0]
+        r = ai_jobs.submit_batch("generate", [g, dict(g, target="trial:waterfront-2")], envelope="pilot",
+                                 settings=db.get_settings())
+    elif variant == "monthly_envelope":
+        r = _gen_batch(live, envelope="monthly")
+    elif variant == "not_in_subset":
+        monkeypatch.setattr(openai_api, "PILOT_MANIFEST", dict(live.manifest, items=[items["standard-copy"]]))
+        r = _gen_batch(live)
+    elif variant == "standard_not_approved":
+        monkeypatch.setattr(openai_api, "PILOT_MANIFEST", dict(live.manifest, items=[items["batch-generation"]]))
+        r = _gen_standard(live)
+    else:
+        monkeypatch.setattr(openai_api, "PILOT_MANIFEST", dict(live.manifest, items=[
+            dict(items["batch-edit"], source_sha256="0" * 64)]))
+        r = _edit_batch(live)
+    assert r["fallback"] == "local" and r["code"] in ("not_approved", "one_request", "pilot_only"), r
+    assert spend_rows() == [] and live.fake.calls == []
+
+
+def test_b1_reservation_is_recomputed_from_the_exact_payload(live, monkeypatch):
+    cli = live.cli
+    body = ai_jobs.image_body("generate", MODEL, cli.PILOT_PROMPT, "medium")
+    need = ai_budget.authorise_image(MODEL, "standard", ai_jobs.GEN, body)
+    r, _ = ai_jobs.run_standard_request(kind="generate", endpoint=ai_jobs.GEN, model=MODEL, body=body,
+                                        spec=cli.specs("generate")[0], authorised=need - 1, estimate=0,
+                                        purpose="image", envelope="pilot", settings=db.get_settings())
+    assert r["code"] == "understated"
+    monkeypatch.setattr(openai_api, "PILOT_MANIFEST", dict(live.manifest, items=[
+        dict(live.items["standard-generation"], max_micro=need - 1)]))
+    assert _gen_standard(live)["code"] == "above_approved"
+    assert spend_rows() == [] and live.fake.calls == []
+
+
+def test_b1_an_approved_request_passes_every_check_once(live):
+    r = _gen_batch(live)
+    assert r["ok"], r
+    assert len(posts_to(live.fake, "/v1/files")) == 1 and len(posts_to(live.fake, "/v1/batches")) == 1
+    assert len(events("dispatch_attempt")) == 1
+    live.fake.finish(r["batch_id"])
+    ai_jobs.resume(settings=db.get_settings())
+    assert spend_rows()[0]["state"] == "settled" and len(ai_trial.results()) == 1
+    assert _gen_batch(live)["code"] in ("duplicate", "already_attempted")      # never a second paid attempt
+    assert len(posts_to(live.fake, "/v1/batches")) == 1
+
+
+def test_b1_two_different_approved_requests_racing_leave_exactly_one_open(live):
+    gate = threading.Barrier(2)
+    out = {}
+
+    def go(name, fn):
+        gate.wait()
+        out[name] = fn(live)
+    ts = [threading.Thread(target=go, args=("batch", _gen_batch)), threading.Thread(target=go, args=("edit", _edit_batch))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    oks = [k for k, v in out.items() if v.get("ok")]
+    assert len(oks) == 1 and out[{"batch", "edit"}.difference(oks).pop()]["code"] == "pilot_busy"
+    assert len(spend_rows()) == 1 and len(posts_to(live.fake, "/v1/batches")) == 1
+    assert _copy(live)["code"] == "pilot_busy"                         # still open: everyone else waits
+
+
+def test_b1_ambiguous_create_across_restart_blocks_the_pilot_and_is_never_resent(live):
+    live.fake.fail("POST /v1/batches", (408, "request_timeout"))
+    r = _gen_batch(live)
+    assert r["fallback"] == "local" and spend_rows()[0]["state"] == "reserved"
+    db.reset_connection()                                              # the laptop restarts
+    assert _edit_batch(live)["code"] == "pilot_busy" and _copy(live)["code"] == "pilot_busy"
+    ai_jobs.resume(settings=db.get_settings())                         # not found by metadata: kept in full
+    sid = spend_rows()[0]["id"]
+    assert spend_rows()[0]["state"] == "unresolved" and _gen_standard(live)["code"] == "pilot_busy"
+    ai_budget.reconcile_manually(sid, None, True, note="owner confirmed unbilled")
+    assert _gen_batch(live)["code"] == "already_attempted"            # a release never buys another attempt
+    assert len(posts_to(live.fake, "/v1/batches")) == 1
+    assert _edit_batch(live)["ok"]                                     # a different approved request may follow
+
+
+@pytest.mark.parametrize("ending", ["expired", "cancelled"])
+def test_b1_expired_or_cancelled_attempt_gets_no_new_paid_attempt(live, ending):
+    r = _gen_batch(live)
+    live.fake.expire.add(r["items"][0])
+    live.fake.finish(r["batch_id"], ending)
+    ai_jobs.resume(settings=db.get_settings())
+    assert spend_rows()[0]["state"] == "released"                      # proven never run
+    assert _gen_batch(live)["code"] == "already_attempted"
+    assert len(posts_to(live.fake, "/v1/batches")) == 1
+
+
+@pytest.mark.parametrize("where", ["after_reserve", "before_create"])
+@pytest.mark.parametrize("how", ["disable", "live_off", "freeze"])
+def test_b1_switch_change_before_upload_or_creation_is_a_proven_pre_send_stop(live, monkeypatch, where, how):
+    def at_checkpoint(name):
+        if name == where:
+            if how == "disable":
+                db.set_settings({"openai_enabled": False})
+            elif how == "live_off":
+                db.set_settings({"openai_live": False})
+            else:
+                with ai_budget.tx() as c:
+                    ai_budget.freeze(c, "owner stop")
+    monkeypatch.setattr(ai_jobs, "_checkpoint", at_checkpoint)
+    r = _gen_batch(live)
+    assert r["code"] == "stopped" and posts_to(live.fake, "/v1/batches") == []
+    if where == "after_reserve":
+        assert posts_to(live.fake, "/v1/files") == []                 # stopped before the upload
+    assert spend_rows()[0]["state"] == "released" and events("dispatch_attempt") == []
+    monkeypatch.setattr(ai_jobs, "_checkpoint", lambda name: None)
+    db.set_settings({"openai_enabled": True, "openai_live": True})
+    if how == "freeze":
+        ai_budget.clear_freeze("test")
+    assert _gen_batch(live)["ok"]                                      # a proven pre-send stop stays eligible
+
+
+def test_b1_recovery_client_never_uploads_creates_or_sends(live, fake):
+    for t in (None, fake.transport()):                                 # the live wire and a plain mock
+        rc = openai_api.Client(db.get_settings(), t, purpose="recover")
+        for call in (lambda: rc.upload_batch_file(b"{}"), lambda: rc.create_batch("f", ai_jobs.GEN, {}),
+                     lambda: rc.image(ai_jobs.GEN, {}), lambda: rc.response({})):
+            with pytest.raises(openai_api.LiveRefused):
+                call()
+    r = _gen_batch(live)
+    db.set_settings({"openai_enabled": False})                         # new spending stopped
+    sends = len([c for c in fake.calls if c[0] == "POST"])
+    live.fake.finish(r["batch_id"])
+    rep = ai_jobs.resume(settings=db.get_settings())
+    assert rep[0]["state"] == "done" and spend_rows()[0]["state"] == "settled"
+    assert len([c for c in fake.calls if c[0] == "POST"]) == sends    # recovery sent nothing new
+
+
+@pytest.mark.parametrize("code", ["credit_balance_exhausted", "organization_usage_limit_exceeded"])
+def test_b1_documented_billing_limit_codes_freeze_new_work(fake, on, code):
+    fake.fail("POST /v1/batches", (429, code))
+    r = batch(fake)
+    assert r["fallback"] == "local" and spend_rows()[0]["state"] == "released"
+    assert ai_budget.status()["frozen"] and batch(fake, specs=[spec("trial:z")])["code"] == "frozen"
+
+
+def test_b1_live_switch_is_set_and_cleared_deliberately(client):
+    base = ROOT.parent / ".local" / "tmp" / f"pytest-1a-b1sw-{uuid.uuid4().hex[:8]}"
+    env = dict(os.environ, GEP_DATA_DIR=str(base / "data"), GEP_SECRETS_DIR=str(base / "secrets"),
+               GEP_AI_TRIAL_DIR=str(base / "ai"), HOME=str(base / "home"), GEP_HOST="127.0.0.1")
+    try:
+        assert _cli(["live-on"], env).returncode == 0
+        assert json.loads(_cli(["preflight"], env).stdout)["live_setting"] is True
+        assert _cli(["live-off"], env).returncode == 0
+        assert json.loads(_cli(["preflight"], env).stdout)["live_setting"] is False
+        assert _cli(["--mock", "live-on"], env).returncode == 2
+        assert _cli(["--mock", "init-live-ledger", "first-time"], env).returncode == 2
+        assert _cli(["init-live-ledger"], env).returncode == 2          # needs the deliberate word
+        assert _cli(["submit", "--quality", "high"], env).returncode == 2
+    finally:
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
+    client.put("/api/settings", json={"openai_live": True})
+    assert db.get_settings()["openai_live"] is False                   # the web app can never set it
+
+
+def test_b1_environment_key_is_refused_for_live_work(live, monkeypatch):
+    monkeypatch.setenv("GEP_OPENAI_API_KEY", "sk-dummy-env-not-real")
+    r = _gen_batch(live)
+    assert r["fallback"] == "local" and "environment" in r["reason"] and live.fake.calls == []
+
+
+def test_b1_pilot_and_ceiling_refusals_on_the_live_path(live, monkeypatch):
+    at(monkeypatch, 2027, 3, 10, 12)
+    with ai_budget.tx() as c:
+        sid = ai_budget.reserve(c, "pilot", "image", 900_000, "earlier pilot", 0, db.get_settings())
+        ai_budget.settle(c, sid, 900_000)
+    assert _gen_batch(live)["code"] == "pilot"                          # 0.90 + 0.18 > 1.00
+    at(monkeypatch, 2027, 4, 1, 12)                                     # a new month: the pilot is still used
+    assert _gen_batch(live)["code"] == "pilot"
+    with ai_budget.tx() as c:
+        c.execute("UPDATE ai_spend SET actual=0, reserved=0 WHERE id=?", (sid,))    # test only: free the pilot
+        sid2 = ai_budget.reserve(c, "monthly", "writing", 13_400_000, "month so far", 0, db.get_settings())
+        ai_budget.settle(c, sid2, 13_400_000)
+    assert ai_budget.status()["pilot_available"] == 1_000_000
+    assert _gen_batch(live)["code"] == "ceiling"                        # pilot headroom never passes USD 13.50
+    assert live.fake.calls == []
+
+
+def test_b1_worked_example_prior_month_unresolved_batch(monkeypatch, on):
+    at(monkeypatch, 2027, 1, 10, 12)
+    with ai_budget.tx() as c:
+        a = ai_budget.reserve(c, "pilot", "image", 361_300, "standard", 0, db.get_settings())
+        ai_budget.settle(c, a, 125_100)
+    at(monkeypatch, 2027, 1, 31, 23)
+    with ai_budget.tx() as c:
+        b = ai_budget.reserve(c, "pilot", "image", 180_650, "batch", 0, db.get_settings())
+        ai_budget.mark_unresolved(c, b, "not yet known")
+    at(monkeypatch, 2027, 2, 2, 9)
+    db.reset_connection()                                              # restart and month rollover
+    st = ai_budget.status()
+    assert (st["pilot"], st["pilot_available"]) == (305_750, 694_250)
+    assert (st["committed"], st["available"]) == (180_650, 13_319_350)
+    assert st["available"] - st["writing_protection"] == 11_319_350
+    with ai_budget.tx() as c:
+        ai_budget.settle(c, b, 62_550)
+    st = ai_budget.status()
+    assert (st["pilot"], st["pilot_available"]) == (187_650, 812_350)
+    assert (st["committed"], st["available"]) == (62_550, 13_437_450)
