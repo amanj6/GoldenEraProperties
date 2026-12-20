@@ -151,3 +151,28 @@ def six_ideas() -> dict:
     ]
     return {"ideas": ideas, "news": {"state": "ok", "text": "Checked the news (synthetic demo).",
                                      "checked_at": "2026-12-20T06:00:00+04:00"}}
+
+
+def azizi_style_flyer(size: int = 1080) -> bytes:
+    """A synthetic flyer in the style of a developer promotion (made up, not real artwork): a
+    developer mark, "UP TO 20% DISCOUNT", an undated "LAST DAY", a broker-only line, an agent
+    card and a permit-QR-like block."""
+    from pathlib import Path
+    from PIL import ImageFont
+    fonts = Path(__file__).resolve().parents[1] / "static" / "fonts"
+    big = ImageFont.truetype(str(fonts / "Lato-Black.ttf"), size // 12)
+    mid = ImageFont.truetype(str(fonts / "Lato-Bold.ttf"), size // 22)
+    small = ImageFont.truetype(str(fonts / "Lato-Regular.ttf"), size // 36)
+    im = Image.new("RGB", (size, size), (18, 30, 56))
+    d = ImageDraw.Draw(im)
+    d.text((size * 0.06, size * 0.06), "SAMPLE DEVELOPERS", font=mid, fill=(235, 235, 235))
+    d.text((size * 0.06, size * 0.30), "UP TO 20% DISCOUNT", font=big, fill=(232, 196, 104))
+    d.text((size * 0.06, size * 0.45), "LAST DAY", font=big, fill=(255, 255, 255))
+    d.text((size * 0.06, size * 0.58), "PUSH YOUR CLIENTS NOW", font=mid, fill=(255, 120, 120))
+    d.rectangle([size * 0.78, size * 0.62, size * 0.94, size * 0.78], fill=(255, 255, 255))
+    d.text((size * 0.78, size * 0.79), "Permit 0000", font=small, fill=(220, 220, 220))
+    d.rectangle([0, size * 0.88, size, size], fill=(230, 230, 230))
+    d.text((size * 0.04, size * 0.91), "Agent: Sample Name  +971 50 999 0000", font=mid, fill=(30, 30, 30))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=92)
+    return buf.getvalue()

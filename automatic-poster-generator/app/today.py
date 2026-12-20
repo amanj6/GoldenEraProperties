@@ -481,10 +481,12 @@ def family_list() -> list[dict]:
     out = []
     for p in posts.list_posts():
         r = p.get("review") or {}
-        if p["status"] == "draft" and r.get("needs_family"):
+        dev_unverified = p.get("kind") == "developer" and not (r.get("family_verified") and family_still_valid(p))
+        if p["status"] == "draft" and (r.get("needs_family") or dev_unverified):
+            nf = r.get("needs_family") or {}
             out.append({"id": p["id"], "title": p.get("title"), "kind": p.get("kind"),
-                        "reason": r["needs_family"].get("reason"), "at": r["needs_family"].get("at"),
-                        "thumb_v": posts.thumb_key(p)})
+                        "reason": nf.get("reason") or "Developer deal: the family checks it first.",
+                        "at": nf.get("at") or p.get("updated_at"), "thumb_v": posts.thumb_key(p)})
     return out
 
 

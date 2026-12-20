@@ -914,8 +914,35 @@ def dev_create(body: dict = Body(...)):
                       "composition": comp, "caption": caption,
                       "hashtags": ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"],
                       "source": {"asset_id": asset_id, "confirmations_at_upload": conf},
-                      "review": {"status": "needs_review", "label": "Check no old contact details remain"}})
+                      "review": {"status": "needs_review", "label": "Check no old contact details remain",
+                                 "needs_family": {"reason": DEV_FAMILY_NOTE, "at": db.now_iso()}}})
     return _post_out(p)
+
+
+DEV_FAMILY_NOTE = ("New developer deal: the family checks it first. The app cannot read the flyer, so someone "
+                   "must check for agent names, phone numbers or QR codes, broker-only lines, and the offer dates "
+                   "and permission.")
+
+
+@app.get("/api/developer/deals")
+def dev_deals():
+    """Developer deals for the Developer deals tab: waiting for the family, verified and ready to
+    use, and earlier (posted) deals. Newest first."""
+    out = {"held": [], "verified": [], "earlier": []}
+    for p in posts.list_posts():
+        if p.get("kind") != "developer":
+            continue
+        r = p.get("review") or {}
+        row = {"id": p["id"], "title": p.get("title"), "status": p["status"], "thumb_v": posts.thumb_key(p),
+               "updated_at": p.get("updated_at"), "reason": (r.get("needs_family") or {}).get("reason")}
+        if p["status"] == "posted":
+            out["earlier"].append(row)
+        elif r.get("family_verified") and today.family_still_valid(p):
+            out["verified"].append(row)
+        else:
+            row["reason"] = row["reason"] or DEV_FAMILY_NOTE
+            out["held"].append(row)
+    return out
 
 
 @app.get("/api/developer/{asset_id}/original")

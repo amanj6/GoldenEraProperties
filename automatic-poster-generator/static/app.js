@@ -158,8 +158,10 @@ const routes = [
   [/^#\/check\/(\w+)$/, viewCheck],
   [/^#\/posts$/, viewPosts],
   [/^#\/post\/(\w+)$/, viewPost],
-  [/^#\/developer$/, () => viewDeveloper(null)],
+  [/^#\/developer$/, viewDeals],
+  [/^#\/developer\/new$/, () => viewDeveloper(null)],
   [/^#\/developer\/(\w+)$/, viewDeveloper],
+  [/^#\/deal\/(\w+)$/, viewDeal],
   [/^#\/week$/, viewWeek],
   [/^#\/replies$/, viewReplies],
   [/^#\/settings$/, viewSettings],
@@ -174,7 +176,7 @@ const routes = [
 ];
 let leaveGuard = null;
 function markTab(hash) {
-  const tab = /^#\/(developer)/.test(hash) ? 'developer'
+  const tab = /^#\/(developer|deal\/)/.test(hash) ? 'developer'
     : /^#\/(posts|post\/|week)/.test(hash) ? 'posts'
       : /^#\/(more|settings|help|family|enquiry|replies|trust|news|property|swipe|suggest|edit|check|pair|welcome|home)/.test(hash) ? 'more' : 'today';
   document.querySelectorAll('.tabbar a').forEach((a) => {
@@ -1237,6 +1239,55 @@ async function viewDeveloper(postId) {
     update();
   }
   draw();
+}
+
+// ------------------------------------------------------------------ Developer deals (0B.2)
+async function viewDeals() {
+  const d = await GET('/api/developer/deals');
+  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', class: 'sr', id: 'dealFile' });
+  const out = h('div', { 'aria-live': 'polite' });
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    out.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner small-spin', 'aria-hidden': 'true' }), h('span', {}, 'Adding the Golden Era logo and contact bar…')));
+    try {
+      const fd = new FormData(); fd.append('file', file.files[0]);
+      const up = await UPLOAD('/api/developer/upload', fd);
+      const p = await POST('/api/developer/create', { source_asset: up.asset.id, project_name: '', confirmations: {} });
+      location.hash = '#/deal/' + p.id;
+    } catch (e) { out.replaceChildren(errorBox(e)); file.value = ''; }
+  };
+  const card = (p, action) => h('div', { class: 'strip-item' },
+    h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v}`, alt: '' }),
+    h('span', {}, h('strong', {}, p.title || 'Developer deal')),
+    p.reason ? h('span', { class: 'small' }, p.reason) : null, action);
+  const useToday = (p) => h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/add/' + p.id); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, 'Use today');
+  setView(
+    h('h1', {}, 'Developer deals'),
+    h('div', { class: 'card today-start' },
+      h('p', { class: 'lead' }, 'Got a flyer from a developer? Add it here. The app adds our logo and contact bar and keeps the original file.'),
+      h('label', { class: 'btn primary huge', for: 'dealFile', tabindex: '0', role: 'button', onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } } }, '⬆ Upload developer deal'),
+      file, out),
+    h('h2', {}, `Ready to use again (${d.verified.length})`),
+    d.verified.length ? h('div', { class: 'strip' }, d.verified.map((p) => card(p, useToday(p)))) : h('p', { class: 'small' }, 'Deals the family has checked appear here.'),
+    h('h2', {}, `Waiting for a family check (${d.held.length})`),
+    d.held.length ? h('div', { class: 'strip' }, d.held.map((p) => card(p, h('a', { class: 'btn small', href: '#/family/check/' + p.id }, 'Family check')))) : h('p', { class: 'small' }, 'Nothing is waiting.'),
+    d.earlier.length ? [h('h2', {}, `Posted before (${d.earlier.length})`), h('div', { class: 'strip' }, d.earlier.map((p) => card(p, h('a', { class: 'btn small', href: '#/post/' + p.id }, 'Open'))))] : null,
+    h('p', { class: 'small' }, 'Family: to cover an agent’s name or number by hand, use ', h('a', { href: '#/developer/new' }, 'the developer editor'), '.'));
+}
+
+async function viewDeal(pid) {
+  const p = await GET('/api/posts/' + pid);
+  const src = (p.source || {}).asset_id || (p.composition || {}).source_asset;
+  setView(backLink('#/developer', 'Developer deals'),
+    h('h1', {}, 'Your branded deal'),
+    h('div', { class: 'review' },
+      h('div', { class: 'review-art' }, h('img', { class: 'review-img', src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: 'Branded developer deal' })),
+      h('div', { class: 'review-side' },
+        h('div', { class: 'review-actions' },
+          h('button', { class: 'btn primary big-btn', onclick: async () => { try { await POST('/api/today/add/' + pid); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, '✓ Use today'),
+          h('button', { class: 'btn', onclick: async () => { await DEL('/api/posts/' + pid); location.hash = '#/developer'; } }, 'Try another file')),
+        h('p', { class: 'notice info' }, 'The family checks every new developer deal before it can be approved: agent names, numbers or QR codes, broker-only lines, and the offer dates and permission. Using it today adds it to your list; it will wait for them and will not hold up your other posts.'),
+        src ? h('details', {}, h('summary', {}, 'See the original file (kept unchanged)'), h('img', { class: 'review-img', src: `/api/developer/${src}/original?w=900`, alt: 'Original developer flyer' })) : null)));
 }
 
 // ----------------------------------------------------------------- week
