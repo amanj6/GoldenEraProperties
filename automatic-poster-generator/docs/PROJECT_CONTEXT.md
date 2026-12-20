@@ -9,12 +9,14 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   PR #12). The family trial on real devices (section 9) is still outstanding.
 - **Milestone 1A Stage A (mock-only) is merged:** [PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13)
   was squash-merged into `main` at `7345401` (20 Dec 2026).
-- **1A Stage B1 (offline live readiness, mock-only) is implemented and awaiting owner review** on
-  branch `poster-1a-stage-b` (from `main` at `7345401`). **Uncommitted**: no commit, push or PR.
+- **1A Stage B1 (offline live readiness, mock-only) is in draft
+  [PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14)** on `poster-1a-stage-b` (from
+  `main` at `7345401`): B1 commit `16b59fd`, then a review-corrections commit. Not merged.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the owner's review of B1, then separate decisions on (a) committing
-  it / opening a PR, (b) the family trial, (c) B2 (blocked: section 9), (d) any live spend.
+- **Next permission needed:** the owner's independent review of PR #14, then separate decisions on
+  (a) marking it ready / merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
+  explicit approval), (d) any live spend.
 
 ## 2. Original product vision
 
@@ -69,8 +71,8 @@ portrait plus supported square formats. Code layout and environment variables: R
   lives in ignored `.local/`. No worktrees, sibling copies or nested repositories.
 - **Observed 20 Dec 2026 (1A start):** `origin/main` at `c193c32` (PR #12 merge) contains PR #11
   merge `619a5b3`. Stage A was merged as `7345401` (PR #13); local `main` was fast-forwarded
-  to it. B1 work is on `poster-1a-stage-b`, created from `7345401` in this checkout (no upstream
-  set, so nothing can be pushed to `main` by accident). Verify the base before any new branch.
+  to it. B1 work is on `poster-1a-stage-b`, created from `7345401` in this checkout and
+  pushed to `origin/poster-1a-stage-b` (draft PR #14). Verify the base before any new branch.
 - Other people's uncommitted work exists in the checkout (contract generator edits, an untracked
   contract test, `Milestone0-evidence.zip`). Leave it alone.
 - Claude Code sessions: start every marketing session in `automatic-poster-generator/` so
@@ -85,7 +87,7 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 0B ([PR #11](https://github.com/amanj6/GoldenEraProperties/pull/11), merge `619a5b3`, tip `59e7be5`) | Three-tab flow, direct poster selection, Keep/Skip/Back/Undo, one batch approval, Saved posts statuses, Help & settings, phone and large-text layouts. Final fixes: family caption editing, approval bound to shown IDs and versions, retries of failed items only, stale exports and carousels need a fresh full review, changed deal files return to family review. The old API-only caption workaround is obsolete. | PR and the 0B chat reported 377 passed, 0 failed, 0 skipped (361 and 368 were interim) |
 | 0C (same PR) | [Lovable feasibility desk note](0C-feasibility.md); no account, migration or deployment. | Desk study, prices unverified |
 | 1A Stage A mocks ([PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13), squash `7345401`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
-| 1A Stage B1 readiness (branch `poster-1a-stage-b`, uncommitted, base `7345401`) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Mock-only; B2 blocked. | Full suite **489 passed, 0 failed, 0 skipped (6 min 23 s)** (449 reported + 40 new B1 cases; 39 of the 40 fail on `7345401`); zero live calls |
+| 1A Stage B1 readiness ([draft PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), base `7345401`, not merged) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
 
 No tests were re-run for this handover.
 
@@ -162,7 +164,14 @@ release, expiry or cancellation); a proven pre-send stop stays eligible. Recover
 (resume, cancel) can look up, retrieve or cancel, never upload, create or send. `live-on` /
 `live-off` set the laptop live setting (never the web app); an environment key is refused for live
 work; `credit_balance_exhausted` and `organization_usage_limit_exceeded` also freeze. All money
-rules are unchanged.
+rules are unchanged. Review corrections (PR #14): an ordinary open never creates or repairs schema,
+and a ledger missing any required table, trigger or index is untrusted; the last checks (switch,
+freeze, job and reservation state, trusted ledger, exact approval, earlier attempt) run inside the
+same write transaction that records the attempt, with network I/O after it commits; each request
+is rechecked against its exact approval before the upload and before dispatch; one attempt per
+approved operation (mode, endpoint, payload digest), whatever the local target or version labels;
+non-zero or inconsistent cache-write usage stays unresolved (not settled as ordinary input);
+`preflight` reports `dispatch_possible` with its blocking conditions and counts all open pilot rows.
 
 **B2 is blocked (all four requests on hold):** OpenAI publishes no output or reference-image token
 count for `gpt-image-2.5-flare` at 1024×1280 medium, so the three image requests have no
@@ -195,7 +204,7 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 ## 10. Current and future AI strategy
 
 - **Now:** 1A Stage A mock-only OpenAI integration is merged (PR #13); B1 readiness controls are on
-  `poster-1a-stage-b` (uncommitted, mock-only). Both are off by
+  `poster-1a-stage-b` (draft PR #14, mock-only). Both are off by
   default and refused live in code. Optional Cloudflare free-plan backgrounds (README section 8)
   remain, off unless configured.
 - **Worked pilot plan (simulated authorised maxima from unverified prices):** standard generation
@@ -252,7 +261,7 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 | Stage | Intent |
 |---|---|
 | 0 | Essential reliability, simplified interface, feasibility. **Merged.** |
-| 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A merged (PR #13); B1 offline readiness implemented, awaiting review; B2 blocked.** Any live pilot needs separate permission. |
+| 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A merged (PR #13); B1 offline readiness in draft PR #14, awaiting review; B2 blocked.** Any live pilot needs separate permission. |
 | 1B | Essential factual verification and source safeguards; unsupported claims stay out of production. |
 | 2 | Developer-deal intake and preparation first (proposed 2A/2B), then professional AI-assisted poster design, imagery and stronger calls to action (2C). See "Developer deals" below. |
 | 3 | Automated Dubai news and project research, six daily posts, rolling advance preparation, broader verification. Scheduling begins here. |
@@ -330,11 +339,15 @@ shared service, screens, migration or acceptance criteria.
 20 Dec 2026: Stage A was squash-merged as `7345401` (PR #13; 449 passed reported). The owner then
 approved the Stage B plan's B1 part (offline readiness only, USD 0) with four amendments: no
 `--replace-lost`, the exact approved subset, one open pilot request, unchanged money rules. B1 is
-implemented on `poster-1a-stage-b` from `7345401` and is uncommitted: trusted live ledger and
+on `poster-1a-stage-b` from `7345401`, in draft PR #14 (commit `16b59fd`): trusted live ledger and
 installation identity, approval list gate, recovery-only clients, live switch commands and an
 offline `preflight` (section 9). Full suite 489 passed, 0 failed, 0 skipped (6 min 23 s): the 449 reported for Stage A plus 40 B1 cases (`tests/test_ai_1a.py` now 112); two existing subprocess tests now set up their ledger first, because nothing creates one silently any more. Zero provider traffic, no key, no spend;
-`LIVE_AUTHORISED = False`, `PILOT_MANIFEST = None`. B2 stays blocked (section 9). Next decision for
-the owner: review B1 (then commit/PR), the family trial, and later any B2 authorisation. Sessions in
+`LIVE_AUTHORISED = False`, `PILOT_MANIFEST = None`. An independent review of PR #14 reproduced
+four defects offline; the authorised focused corrections (section 9) were committed to the same
+draft PR: full suite 511 passed, 0 failed, 0 skipped (489 + 22 regression cases;
+`tests/test_ai_1a.py` now 134), zero provider traffic, no spend. B2 stays blocked (section 9) and
+needs its own explicit approval. Next decision for the owner: independent review of PR #14 (then
+ready/merge), the family trial, and later any B2 authorisation. Sessions in
 this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·

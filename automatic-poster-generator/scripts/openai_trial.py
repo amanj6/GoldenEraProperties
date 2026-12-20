@@ -146,14 +146,26 @@ def cmd_preflight(s: dict) -> dict:
            "ledger": led, "live_setting": bool(s.get("openai_live")),
            "live_env": os.environ.get("GEP_OPENAI_LIVE") == "1",
            "key_stored": bool(secrets.load_openai_key()) if not os.environ.get("GEP_OPENAI_API_KEY") else "environment key (refused)",
-           "spending_enabled": bool(s.get("openai_enabled")),
-           "dispatch_possible": ok, "reason": why}
+           "spending_enabled": bool(s.get("openai_enabled"))}
+    blocking = [] if ok else [why]
+    if not s.get("openai_enabled"):
+        blocking.append("New OpenAI spending is switched off (enable).")
     if led["state"] == "ok":
         st = ai_budget.status()
         out.update({"frozen": st["frozen"], "pilot_used": ai_budget.usd(st["pilot"]),
                     "pilot_left": ai_budget.usd(st["pilot_available"]), "month_committed": ai_budget.usd(st["committed"]),
-                    "open_pilot_items": sum(1 for r in st["recent"] if r["envelope"] == "pilot"
-                                            and r["state"] in ai_budget.OPEN)})
+                    "open_pilot_items": st["open_pilot_items"]})          # every open pilot row, not only recent ones
+        if st["frozen"]:
+            blocking.append(f"Spending is frozen: {st['frozen'].get('reason')}.")
+        if st["open_pilot_items"]:
+            blocking.append("A pilot request is still open; it must be reconciled first.")
+        if st["pilot_available"] <= 0:
+            blocking.append("The pilot allowance is used up.")
+    elif ok is False and led["detail"] not in blocking:
+        blocking.append(led["detail"])
+    # True only when nothing known blocks a send; each request is still checked against its exact
+    # approval, the budget and earlier attempts when it is made.
+    out.update({"dispatch_possible": not blocking, "blocking": blocking})
     return out
 
 

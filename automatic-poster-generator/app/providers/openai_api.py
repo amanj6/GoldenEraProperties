@@ -73,7 +73,7 @@ class ApiError(Exception):
         self.refused, self.ambiguous, self.freeze = refused, ambiguous, freeze
 
 
-def live_gate(settings: dict | None, purpose: str = "dispatch") -> tuple[bool, str]:
+def live_gate(settings: dict | None, purpose: str = "dispatch", c=None) -> tuple[bool, str]:
     """Every live condition, checked again before each upload, batch creation or request."""
     from .. import ai_budget
     if config.PHONE_MODE:
@@ -94,7 +94,7 @@ def live_gate(settings: dict | None, purpose: str = "dispatch") -> tuple[bool, s
     if purpose == "dispatch" and not m.get("items"):
         return False, "The approved pilot list is empty, so nothing may be sent."
     try:
-        digest = ai_budget.verify_live()
+        digest = ai_budget.verify_live(c)        # the caller's transaction connection, when given
     except ai_budget.BudgetRefused as e:
         return False, e.message
     if digest != m.get("identity"):

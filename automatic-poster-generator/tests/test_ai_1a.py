@@ -1416,3 +1416,184 @@ def test_b1_worked_example_prior_month_unresolved_batch(monkeypatch, on):
     st = ai_budget.status()
     assert (st["pilot"], st["pilot_available"]) == (187_650, 812_350)
     assert (st["committed"], st["available"]) == (62_550, 13_437_450)
+
+
+# ================================================================== B1 review corrections (PR #14)
+
+def _settle_pilot(amount):
+    with ai_budget.tx() as c:
+        sid = ai_budget.reserve(c, "pilot", "image", amount, "earlier pilot", 0, db.get_settings())
+        ai_budget.settle(c, sid, amount)
+
+
+def _tables():
+    c = sqlite3.connect(ai_budget.db_path())
+    try:
+        return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        c.close()
+
+
+def _drop(table):
+    c = sqlite3.connect(ai_budget.db_path())
+    c.execute(f"DROP TABLE {table}")
+    c.commit()
+    c.close()
+
+
+@pytest.mark.parametrize("table", ["ai_spend", "ai_events"])
+def test_b1fix_a_ledger_missing_a_required_table_stays_blocked(live, table):
+    _settle_pilot(950_000)
+    assert _gen_batch(live)["code"] == "pilot"                         # 0.95 + 0.18 > 1.00
+    _drop(table)
+    st = ai_budget.status()
+    assert st["ledger"]["state"] == "untrusted" and st["spending"] == "blocked"
+    pf = live.cli.cmd_preflight(db.get_settings())
+    assert pf["dispatch_possible"] is False and pf["ledger"]["state"] == "untrusted"
+    for attempt in (_gen_batch, _gen_standard, _edit_batch, _copy):
+        assert attempt(live)["fallback"] == "local"
+    assert live.fake.calls == [] and table not in _tables()          # never repaired or recreated
+
+
+def test_b1fix_a_mock_ledger_missing_its_spend_table_is_not_repaired(fake, on):
+    _settle_pilot(950_000)
+    _drop("ai_spend")
+    assert ai_budget.status()["spending"] == "blocked"
+    assert batch(fake)["fallback"] == "local" and fake.calls == [] and "ai_spend" not in _tables()
+
+
+def _freeze_while_dispatch_waits(monkeypatch, point):
+    """Another connection takes the write lock, the dispatch's own checks then run, and the freeze
+    commits before the dispatch transaction can take the lock."""
+    def at_checkpoint(name):
+        if name != point:
+            return
+        locked = threading.Event()
+
+        def other_session():
+            c = ai_budget.connect()
+            c.execute("BEGIN IMMEDIATE")
+            ai_budget.freeze(c, "owner stop from another session")
+            locked.set()
+            import time
+            time.sleep(0.4)
+            c.execute("COMMIT")
+            c.close()
+        threading.Thread(target=other_session).start()
+        locked.wait()
+    monkeypatch.setattr(ai_jobs, "_checkpoint", at_checkpoint)
+
+
+@pytest.mark.parametrize("which", ["batch", "standard"])
+def test_b1fix_a_freeze_committed_while_dispatch_waits_stops_the_send(live, monkeypatch, which):
+    _freeze_while_dispatch_waits(monkeypatch, "before_create" if which == "batch" else "after_reserve")
+    r = _gen_batch(live) if which == "batch" else _gen_standard(live)
+    assert r["fallback"] == "local"
+    assert posts_to(live.fake, "/v1/batches") == [] and posts_to(live.fake, "/images/generations") == []
+    assert events("dispatch_attempt") == [] and spend_rows()[0]["state"] == "released"
+    monkeypatch.setattr(ai_jobs, "_checkpoint", lambda name: None)
+    ai_budget.clear_freeze("test")
+    assert (_gen_batch(live) if which == "batch" else _gen_standard(live))["ok"]   # pre-send stop: still eligible
+
+
+@pytest.mark.parametrize("where", ["after_reserve", "before_create"])
+@pytest.mark.parametrize("change", ["withdrawn", "cap_lowered"])
+def test_b1fix_the_exact_approval_is_rechecked_before_upload_and_dispatch(live, monkeypatch, where, change):
+    def at_checkpoint(name):
+        if name == where:
+            gen = live.items["batch-generation"]
+            items = [live.items["standard-copy"]] if change == "withdrawn" else \
+                [dict(gen, max_micro=gen["max_micro"] - 1), live.items["standard-copy"]]
+            monkeypatch.setattr(openai_api, "PILOT_MANIFEST", dict(live.manifest, items=items))
+    monkeypatch.setattr(ai_jobs, "_checkpoint", at_checkpoint)
+    r = _gen_batch(live)
+    assert r["fallback"] == "local" and posts_to(live.fake, "/v1/batches") == []
+    if where == "after_reserve":
+        assert posts_to(live.fake, "/v1/files") == []
+    assert spend_rows()[0]["state"] == "released" and events("dispatch_attempt") == []
+    monkeypatch.setattr(ai_jobs, "_checkpoint", lambda name: None)
+    assert _copy(live)["ok"]                                           # the item still approved works
+
+
+def test_b1fix_a_withdrawn_standard_request_is_not_sent(live, monkeypatch):
+    monkeypatch.setattr(ai_jobs, "_checkpoint", lambda n: monkeypatch.setattr(
+        openai_api, "PILOT_MANIFEST", dict(live.manifest, items=[live.items["standard-copy"]]))
+        if n == "after_reserve" else None)
+    assert _gen_standard(live)["fallback"] == "local" and posts_to(live.fake, "/images/generations") == []
+
+
+def _gen_with(lv, **meta):
+    s = dict(lv.cli.specs("generate")[0], **meta)
+    return ai_jobs.submit_batch("generate", [s], envelope="pilot", settings=db.get_settings())
+
+
+@pytest.mark.parametrize("ending", ["expired", "cancelled", "released"])
+@pytest.mark.parametrize("meta", [{"target_version": "v2"}, {"target": "trial:waterfront-renamed"}])
+def test_b1fix_one_attempt_per_approved_operation_whatever_the_metadata(live, ending, meta):
+    if ending == "released":
+        live.fake.fail("POST /v1/batches", (408, "request_timeout"))
+        r = _gen_batch(live)
+        ai_jobs.resume(settings=db.get_settings())
+        ai_budget.reconcile_manually(spend_rows()[0]["id"], None, True, note="owner confirmed unbilled")
+    else:
+        r = _gen_batch(live)
+        live.fake.expire.add(r["items"][0])
+        live.fake.finish(r["batch_id"], ending)
+        ai_jobs.resume(settings=db.get_settings())
+    assert spend_rows()[0]["state"] == "released"
+    assert _gen_with(live, **meta)["code"] == "already_attempted"      # same approved body, new labels
+    assert len(posts_to(live.fake, "/v1/batches")) == 1
+    assert _gen_standard(live)["ok"]                                   # the deliberate pair stays distinct
+
+
+def test_b1fix_a_pre_send_stop_keeps_the_operation_eligible_under_new_metadata(live, monkeypatch):
+    monkeypatch.setattr(ai_jobs, "_checkpoint",
+                        lambda n: db.set_settings({"openai_enabled": False}) if n == "before_create" else None)
+    assert _gen_batch(live)["code"] == "stopped"
+    monkeypatch.setattr(ai_jobs, "_checkpoint", lambda n: None)
+    db.set_settings({"openai_enabled": True})
+    assert _gen_with(live, target_version="v2")["ok"]
+
+
+CACHE_WRITE_USAGE = {"input_tokens": 2000, "output_tokens": 100, "total_tokens": 2100,
+                     "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1200,
+                                              "cache_write_tokens_details": {"ttl_30m_tokens": 1200,
+                                                                             "ttl_12h_tokens": 0}}}
+
+
+def test_b1fix_unpriced_cache_writes_are_never_settled_as_ordinary_input(fake, on):
+    assert ai_budget.actual_text("gpt-6.1-terra", "standard", CACHE_WRITE_USAGE) is None    # was 2,500
+    bad = json.loads(json.dumps(CACHE_WRITE_USAGE))
+    bad["input_tokens_details"].update(cache_write_tokens=0)          # details disagree with the total
+    assert ai_budget.actual_text("gpt-6.1-terra", "standard", bad) is None
+    none = json.loads(json.dumps(CACHE_WRITE_USAGE))
+    none["input_tokens_details"].update(cache_write_tokens=0, cache_write_tokens_details={"ttl_30m_tokens": 0})
+    assert ai_budget.actual_text("gpt-6.1-terra", "standard", none) == 2_000 + 500   # nothing written: priced
+    fake.text_usage = CACHE_WRITE_USAGE
+    fake.copy_output = _cli_module().MOCK_DRAFT
+    ai_copy.draft({"topic": "x"}, target="t", target_version="v", envelope="pilot", settings=db.get_settings(),
+                  transport=fake.transport())
+    row = spend_rows()[0]
+    assert row["state"] == "unresolved" and row["actual"] is None     # the whole reservation stays counted
+
+
+@pytest.mark.parametrize("blocker", ["none", "disabled", "frozen", "busy_beyond_recent_rows"])
+def test_b1fix_preflight_reports_dispatch_truthfully(live, blocker):
+    if blocker == "disabled":
+        db.set_settings({"openai_enabled": False})
+    elif blocker == "frozen":
+        with ai_budget.tx() as c:
+            ai_budget.freeze(c, "test")
+    elif blocker == "busy_beyond_recent_rows":
+        with ai_budget.tx() as c:
+            ai_budget.reserve(c, "pilot", "writing", 10_000, "open pilot", 0, db.get_settings())
+            for _ in range(11):
+                sid = ai_budget.reserve(c, "monthly", "writing", 1_000, "later", 0, db.get_settings())
+                ai_budget.settle(c, sid, 1_000)
+    pf = live.cli.cmd_preflight(db.get_settings())
+    if blocker == "none":
+        assert pf["dispatch_possible"] is True and pf["blocking"] == []
+    else:
+        assert pf["dispatch_possible"] is False and pf["blocking"]
+    if blocker == "busy_beyond_recent_rows":
+        assert pf["open_pilot_items"] == 1

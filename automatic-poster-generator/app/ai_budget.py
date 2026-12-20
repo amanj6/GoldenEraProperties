@@ -212,6 +212,22 @@ def actual_text(model: str, mode: str, usage) -> int | None:
         return None
     if "total_tokens" in usage and _count(usage["total_tokens"]) != total_in + out:
         return None
+    det = usage.get("input_tokens_details")
+    if det is not None:
+        if not isinstance(det, dict):
+            return None
+        cached, writes = det.get("cached_tokens", 0), det.get("cache_write_tokens", 0)
+        if _count(cached) is None or _count(writes) is None or cached > total_in or writes > total_in:
+            return None
+        wd = det.get("cache_write_tokens_details")
+        if wd is not None and (not isinstance(wd, dict) or any(_count(v) is None for v in wd.values())
+                               or sum(wd.values()) != writes):
+            return None
+        # Cache writes are priced differently and no price is pinned here: never settle them as
+        # ordinary input. Any other unknown non-zero input detail is treated the same way.
+        if writes > 0 or any(v for k, v in det.items()
+                             if k not in ("cached_tokens", "cache_write_tokens", "cache_write_tokens_details")):
+            return None
     return _cost(total_in, p["in"]) + _cost(out, p["out"])
 
 
@@ -267,6 +283,24 @@ def db_path() -> Path:
 
 
 AUTO_MOCK_LEDGER = False      # tests and isolated --mock runs only: may create a synthetic ledger
+
+# Every object a usable ledger must already have. Ordinary opens check them and never create or
+# repair anything; the schema is applied only when a new ledger is deliberately made.
+REQUIRED = {"table": {"ai_spend", "ai_state", "ai_events", "ai_jobs", "ai_job_items", "ai_trial_results"},
+            "trigger": {"ai_spend_no_negative_insert", "ai_spend_no_negative_update",
+                        "ai_identity_fixed_update", "ai_identity_fixed_delete"},
+            "index": {"ai_one_live_request"}}
+
+
+def _check_structure(c: sqlite3.Connection) -> None:
+    try:
+        have = {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master")}
+    except sqlite3.DatabaseError:
+        raise LedgerUntrusted("The spending ledger is damaged, so new spending is blocked.")
+    missing = sorted(n for t, names in REQUIRED.items() for n in names if (t, n) not in have)
+    if missing:
+        raise LedgerUntrusted(f"The spending ledger is incomplete ({', '.join(missing)} missing), so new "
+                              "spending is blocked. It was not repaired.")
 
 
 def installation_file() -> Path:
@@ -332,12 +366,12 @@ def connect() -> sqlite3.Connection:
         if _identity_of(c) is None:
             raise LedgerUntrusted("The spending ledger is blank or not a Golden Era ledger, so new spending "
                                   "is blocked. It was not changed.")
+        _check_structure(c)
         try:
             if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                 c.execute("PRAGMA journal_mode=WAL")
         except sqlite3.OperationalError:
             pass                       # another process is switching it at this moment; it persists
-        c.executescript(SCHEMA)
     except BaseException:
         c.close()
         raise
@@ -390,6 +424,7 @@ def verify_live(c: sqlite3.Connection | None = None) -> str:
         if not isinstance(inst, dict) or inst.get("installation_id") != ident.get("installation_id") \
                 or inst.get("ledger_id") != ident.get("ledger_id"):
             raise LedgerUntrusted("The ledger belongs to another installation, so nothing may be sent.")
+        _check_structure(c)
         try:
             ok = c.execute("PRAGMA quick_check").fetchone()[0]
         except sqlite3.DatabaseError:
@@ -417,6 +452,7 @@ def ledger_state() -> dict:
         ident = _identity_of(c)
         if ident is None:
             return {"state": "untrusted", "kind": None, "detail": "Blank or unmarked ledger: spending blocked."}
+        _check_structure(c)
         if ident["kind"] == "mock":
             return {"state": "ok", "kind": "mock", "detail": "Synthetic ledger: never used for live work."}
         try:
@@ -650,6 +686,8 @@ def status() -> dict:
                   "pacing_allowance": pacing_allowance(), "frozen": frozen(c),
                   "available": max(0, CEILING - t["committed"]),
                   "pilot_available": max(0, PILOT - t["pilot"]),
+                  "open_pilot_items": _sum(c, "SELECT COUNT(*) FROM ai_spend WHERE envelope='pilot' "
+                                              "AND state IN ('reserved','submitted','unresolved')"),
                   "recent": [dict(r) for r in c.execute(
                       "SELECT id, envelope, purpose, label, reserved, actual, state, bill_month, updated_at "
                       "FROM ai_spend ORDER BY updated_at DESC, rowid DESC LIMIT 10")]})
