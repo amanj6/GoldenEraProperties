@@ -55,6 +55,23 @@ r = await call('GET','/api/enquiries'); r3.append(json.loads(r['body'])['summary
 res['round3'] = r3
 r = await call('GET','/api/admin/network'); res['admin'] = r['status']
 r = await call('POST', f'/api/posts/{pid}/video'); res['video'] = (r['status'], json.loads(r['body'])['detail'][:40])
+# 0B: Today works on the phone (offline), and the phone never marks a post Posted without a
+# laptop-confirmed export of that exact version
+tt = []
+r = await call('POST', '/api/today/prepare', {}); tt.append(r['status'])
+items = json.loads(r['body'])['batch']['items']; tt.append(len(items) > 0)
+r = await call('POST', f"/api/today/items/{items[0]['id']}/open"); tt.append(r['status'])
+r = await call('POST', f"/api/today/items/{items[0]['id']}/open"); tt.append(r['status'])
+from app import posts as _posts
+tt.append(len([p for p in _posts.list_posts() if (p.get('review') or {}).get('today_item') == items[0]['id']]))
+_p = _posts.get(pid)
+_db.update('posts', 'id', pid, {'status': 'ready', 'export_file': 'exports/x.png', 'version': _p['version'] + 1,
+                                'review': dict(_p['review'] or {}, render_version=_eng.RENDER_VERSION)})
+r = await call('POST', f'/api/posts/{pid}/posted', {}); tt.append(r['status']); tt.append('laptop' in json.loads(r['body'])['detail'])
+_db.execute('CREATE TABLE IF NOT EXISTS laptop_exports (post_id TEXT PRIMARY KEY, version INTEGER, state TEXT)')
+_db.execute('INSERT INTO laptop_exports VALUES(?,?,?)', (pid, _posts.get(pid)['version'], 'current'))
+r = await call('POST', f'/api/posts/{pid}/posted', {}); tt.append(r['status'])
+res['today_phone'] = tt
 json.dumps(res, default=str)
 `); } catch (e) { console.error('PYTHON ERROR:', String(e.message).slice(-3000)); process.exit(1); }
 console.log(out);

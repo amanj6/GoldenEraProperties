@@ -8,7 +8,7 @@
   <link rel="icon" href="/static/img/favicon.ico">
   <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
   <link rel="manifest" href="/static/manifest.webmanifest">
-  <link rel="stylesheet" href="/static/app.css?v=9">
+  <link rel="stylesheet" href="/static/app.css?v=11">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -22,6 +22,12 @@
       <button class="btn-text" id="textBigger" aria-label="Make text bigger">A+</button>
     </div>
   </header>
+  <nav class="tabbar" aria-label="Main">
+    <a href="#/" data-tab="today"><span aria-hidden="true">☀️</span><span>Today</span></a>
+    <a href="#/developer" data-tab="developer"><span aria-hidden="true">🏢</span><span>Developer deals</span></a>
+    <a href="#/posts" data-tab="posts"><span aria-hidden="true">🗂️</span><span>Saved posts</span></a>
+    <a href="#/more" data-tab="more" class="more"><span aria-hidden="true">⚙️</span><span>Help &amp; settings</span></a>
+  </nav>
   <main id="main" tabindex="-1"></main>
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="modal" class="modal" hidden>
@@ -31,6 +37,6 @@
   </div>
   <noscript>This app needs JavaScript switched on in your browser.</noscript>
   <script src="/static/phone/away.js?v=8"></script>
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

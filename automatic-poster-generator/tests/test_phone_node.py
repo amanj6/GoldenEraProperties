@@ -28,6 +28,7 @@ def test_engine_answers_like_the_laptop(tmp_path):
     assert code == 0, out
     assert '"status": [200, true]' in out and '"admin": 403' in out and '"away"' in out
     assert '"round3": [200, 200, 200, 200, 200, 1]' in out, out
+    assert '"today_phone": [200, true, 200, 200, 1, 400, true, 200]' in out, out
     import json
     res = json.loads(next(ln for ln in out.splitlines() if ln.startswith("{")))
     foot = res["footer"]

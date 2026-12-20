@@ -103,3 +103,51 @@ def qr_matrix(data: str) -> list[list[bool]]:
     q.add_data(data)
     q.make(fit=True)
     return [list(row) for row in q.get_matrix()]
+
+
+# ------------------------------------------------------------- Today demo batch (synthetic)
+HASHTAGS = ["#DubaiRealEstate", "#GoldenEraProperties"]
+
+
+def _idea(kind, title, category, layout, text, caption, label, **extra):
+    comp = comp_for(layout, text=dict(text), palette=extra.pop("palette", "navy_gold"))
+    comp.pop("slides", None)
+    return {"kind": kind, "title": title, "category": category, "category_name": category.title(),
+            "label": label, "why": "Synthetic demo idea", "composition": comp, "caption": caption,
+            "hashtags": HASHTAGS, "source": extra.pop("source", {}), "review": extra.pop("review", {}),
+            "topic_id": None, "news_id": None, **extra}
+
+
+def six_ideas() -> dict:
+    """Five synthetic ideas (news, education, project spotlight, area comparison, trust swipe post);
+    the sixth item of the demo is a developer deal added with 'Use today'. No real data."""
+    swipe = carousel_comp(4)
+    swipe["slides"][0]["text"] = {"headline": "Why families choose us", "kicker": "Swipe"}
+    swipe["slides"][1]["text"] = {"headline": "We answer on the same day", "body": "Every message gets a reply."}
+    swipe["slides"][2]["text"] = {"headline": "We explain every fee", "body": "No surprises at transfer."}
+    ideas = [
+        _idea("news", "Dubai rents: what the new index means", "news", "editorial",
+              {"headline": "New rental index explained", "kicker": "Dubai news",
+               "body": "What the change means for renewals.", "source_line": "Source: Example News, 19 Dec 2026"},
+              "The new rental index changes how renewals are calculated. Here is what it means for tenants and owners.",
+              "News", source={"publisher": "Example News", "url": "https://example.test/news/rent-index",
+                              "published": "2026-12-19", "retrieved": "2026-12-20T06:00:00+04:00"}),
+        _idea("evergreen", "Five costs to budget when you buy", "education", "checklist",
+              {"headline": "Five costs to budget", "kicker": "Buyer guide",
+               "points": ["Transfer fee", "Agency fee", "Mortgage fees", "Service charges", "Moving costs"]},
+              "Buying in Dubai? Budget for these five costs before you sign.", "Investment basics"),
+        _idea("evergreen", "Project spotlight: waterfront living", "location", "lifestyle",
+              {"headline": "Waterfront living", "accent": "close to the city",
+               "body": "Walks by the water, minutes from work."},
+              "A closer look at life by the water, minutes from the centre.", "Project spotlight"),
+        _idea("evergreen", "Marina or Downtown? A quick comparison", "location", "neighbourhood",
+              {"headline": "Marina or Downtown?", "area": "Dubai Marina", "kicker": "Area comparison",
+               "points": ["Marina: beach and boats", "Downtown: shops and city views"]},
+              "Two popular areas, two different lifestyles. Which suits you?", "Area comparison"),
+        {"kind": "carousel", "title": "Why families choose us", "category": "company", "category_name": "Company",
+         "label": "Swipe post", "why": "Synthetic demo idea", "composition": swipe,
+         "caption": "What makes a good agent? Swipe to see how we work.", "hashtags": HASHTAGS,
+         "source": {}, "review": {}, "topic_id": None, "news_id": None, "slides": 4},
+    ]
+    return {"ideas": ideas, "news": {"state": "ok", "text": "Checked the news (synthetic demo).",
+                                     "checked_at": "2026-12-20T06:00:00+04:00"}}

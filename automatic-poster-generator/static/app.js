@@ -144,7 +144,14 @@ function backLink(href, text = 'Back') {
 
 // ------------------------------------------------------------------- router
 const routes = [
-  [/^#?\/?$/, viewHome],
+  [/^#?\/?$/, viewToday],
+  [/^#\/home$/, viewHome],
+  [/^#\/today\/review\/(\w+)$/, viewTodayReview],
+  [/^#\/today\/summary$/, viewTodaySummary],
+  [/^#\/today\/ready$/, viewTodayReady],
+  [/^#\/more$/, viewMore],
+  [/^#\/family$/, viewFamily],
+  [/^#\/family\/check\/(\w+)$/, viewFamilyCheck],
   [/^#\/pair$/, viewPair],
   [/^#\/suggest$/, viewSuggest],
   [/^#\/edit\/(\w+)$/, viewEditor],
@@ -166,10 +173,20 @@ const routes = [
   [/^#\/property\/(\w+)$/, viewProperty],
 ];
 let leaveGuard = null;
+function markTab(hash) {
+  const tab = /^#\/(developer)/.test(hash) ? 'developer'
+    : /^#\/(posts|post\/|week)/.test(hash) ? 'posts'
+      : /^#\/(more|settings|help|family|enquiry|replies|trust|news|property|swipe|suggest|edit|check|pair|welcome|home)/.test(hash) ? 'more' : 'today';
+  document.querySelectorAll('.tabbar a').forEach((a) => {
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+}
+
 async function route() {
   if (leaveGuard && !leaveGuard()) return;
   leaveGuard = null;
   const hash = location.hash || '#/';
+  markTab(hash);
   for (const [re, fn] of routes) {
     const m = hash.match(re);
     if (m) {
@@ -1861,6 +1878,402 @@ function viewHelp() {
         h('li', {}, '“Cannot reach the laptop”: make sure the laptop is on, the black app window is open, and the phone is on the same Wi‑Fi.'),
         h('li', {}, '“News unavailable”: the internet or a news site is down. You still get good ideas from the saved list.'),
         h('li', {}, 'Text too small warning: shorten the words a little.'))));
+}
+
+// ===================================================================== Today (0B)
+// One list of posts a day. Tap a poster to review it; Keep & next only selects; one final
+// Approve step makes the finished pictures; Posts ready has Download and Copy caption.
+const TODAY_UNDO = 'gep_today_undo';
+const nicePrettyDate = (iso) => { try { return new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }); } catch (e) { return iso; } };
+
+function itemThumb(it) {
+  if (it.post && !it.post.deleted) return `/api/posts/${it.post.id}/thumb?v=${it.post.thumb_v}`;
+  return `/api/today/items/${it.id}/thumb`;
+}
+function itemBadge(it) {
+  const p = it.post;
+  if (p && p.status === 'posted') return ['posted', 'Posted'];
+  if (p && p.status === 'ready' && p.export_state === 'current') return ['ready', 'Ready ✓'];
+  if (it.outcome === 'family' || (p && p.family)) return ['warn', 'Family will check'];
+  if (it.outcome === 'failed') return ['warn', 'Not finished – try again'];
+  if (it.changed || it.outcome === 'changed') return ['warn', 'Changed – look again'];
+  if (it.decision === 'keep') return ['ready', 'Kept ✓'];
+  if (it.decision === 'skip') return ['draft', 'Skipped'];
+  return ['planned', 'Not looked at yet'];
+}
+function todayCounts(b) {
+  const c = { total: b.items.length, kept: 0, skipped: 0, open: 0, ready: 0, eligible: 0, family: 0 };
+  for (const it of b.items) {
+    const p = it.post;
+    if (p && (p.status === 'ready' && p.export_state === 'current' || p.status === 'posted')) { c.ready++; continue; }
+    if (it.decision === 'keep' && !it.changed) { c.kept++; if (it.eligible) c.eligible++; else c.family++; }
+    else if (it.decision === 'skip') c.skipped++;
+    else c.open++;
+  }
+  return c;
+}
+function nextOpenItem(b) {
+  const n = b.items.length;
+  for (let k = 0; k < n; k++) {
+    const it = b.items[(b.cursor + k) % n];
+    if (it && !it.decision && !(it.post && (it.post.status === 'ready' && it.post.export_state === 'current' || it.post.status === 'posted'))) return it;
+  }
+  return null;
+}
+
+async function viewToday() {
+  const s = S.status.settings || {};
+  if (!s.onboarding_done && S.status.is_laptop) { location.hash = '#/welcome'; return; }
+  const st = await GET('/api/today');
+  const b = st.batch;
+  const head = h('div', { class: 'today-head' },
+    h('h1', {}, 'Today'),
+    h('p', { class: 'small' }, nicePrettyDate(st.date)));
+  if (!b || !b.items.length) {
+    const prepare = h('button', { class: 'btn primary huge', onclick: () => prepareToday(prepare) }, '✨ Prepare today’s posts');
+    const earlier = st.earlier || (!b && st.previous && st.previous.unfinished ? st.previous : null);
+    setView(head,
+      h('div', { class: 'today-start card' },
+        h('p', { class: 'lead' }, 'The app checks the Dubai property news, then makes a few different posts for you to look at.'),
+        prepare,
+        h('div', { id: 'prepStatus', 'aria-live': 'polite' })),
+      earlier ? h('div', { class: 'notice info' },
+        h('strong', {}, `You have ${earlier.unfinished} unfinished post${earlier.unfinished === 1 ? '' : 's'} from ${nicePrettyDate(earlier.date)}.`),
+        h('div', { class: 'row', style: { marginTop: '8px' } },
+          h('button', { class: 'btn', onclick: async () => { await POST('/api/today/resume'); route(); } }, 'Continue those posts'),
+          h('span', { class: 'small' }, 'Nothing is deleted: they are also in Saved posts.'))) : null,
+      b && b.items.length === 0 && b.prepared ? h('div', { class: 'notice warn' }, 'No posts could be prepared just now. ', h('a', { href: '#/swipe' }, 'Choose a swipe post instead')) : null);
+    return;
+  }
+  const c = todayCounts(b);
+  const nxt = nextOpenItem(b);
+  let primary;
+  if (nxt) {
+    const pos = b.items.indexOf(nxt) + 1;
+    primary = h('a', { class: 'btn primary huge', href: '#/today/review/' + nxt.id },
+      c.open === c.total ? 'Start: look at post 1' : `Continue: post ${pos} of ${c.total}`, ' →');
+  } else if (c.eligible) {
+    primary = h('a', { class: 'btn gold huge', href: '#/today/summary' }, `Next: approve ${c.eligible} post${c.eligible === 1 ? '' : 's'}`, ' →');
+  } else if (c.ready) {
+    primary = h('a', { class: 'btn gold huge', href: '#/today/ready' }, `Posts ready: download (${c.ready})`, ' →');
+  } else if (c.kept) {
+    primary = h('a', { class: 'btn primary huge', href: '#/today/summary' }, `See your ${c.kept} kept post${c.kept === 1 ? '' : 's'}`, ' →');
+  } else {
+    primary = h('p', { class: 'notice info' }, 'You skipped every post today. Tap one below to look at it again.');
+  }
+  const grid = h('div', { class: 'today-grid' }, b.items.map((it, i) => {
+    const [cls, label] = itemBadge(it);
+    return h('a', { class: 'today-tile', href: '#/today/review/' + it.id, 'aria-label': `Post ${i + 1} of ${b.items.length}: ${it.title}. ${label}. Tap to review.` },
+      h('img', { src: itemThumb(it), alt: '', loading: 'lazy' }),
+      h('span', { class: 'tile-meta' },
+        h('span', { class: 'badge ' + cls }, label),
+        it.slides > 1 ? h('span', { class: 'small' }, `🖐 ${it.slides} slides`) : null,
+        h('span', { class: 'tile-title' }, it.title)));
+  }));
+  const news = b.news && b.news.state && b.news.state !== 'ok' ? h('p', { class: 'small' }, b.news.text) : null;
+  setView(
+    h('div', { class: 'today-top' }, head, primary,
+      h('p', { class: 'small', role: 'status' }, [`${c.total} posts`, c.ready ? `${c.ready} ready` : '', c.eligible ? `${c.eligible} kept` : '', c.family ? `${c.family} waiting for the family` : '', c.skipped ? `${c.skipped} skipped` : '', c.open ? `${c.open} to look at` : ''].filter(Boolean).join(' · '))),
+    b.carried_from ? h('p', { class: 'small' }, `These posts were started on ${nicePrettyDate(b.carried_from)}.`) : null,
+    h('h2', { class: 'tap-hint' }, 'Tap a poster to review'),
+    grid, news,
+    c.ready && (nxt || c.kept) ? h('p', {}, h('a', { href: '#/today/ready' }, `See the ${c.ready} post${c.ready === 1 ? '' : 's'} ready to download →`)) : null);
+}
+
+async function prepareToday(btn) {
+  btn.disabled = true;
+  const box = $('#prepStatus');
+  box.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner small-spin', 'aria-hidden': 'true' }),
+    h('span', {}, 'Checking the latest Dubai property news and preparing your posts… this can take up to a minute.')));
+  try {
+    await POST('/api/today/prepare', {});
+    route();
+  } catch (e) {
+    btn.disabled = false;
+    box.replaceChildren(errorBox(e), h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: () => prepareToday(btn) }, 'Try again'),
+      h('a', { class: 'btn', href: '#/swipe' }, 'Choose a ready swipe post instead')));
+  }
+}
+
+async function viewTodayReview(itemId) {
+  setView(h('div', { class: 'progress', role: 'status' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', {}, 'Opening the post…')));
+  let info;
+  try { info = await POST(`/api/today/items/${itemId}/open`); }
+  catch (e) { setView(backLink('#/', 'Today'), errorBox(e)); return; }
+  const it = info.item, p = info.post;
+  const n = p.slides || 1;
+  let slide = 0;
+  const seen = new Set([0]);
+  const ready = p.status === 'ready' && p.export_state === 'current' || p.status === 'posted';
+  const img = h('img', { class: 'review-img', alt: `Poster: ${p.title}` });
+  const slideLabel = h('span', { class: 'slide-count', 'aria-live': 'polite' });
+  const prevBtn = h('button', { class: 'btn small', onclick: () => showSlide(slide - 1) }, '← Previous slide');
+  const nextSlideBtn = h('button', { class: 'btn small', onclick: () => showSlide(slide + 1) }, 'Next slide →');
+  const imgUrl = (k, w) => p.status === 'draft' || !ready ? `/api/posts/${p.id}/preview?w=${w}&v=${p.thumb_v}` + (n > 1 ? `&slide=${k}` : '')
+    : (n > 1 ? `/api/posts/${p.id}/slides/${k + 1}` : `/api/posts/${p.id}/download`);
+  const keepBtn = h('button', { class: 'btn primary big-btn' });
+  function showSlide(k) {
+    slide = Math.max(0, Math.min(n - 1, k));
+    seen.add(slide);
+    img.src = imgUrl(slide, 720);
+    slideLabel.textContent = n > 1 ? `Slide ${slide + 1} of ${n}` + (seen.size < n ? ` · ${n - seen.size} not seen yet` : ' · all seen ✓') : '';
+    prevBtn.disabled = slide === 0 || null;
+    nextSlideBtn.disabled = slide === n - 1 || null;
+    updateKeep();
+  }
+  function allSeen() { return n <= 1 || seen.size >= n || it.seen_all; }
+  function updateKeep() {
+    if (ready) { keepBtn.textContent = 'Next post →'; return; }
+    keepBtn.textContent = allSeen() ? (it.decision === 'keep' ? '✓ Kept – next post →' : '✓ Keep & next') : `Next slide → (${seen.size} of ${n} seen)`;
+  }
+  const checks = (info.specific || []).map((c) => {
+    const cb = h('input', { type: 'checkbox', value: c.id });
+    if ((it.confirmed || []).includes(c.id)) cb.checked = true;
+    return h('label', { class: 'check-line' }, cb, h('span', {}, c.text));
+  });
+  const confirmed = () => checks.map((l) => l.querySelector('input')).filter((i) => i.checked).map((i) => i.value);
+  const go = (href) => { location.hash = href; };
+  const afterDecide = (stt) => {
+    const b = stt.batch;
+    const nx = nextOpenItem(b);
+    go(nx ? '#/today/review/' + nx.id : '#/today/summary');
+  };
+  keepBtn.onclick = async () => {
+    if (ready) { const b = (await GET('/api/today')).batch; const nx = nextOpenItem(b); go(nx ? '#/today/review/' + nx.id : '#/today/ready'); return; }
+    if (!allSeen()) {
+      const unseen = [...Array(n).keys()].find((k) => !seen.has(k));
+      showSlide(unseen === undefined ? slide + 1 : unseen); return;
+    }
+    keepBtn.disabled = true;
+    try {
+      const r = await POST(`/api/today/items/${it.id}/decide`, { decision: 'keep', seen_all: allSeen(), confirmed: confirmed() });
+      sessionStorage.setItem(TODAY_UNDO, it.id);
+      toast('Kept ✓');
+      afterDecide(r);
+    } catch (e) { keepBtn.disabled = false; toast(e.message, 5000); }
+  };
+  const skip = async () => {
+    try {
+      const r = await POST(`/api/today/items/${it.id}/decide`, { decision: 'skip' });
+      sessionStorage.setItem(TODAY_UNDO, it.id);
+      toast('Skipped. The draft is kept in Saved posts.');
+      afterDecide(r);
+    } catch (e) { toast(e.message, 5000); }
+  };
+  const undo = async () => {
+    const last = sessionStorage.getItem(TODAY_UNDO);
+    if (!last) { toast('Nothing to undo.'); return; }
+    await POST(`/api/today/items/${last}/decide`, { decision: null });
+    sessionStorage.removeItem(TODAY_UNDO);
+    toast('Undone ✓');
+    if (last === it.id) route(); else go('#/today/review/' + last);
+  };
+  const st = await GET('/api/today');
+  const items = st.batch ? st.batch.items : [];
+  const idx = items.findIndex((x) => x.id === it.id);
+  const prevItem = idx > 0 ? items[idx - 1] : null;
+  const capFull = (p.caption || '') + (p.hashtags ? '\n\n' + p.hashtags : '');
+  const capShort = capFull.length > 260 ? capFull.slice(0, 260).replace(/\s+\S*$/, '') + '…' : capFull;
+  const capBox = h('div', { class: 'caption-box' }, capShort);
+  const src = p.source || {};
+  const [bcls, blabel] = itemBadge(it);
+  setView(
+    h('div', { class: 'review-top' },
+      h('a', { class: 'back', href: '#/' }, '← All posts'),
+      h('span', { class: 'pos' }, `${info.position} of ${info.total}`)),
+    h('div', { class: 'review' },
+      h('div', { class: 'review-art' },
+        h('button', { class: 'art-btn', 'aria-label': 'Make the picture bigger', onclick: () => openModal(h('h2', { id: 'modalTitle', class: 'sr' }, 'Bigger picture'), h('img', { src: imgUrl(slide, 1080), alt: `Poster: ${p.title}`, style: { width: '100%' } }), h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: closeModal }, 'Close'))) }, img),
+        n > 1 ? h('div', { class: 'slide-nav' }, prevBtn, slideLabel, nextSlideBtn) : h('p', { class: 'small center' }, 'Tap the picture to make it bigger.')),
+      h('div', { class: 'review-side' },
+        h('h1', { class: 'review-title' }, p.title),
+        h('p', {}, h('span', { class: 'badge ' + bcls }, blabel), it.label ? h('span', { class: 'small' }, ' · ' + it.label) : null),
+        h('div', { class: 'review-actions' + (ready ? ' single' : '') },
+          keepBtn,
+          ready ? null : h('button', { class: 'btn', onclick: skip }, 'Skip')),
+        h('div', { class: 'row review-nav' },
+          prevItem ? h('a', { class: 'btn small', href: '#/today/review/' + prevItem.id }, '← Back') : null,
+          h('button', { class: 'btn small', onclick: undo }, '↶ Undo')),
+        ready ? h('p', { class: 'notice ok' }, 'This post is approved. Its pictures are ready in “Posts ready”.') : null,
+        it.note ? h('p', { class: 'notice warn' }, it.note) : null,
+        info.family_only ? h('p', { class: 'notice info' }, 'The family checks developer deals first (the offer, permission and agent details). You can keep it: it will wait for them and will not hold up your other posts.') : null,
+        info.needs_date ? h('p', { class: 'notice info' }, 'The family needs to confirm the date of this news story. You can keep it: it will wait for them.') : null,
+        checks.length && !ready ? h('div', { class: 'card checks' },
+          h('strong', {}, 'Please tick what you have checked'),
+          src.url ? h('p', {}, h('a', { class: 'btn small', href: src.url, target: '_blank', rel: 'noopener' }, `Open the article (${src.publisher || 'source'}) ↗`)) : null,
+          h('p', { class: 'small' }, 'If you are not sure, leave it unticked. The family will check it, and your other posts are not held up.'),
+          checks) : null,
+        h('h2', {}, 'Caption'),
+        capBox,
+        capFull.length > capShort.length ? h('button', { class: 'btn small', onclick: (e) => { capBox.textContent = capFull; e.target.remove(); } }, 'Show the full caption') : null,
+        src.url ? h('p', { class: 'small' }, 'Source: ', h('strong', {}, src.publisher || 'news website'), src.published ? `, ${fmtDate(src.published)}` : '', ' · ',
+          h('a', { href: src.url, target: '_blank', rel: 'noopener' }, 'Open the article ↗')) : null)));
+  showSlide(0);
+}
+
+async function viewTodaySummary() {
+  const st = await GET('/api/today');
+  const b = st.batch;
+  if (!b) { location.hash = '#/'; return; }
+  const c = todayCounts(b);
+  const open = b.items.filter((it) => !it.decision && !(it.post && it.post.status !== 'draft'));
+  const kept = b.items.filter((it) => it.decision === 'keep' && it.post && it.post.status === 'draft' && !it.changed);
+  const elig = kept.filter((it) => it.eligible);
+  const fam = kept.filter((it) => !it.eligible);
+  const skipped = b.items.filter((it) => it.decision === 'skip');
+  const ack = h('input', { type: 'checkbox', id: 'ack' });
+  const label = elig.length ? `✓ Approve ${elig.length} post${elig.length === 1 ? '' : 's'}` : (fam.length ? `Send ${fam.length} to the family` : 'Nothing to approve');
+  const go = h('button', { class: 'btn gold huge', disabled: (!kept.length) || null }, label);
+  const out = h('div', { 'aria-live': 'polite' });
+  go.onclick = async () => {
+    if (!ack.checked) { toast('Please tick the box first.', 4000); ack.focus(); return; }
+    go.disabled = true;
+    out.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner small-spin', 'aria-hidden': 'true' }), h('span', {}, 'Making the finished pictures… please keep this page open.')));
+    try {
+      const r = await POST('/api/today/approve', { acknowledged: true });
+      const res = r.batch.result || {};
+      if ((res.failed || []).length) toast(`${res.failed.length} post(s) could not be finished. You can try again.`, 6000);
+      location.hash = '#/today/ready';
+    } catch (e) { go.disabled = false; out.replaceChildren(errorBox(e)); }
+  };
+  const strip = (list, why) => h('div', { class: 'strip' }, list.map((it) => h('a', { class: 'strip-item', href: '#/today/review/' + it.id },
+    h('img', { src: itemThumb(it), alt: '' }), h('span', {}, it.title), why ? h('span', { class: 'small' }, why(it)) : null)));
+  setView(
+    backLink('#/', 'Today'),
+    h('h1', {}, 'Ready to approve'),
+    kept.length ? h('div', { class: 'card approve-box' },
+      h('label', { class: 'check-line' }, ack, h('span', {}, b.acknowledgement)),
+      go, out) : h('p', { class: 'notice info' }, 'You have not kept any posts yet.'),
+    open.length ? h('p', { class: 'notice warn' }, `${open.length} post${open.length === 1 ? '' : 's'} not looked at yet. `, h('a', { href: '#/today/review/' + open[0].id }, 'Look at them')) : null,
+    elig.length ? [h('h2', {}, `Will be approved (${elig.length})`), strip(elig)] : null,
+    fam.length ? [h('h2', {}, `Will wait for the family (${fam.length})`), h('p', { class: 'small' }, 'These need a check only the family can do. They do not hold up the others.'), strip(fam, (it) => it.family_reason || '')] : null,
+    skipped.length ? [h('h2', {}, `Skipped (${skipped.length})`), h('p', { class: 'small' }, 'Tap one to change your mind.'), strip(skipped)] : null,
+    c.ready ? h('p', {}, h('a', { href: '#/today/ready' }, `${c.ready} post${c.ready === 1 ? ' is' : 's are'} already ready →`)) : null);
+}
+
+async function viewTodayReady() {
+  const st = await GET('/api/today');
+  const b = st.batch;
+  if (!b) { location.hash = '#/'; return; }
+  const local = S.status.is_laptop;
+  const ready = b.items.filter((it) => it.post && it.post.status === 'ready' && it.post.export_state === 'current');
+  const fam = b.items.filter((it) => it.outcome === 'family');
+  const failed = b.items.filter((it) => it.outcome === 'failed');
+  const changed = b.items.filter((it) => it.outcome === 'changed');
+  const stale = b.items.filter((it) => it.post && it.post.status === 'ready' && it.post.export_state !== 'current');
+  const card = (it) => {
+    const p = it.post;
+    const n = it.slides > 1 ? it.slides : 1;
+    const box = h('div', { 'aria-live': 'polite' });
+    const save = async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await POST(`/api/posts/${p.id}/save-to-downloads`, { open: true });
+        box.replaceChildren(h('p', { class: 'notice ok' }, '✓ Saved in ', h('code', {}, r.folder), '. The caption is in caption.txt in the same folder.'));
+      } catch (err) { box.replaceChildren(errorBox(err)); }
+      e.target.disabled = false;
+    };
+    return h('article', { class: 'ready-card card' },
+      h('img', { src: itemThumb(it), alt: 'Finished poster: ' + it.title }),
+      h('div', { class: 'ready-body' },
+        h('h3', {}, it.title),
+        n > 1 ? h('p', { class: 'small' }, `Swipe post: ${n} slides. Post them together, in order.`) : null,
+        h('div', { class: 'ready-actions' },
+          h('a', { class: 'btn gold', href: `/api/posts/${p.id}/download`, download: '' }, n > 1 ? `⬇ Download (${n} slides)` : '⬇ Download'),
+          h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + (p.hashtags ? '\n\n' + p.hashtags : ''), 'Caption copied') }, '📋 Copy caption'),
+          local ? h('button', { class: 'btn small', onclick: save }, '📁 Save to my Downloads folder') : null),
+        n > 1 ? h('details', {}, h('summary', {}, 'One slide at a time (easier on a phone)'),
+          h('div', { class: 'row' }, Array.from({ length: n }, (_, i) => h('a', { class: 'btn small', href: `/api/posts/${p.id}/slides/${i + 1}`, download: '' }, `Slide ${i + 1}`)))) : null,
+        box));
+  };
+  setView(
+    backLink('#/', 'Today'),
+    h('h1', {}, 'Posts ready'),
+    ready.length ? h('div', { class: 'notice ok' },
+      h('strong', {}, `${ready.length} post${ready.length === 1 ? ' is' : 's are'} ready.`),
+      ' For each one: Download, Copy caption, then create the post in Meta Business Suite and paste the caption.',
+      h('div', { class: 'row', style: { marginTop: '8px' } },
+        h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗'),
+        h('span', { class: 'small' }, 'Downloading or opening Meta does not mark anything as posted.'))) : h('p', { class: 'notice info' }, 'No posts are ready yet.'),
+    failed.length ? h('div', { class: 'notice bad' }, `${failed.length} post${failed.length === 1 ? '' : 's'} could not be finished. `,
+      h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/approve', { acknowledged: true }); route(); } catch (e) { toast(e.message, 5000); } } }, 'Try again')) : null,
+    changed.length ? h('p', { class: 'notice warn' }, `${changed.length} post${changed.length === 1 ? ' was' : 's were'} changed after you kept ${changed.length === 1 ? 'it' : 'them'}. `, h('a', { href: '#/today/review/' + changed[0].id }, 'Look again')) : null,
+    stale.length ? h('p', { class: 'notice warn' }, stale[0].post.ready_note || 'Some posts need a fresh look.') : null,
+    h('div', { class: 'ready-list' }, ready.map(card)),
+    fam.length ? [h('h2', {}, `Waiting for the family (${fam.length})`),
+      h('ul', {}, fam.map((it) => h('li', {}, h('strong', {}, it.title), ': ', it.note || '')))] : null,
+    h('p', { class: 'small' }, 'After posting, open the post in Saved posts and press “Mark as posted”.'));
+}
+
+// ------------------------------------------------------------ Help & settings, family tools
+function viewMore() {
+  const link = (href, ico, title, sub) => h('a', { class: 'big-action', href }, h('span', { class: 'ico', 'aria-hidden': 'true' }, ico), h('span', {}, title, h('small', {}, sub)));
+  setView(h('h1', {}, 'Help & settings'),
+    h('div', { class: 'home-actions' },
+      link('#/help', '❓', 'How to use the app', 'Step-by-step help with the same words as the buttons'),
+      link('#/settings', '⚙️', 'Settings', 'Company details, logo, WhatsApp, phone connection, backups'),
+      link('#/family', '🧰', 'Family tools', 'Checks for held posts, the editor, properties, enquiries and more')));
+}
+
+async function viewFamily() {
+  const held = await GET('/api/family/held');
+  const tool = (href, ico, text) => h('a', { class: 'btn tool', href }, h('span', { 'aria-hidden': 'true' }, ico), ' ', text);
+  setView(backLink('#/more', 'Help & settings'), h('h1', {}, 'Family tools'),
+    h('p', { class: 'small' }, 'Everything that is not part of the daily job lives here.'),
+    h('h2', {}, `Waiting for a family check (${held.posts.length})`),
+    held.posts.length ? h('div', { class: 'strip' }, held.posts.map((p) => h('a', { class: 'strip-item', href: '#/family/check/' + p.id },
+      h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v}`, alt: '' }), h('span', {}, p.title), h('span', { class: 'small' }, p.reason || ''))))
+      : h('p', { class: 'small' }, 'Nothing is waiting.'),
+    h('h2', {}, 'Make and change posts'),
+    h('div', { class: 'tools' },
+      tool('#/suggest', '✨', 'Four ideas (the old idea screen)'),
+      tool('#/property', '🏠', 'A property we have (listings)'),
+      tool('#/swipe', '🖐', 'Swipe posts library'),
+      tool('#/news', '📰', 'Paste a news link'),
+      tool('#/trust', '⭐', 'Clients & team (consent)'),
+      tool('#/developer', '🏢', 'Developer deals')),
+    h('h2', {}, 'Leads and replies'),
+    h('div', { class: 'tools' },
+      tool('#/enquiry', '📞', 'Someone got in touch (find the post)'),
+      tool('#/replies', '💬', 'Reply templates'),
+      tool('#/week', '📅', 'My week')),
+    h('p', { class: 'small' }, 'To change a post’s words, colours, photos or template: open it in Saved posts and press Edit. To make a short video: open a Ready post in Saved posts.'));
+}
+
+async function viewFamilyCheck(pid) {
+  const p = await GET('/api/posts/' + pid);
+  const cl = await GET(`/api/posts/${pid}/checklist`);
+  const general = new Set(['contacts', 'spelling', 'logo', 'images', 'whatsapp', 'permit_needed', 'all_slides']);
+  const boxes = cl.items.filter((i) => !general.has(i.id)).map((i) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: i.id }), h('span', {}, i.text)));
+  const reason = (p.review && p.review.needs_family && p.review.needs_family.reason) || '';
+  const out = h('div', { 'aria-live': 'polite' });
+  const save = async () => {
+    const chosen = boxes.map((l) => l.querySelector('input')).filter((i) => i.checked).map((i) => i.value);
+    try {
+      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]) });
+      await POST('/api/today/add/' + pid);
+      toast('Checked ✓ It is back in Today.');
+      location.hash = '#/';
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  };
+  const isDev = p.kind === 'developer';
+  setView(backLink('#/family', 'Family tools'), h('h1', {}, 'Family check: ' + (p.title || 'post')),
+    reason ? h('p', { class: 'notice warn' }, reason) : null,
+    cl.problems && cl.problems.length ? h('div', { class: 'notice bad' }, h('strong', {}, 'The app found a problem to fix first: '), cl.problems[0],
+      h('div', { class: 'row' }, h('a', { class: 'btn small', href: (isDev ? '#/developer/' : '#/edit/') + pid }, 'Open the editor to fix it'))) : null,
+    h('div', { class: 'grid2' },
+      h('div', {}, h('img', { src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: 'Poster', class: 'review-img' }),
+        isDev && p.source && p.source.asset_id ? h('details', {}, h('summary', {}, 'Compare with the original developer file'),
+          h('img', { src: `/api/developer/${p.source.asset_id}/original?w=900`, alt: 'Original developer file', class: 'review-img' })) : null),
+      h('div', {},
+        h('p', {}, 'Tick each check you have done yourself. When everything is ticked, the post goes back to Today for approval.'),
+        isDev ? h('p', { class: 'small' }, 'Developer material: make sure no agent names, agent phone numbers or agent QR codes remain, broker-only lines are removed, the offer is current (not expired or undated “last day” wording), and the permit QR is the right one. Use the editor to cover or crop; never change prices, discount wording or the developer’s name.') : null,
+        boxes.length ? boxes : h('p', { class: 'small' }, 'No extra checks are needed for this post.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: save }, 'Checked – send back to Today'),
+          h('a', { class: 'btn', href: (isDev ? '#/developer/' : '#/edit/') + pid }, 'Open the editor')),
+        out,
+        h('h2', {}, 'Caption'), h('div', { class: 'caption-box' }, (p.caption || '') + '\n\n' + (p.hashtags || '')))));
 }
 
 // boot
