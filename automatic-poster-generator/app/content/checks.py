@@ -2,15 +2,15 @@
 does not, and cannot, verify real-world accuracy or regulatory compliance."""
 from __future__ import annotations
 
+from ..render import engine
+
 
 def checklist_for(post: dict, settings: dict) -> list[dict]:
     comp = post.get("composition") or {}
-    contact = comp.get("contact") or {}
-    phone = contact.get("phone", settings.get("phone"))
-    email = contact.get("email", settings.get("email"))
-    web = contact.get("website", settings.get("website"))
+    # the footer always shows the company details from Settings (never per-post values)
+    phone, email, web = (settings.get(k) or "" for k in ("phone", "email", "website"))
     items = [
-        {"id": "contacts", "text": f"Phone, email and website are spelled correctly (on the poster or at the end of the caption): {phone} · {email} · {web}"},
+        {"id": "contacts", "text": f"The phone, email and website in the footer of every picture are correct: {phone} · {email} · {web}"},
         {"id": "spelling", "text": "I have read every word on the poster and the caption; spelling and meaning are right."},
         {"id": "logo", "text": "The Golden Era logo is the correct one and clearly visible."},
         {"id": "images", "text": "We are allowed to use the pictures in this post (our own, licensed, or app-drawn)."},
@@ -49,7 +49,7 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
         ]
     if "market_notes" in layouts:
         items.append({"id": "market_period", "text": "Every figure shows its period and source, and matches the source exactly."})
-    if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and settings.get("whatsapp"):
+    if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and engine.whatsapp_url(settings):
         items.append({"id": "whatsapp", "text": "The WhatsApp QR code opens a chat with our number (scan it with a phone)."})
     kind = post.get("kind")
     src = post.get("source") or {}

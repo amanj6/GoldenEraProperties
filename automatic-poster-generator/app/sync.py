@@ -47,8 +47,8 @@ BOOKKEEPING = {"news_items", "topic_usage"}
 # Settings a phone may change (the same ones it may change through the normal screens).
 PHONE_SETTING_KEYS = {"company_name", "phone", "email", "website", "wordmark_1", "wordmark_2", "wordmark_3",
                       "onboarding_done", "audience_notes", "customer_questions", "preferred_areas", "export_format",
-                      "signature_palettes", "orn", "whatsapp", "google_review_url", "show_whatsapp_qr",
-                      "logo_asset_id", "use_bundled_logo"}
+                      "signature_palettes", "orn", "whatsapp", "whatsapp_confirmed", "google_review_url",
+                      "show_whatsapp_qr", "logo_asset_id", "use_bundled_logo"}
 # Never leave the laptop.
 PRIVATE_SETTING_KEYS = {"pairing_pin", "_feed_cache"}
 # Picture folders that travel (relative names look like "assets/abc.jpg" or "my-photos/Team/x.jpg").
@@ -177,6 +177,26 @@ def _merge_counter(table: str, current: dict, phone: dict) -> dict:
 
 # ---------------------------------------------------------------- push
 
+def _guard_whatsapp_confirmation(c: sqlite3.Connection, before: dict) -> None:
+    """If a phone's changes moved the WhatsApp number to a different number, a confirmation
+    stays only if the same push confirmed exactly that new number (as Settings on the phone
+    does). An old confirmation can never come back with a re-entered number."""
+    from .render import engine
+    def val(key):
+        row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        try:
+            return json.loads(row[0]) if row else None
+        except (TypeError, ValueError):
+            return None
+    new_digits = engine.whatsapp_digits(val("whatsapp"))
+    if new_digits == engine.whatsapp_digits(before.get("whatsapp")):
+        return
+    conf = str(val("whatsapp_confirmed") or "")
+    if conf != new_digits or conf == str(before.get("whatsapp_confirmed") or ""):
+        c.execute("INSERT INTO settings(key,value) VALUES('whatsapp_confirmed', ?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(""),))
+
+
 def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict:
     """Laptop side: take in what the phone changed. Never overwrites a laptop change."""
     if config.PHONE_MODE:
@@ -186,6 +206,7 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
     if not isinstance(items, list):
         raise SyncError("Bad change list.")
     with db._lock:
+        wa_before = db.get_settings()
         c = db._connect()
         c.execute(SYNC_LOG_SQL)
         prev = c.execute("SELECT report FROM sync_log WHERE push_id=?", (push_id,)).fetchone()
@@ -271,6 +292,7 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
                     report["applied"] += 1
                 else:
                     report["kept_laptop"].append(_describe(table, current))
+            _guard_whatsapp_confirmation(c, wa_before)
             c.execute("INSERT INTO sync_log(push_id, at, report) VALUES(?,?,?)",
                       (push_id, db.now_iso(), json.dumps(report)))
             c.execute("COMMIT")
@@ -278,18 +300,23 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
             c.execute("ROLLBACK")
             raise
 
-    # 3) redraw finished posters the phone changed (outside the lock; failures only logged)
+    # 3) a post checked on the phone arrives without its picture (pictures do not travel yet):
+    # draw it once here, into a new file. Saved files are never redrawn or overwritten, and
+    # posted pictures are never redrawn (they stay exactly as posted, or show as missing).
     from . import posts
     for pid in touched_posts:
         try:
             p = posts.get(pid)
-            if not p:
+            if not p or p["status"] != "ready" or posts.needs_recheck(p):
                 continue
-            db.update("posts", "id", pid, {"thumb_file": None})
-            if p["status"] in ("ready", "posted"):
-                db.update("posts", "id", pid, {"export_file": posts.render_export(pid)})
-        except Exception as e:  # the row is safe; the picture is redrawn again on download
-            print("Could not redraw a post after sync:", type(e).__name__)
+            if posts.export_state(p)[0] == "missing":
+                export_file = posts.render_export(pid)
+                review = dict(p.get("review") or {})
+                review["export_files"] = posts._file_hashes(export_file)
+                review["export_origin"] = "drawn on the laptop after a phone check"
+                db.update("posts", "id", pid, {"export_file": export_file, "review": review})
+        except Exception as e:  # the row is safe; the post shows "the saved picture is missing"
+            print("Could not draw a post after sync:", type(e).__name__)
     return report
 
 

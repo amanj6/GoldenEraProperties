@@ -11,6 +11,7 @@ from .content.carousels import CAROUSELS, TOPIC_CAROUSELS
 from .content.library import CATEGORY_NAMES, TOPICS
 from .news import drafts
 from .news import service as news
+from .render import engine
 from .render.palettes import PALETTES, signature as signature_palettes
 
 PALETTE_IDS = list(PALETTES)
@@ -32,7 +33,7 @@ def base_comp(layout: str, palette: str, gen: str, seed: int, text: dict) -> dic
         "background": {"kind": "generated", "gen": gen, "seed": seed},
         "text": text, "logo": {"x": 0.06, "y": 0.03, "w": 0.13}, "show_wordmark": True,
         "show_footer": True, "contact": {}, "qr": {}, "illustrative_tag": True,
-        "brand_level": "light",   # small logo, no contact bar: contact details go in the caption
+        "brand_level": "light",   # small logo badge; the contact footer is always drawn (engine.draw_footer)
     }
 
 
@@ -130,9 +131,13 @@ def news_idea(item: dict, picker: _Picker, rng: random.Random) -> dict:
 
 
 def topic_idea(t: dict, picker: _Picker, rng: random.Random, why: str) -> dict:
-    layout = picker.layout(t["layouts"] or list(LAYOUT_BG))
+    text = topic_text(t)
+    # only layouts with room for every list point (a list layout must never leave a point out)
+    preferred = [l for l in (t["layouts"] or list(LAYOUT_BG)) if engine.fits_points(l, text)] or \
+        [l for l in LAYOUT_BG if engine.fits_points(l, text)]
+    layout = picker.layout(preferred)
     comp = base_comp(layout, picker.palette(layout in DARK_PHOTO_LAYOUTS), picker.gen(layout, t["backgrounds"]), rng.randint(1, 9999),
-                     topic_text(t))
+                     text)
     use_photo(comp, picker, " ".join(str(t.get(k) or "") for k in ("area", "headline", "accent", "body", "photo_hint")),
               t["category"])
     src = None
@@ -641,8 +646,9 @@ def listing_ideas(li: dict, settings: dict, rng: random.Random | None = None) ->
     qr = {"asset_id": li.get("permit_qr_id"), "ref": f"Permit {li['permit']}" if li.get("permit") else "",
           "pos": "bottom-right", "size": 0.17} if li.get("permit_qr_id") else {"ref": f"Permit {li['permit']}" if li.get("permit") else ""}
     hero_text = {"kicker": tag, "headline": listings.type_line(li), "area": f"in {area}" if area else "",
-                 "details": listings.details_line(li), "price": listings.price_line(li),
-                 "cta": "Message us to view" if rent else "Message us for details"}
+                 "details": listings.details_line(li), "price": listings.price_line(li)}
+    # no "call to action" pill: under the shared contact footer it never had room on this layout
+    # (the caption's invitation and the footer already say how to reach us)
     src = {"listing": {"id": li["id"]}, "area": area}
     tags = listings.hashtags(li)
     ideas = []

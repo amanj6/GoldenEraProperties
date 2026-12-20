@@ -90,6 +90,8 @@ def public_settings() -> dict:
     out["wordmark_2"] = s.get("wordmark_2", "PROPERTIES LLC")
     out["wordmark_3"] = s.get("wordmark_3", "DUBAI")
     out["use_bundled_logo"] = s.get("use_bundled_logo", True)
+    out["whatsapp_status"] = engine.whatsapp_status(s)
+    out["whatsapp_confirmed"] = out["whatsapp_status"] == "confirmed"
     return out
 
 
@@ -156,8 +158,29 @@ def put_settings(request: Request, body: dict = Body(...)):
         vals["ai_max_per_action"] = max(1, min(4, int(vals["ai_max_per_action"])))
     if "news_fresh_days" in vals:
         vals["news_fresh_days"] = max(1, min(60, int(vals["news_fresh_days"])))
+    vals.update(_whatsapp_confirmation(db.get_settings(), vals, body))
     db.set_settings(vals)
     return public_settings()
+
+
+def _whatsapp_confirmation(old: dict, vals: dict, body: dict) -> dict:
+    """The stored WhatsApp confirmation is never written by a client directly. A real change or
+    removal of the number clears it (so re-entering an old number does not bring it back);
+    the same number in another format keeps it. `whatsapp_confirm` confirms the number shown
+    on screen (it must match the saved number); an empty value withdraws the confirmation."""
+    out = {}
+    if "whatsapp" in vals and engine.whatsapp_digits(vals["whatsapp"]) != engine.whatsapp_digits(old.get("whatsapp")):
+        out["whatsapp_confirmed"] = ""
+    if "whatsapp_confirm" in body:
+        shown = engine.whatsapp_digits(body.get("whatsapp_confirm"))
+        saved = engine.whatsapp_digits(vals.get("whatsapp", old.get("whatsapp")))
+        if not shown:
+            out["whatsapp_confirmed"] = ""
+        elif shown != saved or not engine.whatsapp_valid(saved):
+            err(400, "That is not the WhatsApp number saved in Settings. Save the number first, then confirm it.")
+        else:
+            out["whatsapp_confirmed"] = saved
+    return out
 
 
 @app.post("/api/logo")
@@ -391,7 +414,12 @@ async def photo_upload(file: UploadFile = File(...), area: str = Form("Other"), 
 def _post_out(p: dict) -> dict:
     p = dict(p)
     p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
-    p["has_video"] = posts.video_path(p["id"]).exists()
+    p["has_video"] = posts.has_video(p)
+    state, note = posts.export_state(p)
+    p["needs_recheck"] = state == "needs_recheck"
+    p["export_state"] = state
+    p["ready_note"] = note
+    p["thumb_v"] = posts.thumb_key(p)
     return p
 
 
@@ -503,9 +531,14 @@ def make_video(pid: str):
 
 @app.get("/api/posts/{pid}/video")
 def get_video(pid: str, download: bool = False):
-    path = posts.video_path(pid)
     p = posts.get(pid)
-    if not p or not path.exists():
+    if not p:
+        err(404, "Not found")
+    try:
+        path = posts.current_video(pid)
+    except posts.NotReady as e:
+        err(400, str(e))
+    except FileNotFoundError:
         err(404, "Make the video first.")
     name = storage.export_filename(p["title"] or "post", pid, "mp4")
     headers = {"Content-Disposition": f'attachment; filename="{name}"'} if download else {}
@@ -753,6 +786,9 @@ def derive_post(pid: str, body: dict = Body(default={})):
 @app.post("/api/developer/upload")
 async def dev_upload(file: UploadFile = File(...)):
     data = await file.read()
+    own = posts.own_export_match(data)
+    if own:
+        err(400, posts.OWN_POSTER_NOTE.format(title=own.get("title") or "a saved post"))
     try:
         im = storage.read_upload(data)
     except storage.UploadError as e:

@@ -34,7 +34,8 @@ def test_slide_comp_shares_the_look_and_numbers_slides():
     assert first["_slide"] == [0, 3] and last["_slide"] == [2, 3]
     assert all(c["palette"] == "burgundy_cream" and c["background"]["photo_id"] == "dubai-marina-night"
                for c in (first, inner, last))
-    assert first["show_footer"] and last["show_footer"] and not inner["show_footer"]
+    s = db.get_settings()                          # R1: the contact footer is on every slide
+    assert all(engine.render_slide(comp, i, s)[1]["footer"]["h"] > 0 for i in range(3))
     assert "qr" not in inner and first["qr"]["ref"] == "Permit 1"       # permit on first and last slide
     assert inner["logo"]["w"] < 0.13 and inner["show_wordmark"] is False
     # the plain render of a swipe post is its cover

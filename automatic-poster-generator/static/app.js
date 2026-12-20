@@ -701,14 +701,12 @@ async function viewEditor(id) {
       presets, h('label', { class: 'field' }, 'Logo size', size),
       h('label', { class: 'field' }, wm, ' Show “Golden Era Properties LLC – Dubai” next to the logo'));
 
-    const ct = c.contact || (c.contact = {});
+    // The contact footer is on every picture and always uses the company details from Settings.
     const s = S.status.settings;
-    const cf = (k, label, type) => { const i = h('input', { type, value: ct[k] ?? s[k] ?? '' }); i.oninput = () => { ct[k] = i.value; changed(); }; return h('label', { class: 'field' }, label, i); };
-    const foot = h('input', { type: 'checkbox' }); foot.checked = c.show_footer !== false;
-    foot.onchange = () => { c.show_footer = foot.checked; changed(); };
-    const contactP = h('div', { class: 'inner' }, cf('phone', 'Phone', 'tel'), cf('email', 'Email', 'email'), cf('website', 'Website', 'text'),
-      h('label', { class: 'field' }, foot, ' Show the contact bar at the bottom'),
-      h('button', { class: 'btn small', onclick: () => { c.contact = {}; changed(true); } }, 'Use the details from Settings'));
+    const contactP = h('div', { class: 'inner' },
+      h('p', null, 'Every picture shows these at the bottom:'),
+      h('p', null, h('b', null, [s.phone, s.email, s.website].filter(Boolean).join(' · ') || 'No company details yet')),
+      h('p', { class: 'small' }, 'They come from Settings → Company, so they are the same on every post. Change them there.'));
 
     const qr = c.qr || (c.qr = {});
     const qrFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
@@ -910,7 +908,7 @@ async function viewCheck(id) {
           h('button', { class: 'btn gold', onclick: approve }, '✓ I have checked everything – make the final image'),
           h('a', { class: 'btn', href: '#/edit/' + id }, 'Go back and edit')),
         after)));
-  if (post.status === 'ready' || post.status === 'posted') after.replaceChildren(readyActions(post));
+  if ((post.status === 'ready' || post.status === 'posted') && !post.ready_note) after.replaceChildren(readyActions(post));
 }
 
 // how our Instagram profile grid will look with this post added (newest first, 3:4 tiles like Instagram)
@@ -920,7 +918,7 @@ function gridPreview(post) {
     const others = pl.posts.filter((p) => p.id !== post.id && p.status === 'posted')
       .sort((a, b) => String(b.posted_date || b.updated_at).localeCompare(String(a.posted_date || a.updated_at))).slice(0, 8);
     box.replaceChildren(h('div', { class: 'new' }, h('img', { src: r.image, alt: 'This post' })),
-      ...others.map((p) => h('div', {}, h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '', loading: 'lazy' }))));
+      ...others.map((p) => h('div', {}, h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v || p.version}`, alt: '', loading: 'lazy' }))));
   }).catch(() => box.replaceChildren());
   return h('div', {}, h('h3', {}, 'How our profile grid will look'),
     h('p', { class: 'small' }, 'This post (gold frame) next to the last posts you marked as posted. Different colours and layouts side by side look more professional.'), box);
@@ -984,6 +982,12 @@ function postActions(p) {
 
 // ----------------------------------------------------------------- gallery
 const STATUS_LABEL = { draft: 'Draft', ready: 'Checked – ready', posted: 'Posted' };
+// A Ready post checked before the contact footer existed is shown honestly, not as ready.
+// A Ready post whose saved picture is missing or changed is not offered for posting: say so in lists too.
+const readyHeld = (p) => p.status === 'ready' && ['missing', 'changed'].includes(p.export_state);
+const statusLabel = (p) => (p.needs_recheck ? 'Needs a fresh check' : readyHeld(p) ? 'Picture missing – check again'
+  : (STATUS_LABEL[p.status] || p.status));
+const statusClass = (p) => (p.needs_recheck || readyHeld(p) ? 'draft' : p.status);
 async function viewPosts() {
   const [all, del] = await Promise.all([GET('/api/posts'), GET('/api/posts?include_deleted=true')]);
   let tab = sessionStorage.getItem('gep_tab') || 'all';
@@ -996,10 +1000,10 @@ async function viewPosts() {
     const list = tab === 'deleted' ? deleted : all.posts.filter((p) => tab === 'all' || p.status === tab);
     if (!list.length) { grid.replaceChildren(h('div', { class: 'empty' }, tab === 'all' ? 'No saved posts yet. Press “What should I post today?” on the home screen.' : 'Nothing here.')); return; }
     grid.replaceChildren(...list.map((p) => h('a', { class: 'post-card', href: '#/post/' + p.id },
-      h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '', loading: 'lazy' }),
+      h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v || p.version}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'meta' },
         h('span', { class: 'title' }, p.title || 'Untitled'),
-        h('span', {}, h('span', { class: 'badge ' + p.status }, STATUS_LABEL[p.status] || p.status), ' ', h('span', { class: 'small' }, p.category_name || '')),
+        h('span', {}, h('span', { class: 'badge ' + statusClass(p) }, statusLabel(p)), ' ', h('span', { class: 'small' }, p.category_name || '')),
         h('span', { class: 'small' }, p.posted_date ? 'Posted ' + fmtDate(p.posted_date) : (p.planned_date ? 'Planned for ' + fmtDate(p.planned_date) : 'Saved ' + fmtDate(p.updated_at)))))));
   };
   setView(backLink('#/', 'Home'), h('h1', {}, 'My saved posts'),
@@ -1030,22 +1034,24 @@ async function viewPost(id) {
       toast(`${r.posts.length} extra drafts saved ✓`); location.hash = '#/posts';
     } catch (e) { toast(e.message, 5000); }
   };
-  const ready = p.status === 'ready' || p.status === 'posted';
+  const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note;
+  const canCheck = p.status !== 'posted' && (!ready);
   setView(
     backLink('#/posts', 'My saved posts'),
     h('h1', {}, p.title || 'Post'),
     h('div', { class: 'grid2' },
-      h('div', {}, h('img', { src: `/api/posts/${id}/thumb?v=${p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
+      h('div', {}, h('img', { src: `/api/posts/${id}/thumb?v=${p.thumb_v || p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
         p.composition && p.composition.slides ? h('p', { class: 'small' }, `🖐 Swipe post: cover shown, ${p.composition.slides.length} slides in total.`) : null,
-        h('p', {}, h('span', { class: 'badge ' + p.status }, STATUS_LABEL[p.status]), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : '')),
+        h('p', {}, h('span', { class: 'badge ' + statusClass(p) }, statusLabel(p)), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : ''),
+        p.ready_note ? h('p', { class: 'notice warn', role: 'status' }, p.ready_note) : null),
       h('div', {},
         h('div', { class: 'row' },
           h('a', { class: 'btn primary', href: editHref }, '✏️ Edit'),
-          ready ? null : h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting'),
+          canCheck ? h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting') : null,
           ready ? null : h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')),
         ready ? (isDev ? h('div', { class: 'row' }, h('a', { class: 'btn gold', href: `/api/posts/${id}/download`, download: '' }, '⬇ Download picture'),
           h('button', { class: 'btn', onclick: () => copyText((p.caption || '') + '\n\n' + (p.hashtags || ''), 'Caption and hashtags copied') }, '📋 Copy caption + hashtags')) : postActions(p))
-          : h('p', { class: 'small' }, 'Download becomes available after “Check before posting”.'),
+          : (p.ready_note ? null : h('p', { class: 'small' }, 'Download becomes available after “Check before posting”.')),
         h('h2', {}, 'Caption'),
         h('div', { class: 'card', style: { whiteSpace: 'pre-wrap' } }, p.caption || '(no caption)', '\n\n', p.hashtags || ''),
         p.source && p.source.url ? sourceBox(p.source, null) : null,
@@ -1234,7 +1240,7 @@ async function viewWeek(startArg) {
           move.onchange = async () => { await PUT('/api/posts/' + p.id, { planned_date: move.value || null }); load(); };
           const label = p.status === 'posted' ? ['posted', 'Posted ✓'] : (p.status === 'ready' ? ['planned', 'Planned (checked)'] : ['draft', 'Draft – planned']);
           return h('div', { class: 'day-item' },
-            h('a', { href: '#/post/' + p.id }, h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '' })),
+            h('a', { href: '#/post/' + p.id }, h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v || p.version}`, alt: '' })),
             h('span', { class: 'badge ' + label[0] }, label[1]), h('strong', {}, p.title || 'Untitled'),
             p.status !== 'posted' ? h('label', { class: 'small' }, 'Move to', move) : null,
             p.status !== 'posted' ? h('button', { class: 'btn small', onclick: async () => { await PUT('/api/posts/' + p.id, { planned_date: null }); load(); } }, 'Remove from this day') : null);
@@ -1642,7 +1648,7 @@ async function viewEnquiry() {
         h('h2', {}, '1. Which post was it about?'),
         h('div', { class: 'thumbs enquiry-posts' }, recentPosts.map((p) => h('button', {
           class: 'thumb-btn', onclick: () => { pick.post_id = p.id; step(2); }, 'aria-label': p.title },
-          h('img', { src: `/api/posts/${p.id}/thumb?v=${p.version}`, alt: '', loading: 'lazy' }),
+          h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v || p.version}`, alt: '', loading: 'lazy' }),
           h('span', { class: 'small' }, (p.review && p.review.cta_code) ? `“${p.review.cta_code}”` : '')))),
         h('p', { class: 'small' }, 'Or type the word they sent (it is in each caption):'),
         h('div', { class: 'row' }, code, h('button', { class: 'btn', onclick: () => { pick.code = code.value; step(2); } }, 'Next')),
@@ -1654,7 +1660,7 @@ async function viewEnquiry() {
       body.replaceChildren(h('h2', {}, '3. Who are they?'),
         h('div', { class: 'choice-grid' }, Object.entries(d.who).map(([k, v]) => h('button', { class: 'btn big', onclick: async () => {
           pick.who = k;
-          try { await POST('/api/enquiries', pick); toast('Noted ✓ Thank you'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); }
+          try { const r = await POST('/api/enquiries', pick); toast(r.match_note || 'Noted ✓ Thank you', r.match_note ? 7000 : undefined); location.hash = '#/'; } catch (e) { toast(e.message, 5000); }
         } }, v))));
     }
   };
@@ -1674,6 +1680,12 @@ function brandSection(s) {
   const f = {};
   const inp = (k, label, hint, type = 'text') => { f[k] = h('input', { type, value: s[k] ?? '' }); return h('label', { class: 'field' }, label, hint ? h('span', { class: 'hint' }, hint) : null, f[k]); };
   const qr = h('input', { type: 'checkbox' }); qr.checked = !!s.show_whatsapp_qr;
+  // One-time family confirmation of the exact WhatsApp number. Editing the number clears the tick.
+  const waOk = h('input', { type: 'checkbox' }); waOk.checked = !!s.whatsapp_confirmed;
+  let waEdited = false;
+  const waNote = h('p', { class: 'small' }, s.whatsapp_status === 'unconfirmed'
+    ? 'New: WhatsApp links and codes now appear only after someone in the family confirms this number once. Until then, posts invite people to message us on Instagram.'
+    : s.whatsapp_status === 'invalid' ? 'This number does not look complete. Use the international format, for example +971 50 123 4567.' : '');
   const sig = new Set(s.signature_palettes || S.meta.signature_palettes || []);
   const palBoxes = Object.entries(S.meta.palettes).map(([id, p]) => {
     const cb = h('input', { type: 'checkbox', value: id }); cb.checked = sig.has(id);
@@ -1682,11 +1694,13 @@ function brandSection(s) {
   const save = async () => {
     const pals = palBoxes.map((l) => l.querySelector('input')).filter((c) => c.checked).map((c) => c.value);
     if (pals.length < 2) { toast('Please keep at least two colours ticked.', 4000); return; }
-    await PUT('/api/settings', { orn: f.orn.value, whatsapp: f.whatsapp.value, google_review_url: f.google_review_url.value,
-      show_whatsapp_qr: qr.checked, signature_palettes: pals });
+    const body = { orn: f.orn.value, whatsapp: f.whatsapp.value, google_review_url: f.google_review_url.value,
+      show_whatsapp_qr: qr.checked, signature_palettes: pals };
+    if (waOk.checked !== !!s.whatsapp_confirmed || waEdited) body.whatsapp_confirm = waOk.checked ? f.whatsapp.value : '';
+    try { await PUT('/api/settings', body); } catch (e) { toast(e.message, 6000); return; }
     await loadStatus(); S.meta = await GET('/api/meta'); toast('Saved ✓');
   };
-  return h('details', { class: 'section' }, h('summary', {}, '⭐ Brand look & trust details'),
+  const section = h('details', { class: 'section' }, h('summary', {}, '⭐ Brand look & trust details'),
     h('div', { class: 'inner' },
       h('h3', {}, 'Our colours'),
       h('p', { class: 'small' }, 'Big brands use the same few colours on every post so people recognise them at a glance. Suggestions only use the colours ticked here; the others stay available under “More colours” in the editor.'),
@@ -1694,9 +1708,13 @@ function brandSection(s) {
       h('h3', {}, 'Licence and contact'),
       inp('orn', 'RERA office number (ORN)', 'Shown small in the contact bar, e.g. “RERA ORN 12345”. Leave empty to hide.'),
       inp('whatsapp', 'WhatsApp number', 'Only if this number really is on WhatsApp. It adds a “Scan to chat on WhatsApp” code to the last slide of swipe posts. Leave empty for no code.', 'tel'),
+      h('label', { class: 'field' }, waOk, ' I have checked that this is our company WhatsApp number (people who message it reach us)'),
+      waNote,
       h('label', { class: 'field' }, qr, ' Also show a small WhatsApp code on single posters (the last slide of a swipe post always has one)'),
       inp('google_review_url', 'Link to our Google reviews', 'From your Google Business Profile (“Ask for reviews” gives a short link).', 'url'),
       h('button', { class: 'btn primary', onclick: save }, 'Save')));
+  f.whatsapp.addEventListener('input', () => { waEdited = true; waOk.checked = false; });
+  return section;
 }
 
 async function viewTrust() {
