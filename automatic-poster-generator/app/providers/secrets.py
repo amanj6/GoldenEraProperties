@@ -65,3 +65,46 @@ def public_status() -> dict:
     acct = s["account_id"]
     return {"configured": True, "account_hint": "…" + acct[-4:] if len(acct) >= 4 else "set",
             "stored_in": "environment" if os.environ.get("GEP_CF_API_TOKEN") else str(config.secrets_dir())}
+
+
+# ---- Milestone 1A: optional OpenAI project key (server-side, laptop only) -------------------
+# Kept in the same private folder, never in the browser, Git, logs, backups, sync or the phone.
+# It is set from a terminal with `python scripts/openai_trial.py set-key` (getpass), never typed
+# into a web page or chat. A key alone never enables anything: see app/providers/openai_api.py.
+OPENAI_FILE = "openai.json"
+
+
+def load_openai_key() -> str | None:
+    env = os.environ.get("GEP_OPENAI_API_KEY")
+    if env and env.strip():
+        return env.strip()
+    p = config.secrets_dir() / OPENAI_FILE
+    if not p.exists():
+        return None
+    try:
+        key = json.loads(p.read_text("utf-8")).get("api_key")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    return key.strip() if isinstance(key, str) and key.strip() else None
+
+
+def save_openai_key(api_key: str) -> None:
+    api_key = (api_key or "").strip()
+    if not api_key:
+        raise ValueError("No key was entered.")
+    d = config.secrets_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / OPENAI_FILE
+    p.write_text(json.dumps({"api_key": api_key}), "utf-8")
+    try:
+        os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
+
+
+def remove_openai_key() -> bool:
+    p = config.secrets_dir() / OPENAI_FILE
+    if p.exists():
+        p.unlink()
+        return True
+    return False

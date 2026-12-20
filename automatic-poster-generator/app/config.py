@@ -30,6 +30,14 @@ def secrets_dir() -> Path:
     return Path.home() / ".config" / "golden-era-poster"
 
 
+def ai_trial_dir() -> Path:
+    """Milestone 1A: the OpenAI spending ledger and every trial result. Deliberately outside
+    DATA_DIR, so it is never in backups, the phone snapshot, sync, Today, Saved posts or
+    downloads, and a restored backup can never roll the ledger back or lose a reservation."""
+    override = os.environ.get("GEP_AI_TRIAL_DIR")
+    return Path(override) if override else secrets_dir() / "ai-trial"
+
+
 def data_path(*parts: str) -> Path:
     p = DATA_DIR.joinpath(*parts)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -73,6 +81,11 @@ DEFAULT_SETTINGS = {
     "ai_daily_cap": 8,
     "ai_max_per_action": 4,
     "ai_auto_generate": False,
+    # Milestone 1A (optional OpenAI, off by default). openai_enabled allows new paid work to be
+    # reserved; openai_live is the laptop half of the two live switches (GEP_OPENAI_LIVE=1 is the
+    # other). Live work is additionally refused in code until separately authorised.
+    "openai_enabled": False,
+    "openai_live": False,
     "export_format": "png",
     # Brand look: suggestions use only these colour schemes (others stay in the editor)
     "signature_palettes": ["navy_gold", "burgundy_cream", "sand_charcoal", "slate_cream", "charcoal_gold"],

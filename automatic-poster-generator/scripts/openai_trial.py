@@ -1,0 +1,201 @@
+"""Milestone 1A: family/developer command for the optional OpenAI trial (laptop only).
+
+    python scripts/openai_trial.py status
+    python scripts/openai_trial.py plan                  # what the pilot would authorise; spends nothing
+    python scripts/openai_trial.py [--mock] standard | submit | edit | copy   # pilot envelope only
+    python scripts/openai_trial.py --mock mock-finish    # synthetic batches complete (mock only)
+    python scripts/openai_trial.py render                # newest trial picture -> trial renders folder
+    python scripts/openai_trial.py resume [JOB]          # allowed while disabled or frozen
+    python scripts/openai_trial.py cancel JOB
+    python scripts/openai_trial.py reconcile SPEND_ID (--actual-usd X | --unbilled)
+    python scripts/openai_trial.py clear-freeze
+    python scripts/openai_trial.py enable | disable      # new spending switch (openai_enabled)
+    python scripts/openai_trial.py set-key | remove-key  # getpass; never in a browser or chat
+
+Every paid command here uses the PILOT envelope (USD 1 in total, for ever) and refuses when it is
+used up: it never falls back to the monthly envelope. Live work is refused in code (USD 0 is
+authorised). ``--mock`` runs against a synthetic stand-in and is refused unless GEP_DATA_DIR,
+GEP_SECRETS_DIR and GEP_AI_TRIAL_DIR all point inside .local/tmp.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from app import ai_budget, ai_copy, ai_jobs, ai_trial, config, db  # noqa: E402
+from app.providers import openai_mock, secrets  # noqa: E402
+
+PILOT_PROMPT = ("Golden-hour view across a modern Dubai waterfront skyline, calm water, no text, no logos, "
+                "no people, photographic, space at the bottom for a caption band")
+FIXTURE_FACTS = {"topic": "Five costs to budget when buying in Dubai (synthetic fixture)",
+                 "costs": ["Dubai Land Department transfer fee 4%", "agency fee", "mortgage registration",
+                           "service charges", "moving costs"],
+                 "audience": "first-time buyers", "source": "synthetic fixture, not for publication"}
+
+
+MOCK_DRAFT = {"id": "copy-fixture-1", "audience": "First-time buyers",
+              "takeaway": "Budget for the transfer fee and running costs before you sign.",
+              "headline": "Five costs to budget", "caption": "Buying your first home in Dubai? Plan for the 4% "
+              "transfer fee, agency fee, mortgage registration, service charges and moving costs.",
+              "invitation": "Message us and we will list the costs for the home you have in mind.",
+              "hashtags": ["#DubaiProperty", "#FirstHome"], "visual_brief": "Calm waterfront skyline at golden hour"}
+
+
+def trial_comp() -> dict:
+    """A synthetic composition drawn over a trial picture (trial renders folder only)."""
+    return {"layout": "skyline", "palette": "navy_gold", "format": "portrait",
+            "text": {"kicker": "Trial only", "headline": "Five costs to budget", "accent": "before you buy",
+                     "cta": "Message us to learn more"},
+            "logo": {"x": 0.06, "y": 0.03, "w": 0.13}, "show_wordmark": True, "show_footer": True,
+            "contact": {}, "qr": {}, "illustrative_tag": True, "brand_level": "light"}
+
+
+def _isolated() -> bool:
+    """All three folders resolve (symlinks included) inside the permitted .local/tmp test tree,
+    and config agrees, so a mock command can never touch real settings, keys or the ledger."""
+    tmp = (ROOT.parent / ".local" / "tmp").resolve()
+    for var in ("GEP_DATA_DIR", "GEP_SECRETS_DIR", "GEP_AI_TRIAL_DIR"):
+        v = os.environ.get(var)
+        if not v or not Path(v).resolve().is_relative_to(tmp):
+            return False
+    return all(Path(p).resolve().is_relative_to(tmp)
+               for p in (config.DATA_DIR, config.secrets_dir(), config.ai_trial_dir()))
+
+
+def _transport(args):
+    if not args.mock:
+        return None                                   # live path: refused in code
+    assert _isolated()                                # checked in main() before anything else
+    fake = openai_mock.FakeOpenAI(config.ai_trial_dir() / "mock_openai_state.json")
+    return fake
+
+
+def _print(x) -> None:
+    print(json.dumps(x, indent=1, default=str))
+
+
+def synthetic_flyer() -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (1024, 1280), (24, 38, 64))
+    d = ImageDraw.Draw(im)
+    d.rectangle([80, 400, 944, 600], fill=(200, 160, 70))
+    d.rectangle([0, 1130, 1024, 1280], fill=(230, 230, 230))      # an "agent card" strip to remove
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    return b.getvalue()
+
+
+def specs(kind: str) -> list[dict]:
+    import hashlib
+    if kind == "edit":
+        png = synthetic_flyer()
+        return [{"target": "trial:synthetic-flyer", "target_version": "v1",
+                 "prompt": "Remove the bottom contact strip and extend the background. Change nothing else.",
+                 "source": {"id": "synthetic-flyer", "sha256": hashlib.sha256(png).hexdigest(), "png": png}}]
+    return [{"target": "trial:waterfront", "target_version": "v1", "prompt": PILOT_PROMPT}]
+
+
+def cmd_plan() -> dict:
+    """The pilot's authorised amounts (enforced) and typical estimates (information only)."""
+    rows, total = [], 0
+    for kind, mode in (("generate", "standard"), ("generate", "batch"), ("edit", "batch")):
+        ep, prep = ai_jobs._prepare(kind, mode, specs(kind), ai_jobs.BATCH_IMAGE_MODEL, "medium")
+        rows.append({"request": f"{kind} {mode}", "authorised": ai_budget.usd(prep[0]["authorised"]),
+                     "estimate": ai_budget.usd(prep[0]["estimate"])})
+        total += prep[0]["authorised"]
+    copy = ai_budget.authorise_text(ai_copy.MODEL, ai_copy.request_body(FIXTURE_FACTS))
+    rows.append({"request": "copy fixture standard", "authorised": ai_budget.usd(copy)})
+    total += copy
+    return {"pilot": rows, "total_authorised": ai_budget.usd(total), "pilot_limit": ai_budget.usd(ai_budget.PILOT),
+            "fits": total <= ai_budget.PILOT}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--mock", action="store_true", help="synthetic stand-in, isolated folders only")
+    ap.add_argument("command")
+    ap.add_argument("arg", nargs="?")
+    ap.add_argument("--actual-usd", type=float)
+    ap.add_argument("--unbilled", action="store_true")
+    ap.add_argument("--quality", default="medium")
+    args = ap.parse_args(argv)
+    cmd = args.command
+    # Checked before anything is read or changed (settings, ledger, keys or files).
+    if args.mock and not _isolated():
+        print("Refused: --mock needs GEP_DATA_DIR, GEP_SECRETS_DIR and GEP_AI_TRIAL_DIR inside .local/tmp. "
+              "Nothing was read or changed.", file=sys.stderr)
+        return 2
+    if args.mock and cmd in ("set-key", "remove-key"):
+        print("Refused: key commands are never run in mock mode. Nothing was changed.", file=sys.stderr)
+        return 2
+    if cmd == "mock-finish" and not args.mock:
+        print("Refused: mock-finish needs --mock.", file=sys.stderr)
+        return 2
+    if args.actual_usd is not None and args.unbilled:
+        print("Refused: give either --actual-usd or --unbilled, not both. Nothing was changed.", file=sys.stderr)
+        return 2
+    s = db.get_settings()
+    if cmd == "status":
+        st = ai_budget.status()
+        st.update({"enabled": bool(s.get("openai_enabled")), "live_setting": bool(s.get("openai_live")),
+                   "open_jobs": len(ai_jobs.jobs(open_only=True))})
+        _print(st)
+    elif cmd == "plan":
+        _print(cmd_plan())
+    elif cmd in ("enable", "disable"):
+        db.set_settings({"openai_enabled": cmd == "enable"})
+        print(f"New OpenAI spending is now {'allowed (within every limit)' if cmd == 'enable' else 'switched off'}.")
+    elif cmd == "clear-freeze":
+        _print(ai_budget.clear_freeze("command line"))
+    elif cmd == "reconcile":
+        actual = None if args.actual_usd is None else int(round(args.actual_usd * ai_budget.USD))
+        _print(ai_budget.reconcile_manually(args.arg, actual, args.unbilled))
+    elif cmd == "set-key":
+        import getpass
+        secrets.save_openai_key(getpass.getpass("OpenAI project key (not shown): "))
+        print("Saved in", config.secrets_dir(), "(never in backups or sync). Live use is still off.")
+    elif cmd == "remove-key":
+        print("Removed." if secrets.remove_openai_key() else "No key was stored.")
+    else:
+        fake = _transport(args)
+        t = fake.transport() if fake else None
+        if fake:
+            fake.copy_output = MOCK_DRAFT
+        if cmd in ("submit", "edit"):
+            _print(ai_jobs.submit_batch("generate" if cmd == "submit" else "edit", specs("generate" if cmd == "submit" else "edit"),
+                                        envelope="pilot", settings=s, transport=t, quality=args.quality, label="pilot"))
+        elif cmd == "standard":
+            _print(ai_jobs.submit_standard("generate", specs("generate")[0], envelope="pilot", settings=s, transport=t,
+                                           quality=args.quality, label="pilot comparison"))
+        elif cmd == "copy":
+            _print(ai_copy.draft(FIXTURE_FACTS, target="trial:copy-fixture", target_version="v1", envelope="pilot",
+                                 settings=s, transport=t))
+        elif cmd == "resume":
+            _print(ai_jobs.resume(args.arg, settings=s, transport=t))
+        elif cmd == "cancel":
+            _print(ai_jobs.cancel(args.arg, settings=s, transport=t))
+        elif cmd == "mock-finish" and fake:
+            for b in list(fake.batches):
+                if fake.batches[b]["status"] not in ai_jobs.TERMINAL_BATCH:
+                    fake.finish(b)
+            print("Synthetic batches finished.")
+        elif cmd == "render":
+            r = next((x for x in reversed(ai_trial.results()) if x["file"] and not x["stale"]), None)
+            if not r:
+                sys.exit("No fresh trial picture yet: the app keeps using local designs.")
+            out, images, info = ai_trial.render_trial(r["id"], trial_comp(), s)
+            _print({"render": str(out), "size": images[0].size, "warnings": [w["code"] for w in info["warnings"]]})
+        else:
+            ap.error(f"unknown command {cmd}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
