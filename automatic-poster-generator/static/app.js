@@ -2323,7 +2323,9 @@ async function viewTodaySummary() {
     go.disabled = true;
     out.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner small-spin', 'aria-hidden': 'true' }), h('span', {}, 'Making the finished pictures… please keep this page open.')));
     try {
-      const r = await POST('/api/today/approve', { acknowledged: true });
+      // exactly what this page shows, in the versions shown: anything that changed since is not approved
+      const r = await POST('/api/today/approve', { acknowledged: true,
+        items: kept.map((it) => ({ id: it.id, token: it.ack_token, eligible: !!it.eligible })) });
       const res = r.batch.result || {};
       if ((res.failed || []).length) toast(`${res.failed.length} post(s) could not be finished. You can try again.`, 6000);
       location.hash = '#/today/ready';
@@ -2385,7 +2387,7 @@ async function viewTodayReady() {
     ready.length ? h('div', { class: 'ready-lead' }, h('p', {}, h('strong', {}, `${ready.length} ready. `), ONE_AT_A_TIME), deviceLine())
       : h('p', { class: 'notice info' }, 'No posts are ready yet.'),
     failed.length ? h('div', { class: 'notice bad' }, `${failed.length} post${failed.length === 1 ? '' : 's'} could not be finished. `,
-      h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/approve', { acknowledged: true }); route(); } catch (e) { toast(e.message, 5000); } } }, 'Try again')) : null,
+      h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/approve', { retry: failed.map((it) => it.id) }); route(); } catch (e) { toast(e.message, 5000); } } }, 'Try again')) : null,
     changed.length ? h('p', { class: 'notice warn' }, `${changed.length} post${changed.length === 1 ? ' was' : 's were'} changed after you kept ${changed.length === 1 ? 'it' : 'them'}. `, h('a', { href: '#/today/review/' + changed[0].id }, 'Look again')) : null,
     stale.length ? h('p', { class: 'notice warn' }, stale[0].post.ready_note || 'Some posts need a fresh look.') : null,
     h('div', { class: 'ready-list' }, ready.map(card)),

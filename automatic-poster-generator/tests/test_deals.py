@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from app import db, posts, today
 from app.content.checks import checklist_for
-from tests.helpers import azizi_style_flyer, flyer, six_ideas
+from tests.helpers import approve_shown, azizi_style_flyer, flyer, six_ideas
 
 
 def _upload(client, data, name="deal.jpg"):
@@ -21,7 +21,7 @@ def _approve_all(client):
     for it in client.get("/api/today").json()["batch"]["items"]:
         client.post(f"/api/today/items/{it['id']}/open")
         client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "seen_all": True})
-    return client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]
+    return approve_shown(client).json()["batch"]
 
 
 def test_uncertain_flyer_waits_for_the_family_and_does_not_block_others(client):

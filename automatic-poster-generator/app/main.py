@@ -415,7 +415,7 @@ def _post_out(p: dict) -> dict:
     p = dict(p)
     p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
     p["has_video"] = posts.has_video(p)
-    state, note = posts.export_state(p)
+    state, note = posts.export_state(p, verify=p.get("kind") == "developer")   # deal files are always hash-checked
     p["needs_recheck"] = state == "needs_recheck"
     p["export_state"] = state
     p["ready_note"] = note
@@ -483,7 +483,7 @@ def today_cursor(body: dict = Body(default={})):
 
 @app.post("/api/today/approve")
 def today_approve(body: dict = Body(default={})):
-    return _today(today.approve, bool(body.get("acknowledged")))
+    return _today(today.approve, bool(body.get("acknowledged")), body.get("items"), body.get("retry"))
 
 
 @app.get("/api/family/held")

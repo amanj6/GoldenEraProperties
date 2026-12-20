@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from app import config, db, posts, sync, today
-from tests.helpers import CONTACTS, flyer, six_ideas
+from tests.helpers import CONTACTS, approve_shown, flyer, six_ideas
 
 WA = "+971 50 000 0000"
 
@@ -130,7 +130,7 @@ def test_keep_does_not_approve_and_final_step_approves_only_eligible(client):
     assert r.status_code == 400 and "family" in r.json()["detail"]
     assert all(p["status"] == "draft" for p in posts.list_posts())  # Keep only selects
     assert client.post("/api/today/approve", json={}).status_code == 400   # the one acknowledgement is required
-    st = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]
+    st = approve_shown(client).json()["batch"]
     res = st["result"]
     assert len(res["approved"]) == 4, st
     assert set(res["family"]) == {items[0]["id"]}                 # held items did not block the others
@@ -142,13 +142,13 @@ def test_keep_does_not_approve_and_final_step_approves_only_eligible(client):
         held[items[0]["id"]]["post_id"], pid}
     # pressing Approve again approves nothing twice
     before = {p["id"]: (p["version"], p["export_file"]) for p in posts.list_posts()}
-    st2 = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
-    assert st2["approved"] == [] and len(st2["already"]) == 4
+    st2 = approve_shown(client).json()["batch"]["result"]
+    assert st2["approved"] == [] and st2["already"] == []        # Ready posts are not on the page again
     assert {p["id"]: (p["version"], p["export_file"]) for p in posts.list_posts() if p["status"] == "ready"} == {
         k: v for k, v in before.items() if posts.get(k)["status"] == "ready"}
     # the news post becomes eligible once its source is ticked on its own review screen
     _keep(client, items[0], confirmed=_source_confirm(news_info))
-    st3 = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
+    st3 = approve_shown(client).json()["batch"]["result"]
     assert st3["approved"] == [items[0]["id"]]
     ready = posts.get(held[items[0]["id"]]["post_id"])
     assert ready["review"]["approved_via"] == "today" and "source" in ready["review"]["checked"]
@@ -164,8 +164,9 @@ def test_changed_post_needs_a_new_look_but_a_note_does_not(client):
     p = posts.get(pa["id"])
     posts.update(pa["id"], {"caption": p["caption"] + " Edited."}, p["version"])
     client.put(f"/api/posts/{pb['id']}/log", json={"metrics": {}, "note": "family note only"})
-    st = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]
-    assert st["result"]["changed"] == [a["id"]] and st["result"]["approved"] == [b["id"]]
+    st = approve_shown(client).json()["batch"]
+    assert st["result"]["approved"] == [b["id"]]                  # the changed post is not on the page
+    assert posts.get(pa["id"])["status"] == "draft"
     assert st["items"][1]["decision"] is None and "look at it again" in st["items"][1]["note"]
 
 
@@ -173,7 +174,7 @@ def test_all_skipped_and_nothing_kept(client):
     _prepare(client)
     for it in _items(client):
         client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "skip"})
-    res = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
+    res = approve_shown(client).json()["batch"]["result"]
     assert res["approved"] == [] and res["failed"] == []
 
 
@@ -191,12 +192,12 @@ def test_one_failure_does_not_stop_the_rest_and_can_be_retried(client, monkeypat
             raise OSError("disk full")
         return real(pid, checked, confirmed_date)
     monkeypatch.setattr(posts, "approve", flaky)
-    res = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
+    res = approve_shown(client).json()["batch"]["result"]
     assert res["failed"] == [items[1]["id"]] and res["approved"] == [items[2]["id"]]
     assert posts.get(target)["status"] == "draft"            # never shown as done
     monkeypatch.setattr(posts, "approve", real)
-    res = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]["result"]
-    assert res["approved"] == [items[1]["id"]] and res["already"] == [items[2]["id"]]
+    res = client.post("/api/today/approve", json={"retry": [items[1]["id"]]}).json()["batch"]["result"]
+    assert res["approved"] == [items[1]["id"]] and res["already"] == []      # "Try again": only the failed one
 
 
 def test_new_day_keeps_yesterdays_work_and_can_continue_it(client, monkeypatch):
@@ -235,7 +236,7 @@ def test_family_check_releases_a_held_post_and_an_edit_cancels_it(client):
     info = _open(client, it["id"])
     assert info["family_only"]
     _keep(client, it)
-    client.post("/api/today/approve", json={"acknowledged": True})
+    approve_shown(client)
     p = posts.get(pid)
     ids = [i["id"] for i in __import__("app.content.checks", fromlist=["x"]).checklist_for(p, db.get_settings())]
     assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids[:2]}).status_code == 400
@@ -253,7 +254,7 @@ def _ready_post(client):
     it = _items(client)[1]
     _open(client, it["id"])
     _keep(client, it)
-    client.post("/api/today/approve", json={"acknowledged": True})
+    approve_shown(client)
     return posts.get(_items(client)[1]["post_id"])
 
 
@@ -285,7 +286,7 @@ def test_whatsapp_removal_holds_ready_work_and_posted_history_is_kept(client):
     q_item = _items(client)[2]
     _open(client, q_item["id"])
     _keep(client, q_item)
-    client.post("/api/today/approve", json={"acknowledged": True})
+    approve_shown(client)
     q = posts.get(_items(client)[2]["post_id"])
     before = client.get(f"/api/posts/{p['id']}/download").content
     client.put("/api/settings", json={"whatsapp": ""})
@@ -337,7 +338,7 @@ def test_review_shows_the_caption_as_it_will_be_posted(client):
     code = posts.get(info["post"]["id"])["review"]["cta_code"]
     assert code in info["post"]["caption_final"] and "wa.me/971500000000" in info["post"]["caption_final"]
     _keep(client, _items(client)[1])
-    client.post("/api/today/approve", json={"acknowledged": True})
+    approve_shown(client)
     assert posts.get(info["post"]["id"])["caption"] == info["post"]["caption_final"]   # exactly what was reviewed
 
 

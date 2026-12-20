@@ -58,6 +58,23 @@ def fingerprint(p: dict) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
+def seen_key(p: dict) -> str:
+    """What 'every slide was seen' refers to: this content, in this state (a Ready post that needs a
+    fresh look must have its slides looked at again)."""
+    return fingerprint(p) + ":" + (fresh_review(p) or "")
+
+
+def ack_token(p: dict) -> str:
+    """The exact version shown on the approval screen. Approval goes ahead only for this version."""
+    blob = json.dumps([fingerprint(p), p.get("version"), p.get("status"), p.get("export_file"), fresh_review(p)],
+                      default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
+
+
+def _seen(it: dict, p: dict | None) -> bool:
+    return bool(p and it.get("seen_all") and it.get("seen_key") == seen_key(p))
+
+
 # ----------------------------------------------------------------- storage
 
 def _load() -> dict | None:
@@ -126,7 +143,7 @@ def _find(batch: dict, item_id: str) -> dict:
 def _post_view(p: dict | None) -> dict | None:
     if not p:
         return None
-    state, note = posts.export_state(p)
+    state, note = posts.export_state(p, verify=p.get("kind") == "developer")
     return {"id": p["id"], "status": p["status"], "export_state": state, "ready_note": note,
             "thumb_v": posts.thumb_key(p), "caption": p.get("caption") or "", "hashtags": p.get("hashtags") or "",
             "title": p.get("title"), "deleted": bool(p.get("deleted")), "kind": p.get("kind"),
@@ -172,8 +189,12 @@ def _view(b: dict) -> dict:
             v["decision"], v["outcome"], v["note"] = None, None, None   # kept before the files went out of date: look again
         active = p and v["decision"] == "keep" and (p["status"] == "draft" or v["fresh"])
         if active and it.get("kept_fp") != fingerprint(p):
-            v["changed"] = True
+            v["changed"] = True          # changed after Keep: shown as "look again", never sent for approval
+            v["decision"], v["note"] = None, "This post was changed after you kept it. Please look at it again."
         v["held"] = family_hold(p, verify=True) if p else None
+        v["seen_all"] = _seen(it, p)
+        if active:
+            v["ack_token"] = ack_token(p)
         if active and not v.get("changed"):
             _checked, why = _eligibility(it, p)
             if why is None and v["held"] and v["held"].startswith(TICKABLE):
@@ -375,12 +396,14 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             if dev_unverified(p):
                 raise TodayError("This developer deal is waiting for a family review, so it cannot be kept for approval yet.")
             slides = len((p.get("composition") or {}).get("slides") or [])
-            if slides > 1 and not (seen_all or it.get("seen_all")):
+            seen_before = _seen(it, p)
+            if slides > 1 and not (seen_all or seen_before):
                 raise TodayError(f"Please look at all {slides} slides first (use Next).")
             it["post_id"] = p["id"]
             it["kept_fp"] = fingerprint(p)
+            it["seen_key"] = seen_key(p)
             it["kept_fresh"] = fresh_review(p)      # a Keep for an out-of-date Ready post counts only if given now
-            it["seen_all"] = bool(seen_all or it.get("seen_all"))
+            it["seen_all"] = bool(seen_all or seen_before)
             if confirmed is not None:
                 allowed = {i["id"] for i in checks.checklist_for(p, db.get_settings())}
                 it["confirmed"] = sorted({c for c in confirmed if c in allowed})
@@ -429,7 +452,7 @@ def _eligibility(it: dict, p: dict) -> tuple[list[str] | None, str | None]:
     for i in items:
         if i["id"] in GENERAL_CHECKS or i["id"] in confirmed or i["id"] in family_ok:
             continue
-        if i["id"] == "all_slides" and it.get("seen_all"):
+        if i["id"] == "all_slides" and _seen(it, p):
             continue
         missing.append(i["text"])
     if missing:
@@ -437,19 +460,39 @@ def _eligibility(it: dict, p: dict) -> tuple[list[str] | None, str | None]:
     return [i["id"] for i in items], None
 
 
-def approve(acknowledged: bool) -> dict:
-    """Approve every eligible kept post. Safe to press twice: a post already approved for the
-    same content is not approved again, and every post's result is reported separately."""
-    if not acknowledged:
-        raise TodayError("Please tick the box to confirm you have looked at the posts.")
+LOOK_AGAIN = "This post changed after you looked at the approval page. Please look at it again."
+
+
+def approve(acknowledged: bool, items: list | None = None, retry: list | None = None) -> dict:
+    """Approve exactly the kept posts the approval page showed, in the versions it showed
+    (items: [{"id", "token", "eligible"}]) once the box is ticked; or, with retry, only items that
+    failed before, in the version acknowledged then. Anything else is left as it is. Safe to press
+    twice: a post already approved for the same content is not approved again."""
+    if retry is None:
+        if not acknowledged:
+            raise TodayError("Please tick the box to confirm you have looked at the posts.")
+        if not isinstance(items, list):
+            raise TodayError("Please open the approval page again and tick the box.")
+        want = {str(x.get("id")): x for x in items if isinstance(x, dict)}
+    else:
+        retry = {str(x) for x in retry}
     with db._lock:
         b = _current()
         if not b:
             raise TodayError("Today's list is not ready yet.")
+        shown = {v["id"]: v for v in _view(b)["items"]}
         res = {"approved": [], "already": [], "family": [], "changed": [], "failed": [], "at": db.now_iso()}
         for it in b["items"]:
             if it.get("decision") != "keep":
                 continue
+            if retry is not None:
+                if it["id"] not in retry or it.get("outcome") != "failed":
+                    continue
+                expect = {"token": it.get("acked_token"), "eligible": True}
+            else:
+                if it["id"] not in want:
+                    continue             # not on the page that was acknowledged: left for next time
+                expect = want[it["id"]]
             p = _draft_for(it)
             if not p or p.get("deleted"):
                 it["outcome"], it["note"] = "failed", "The draft could not be found."
@@ -471,12 +514,19 @@ def approve(acknowledged: bool) -> dict:
                 it["note"] = "This post was changed after you kept it. Please look at it again."
                 res["changed"].append(it["id"])
                 continue
+            v = shown.get(it["id"]) or {}
+            if v.get("ack_token") != expect.get("token") or bool(v.get("eligible")) != bool(expect.get("eligible")):
+                it["decision"], it["kept_fp"], it["outcome"], it["note"] = None, None, "changed", LOOK_AGAIN
+                res["changed"].append(it["id"])
+                continue
             checked, why = _eligibility(it, p)
-            if why:
+            if why or v.get("held"):
+                why = why or v["held"]
                 it["outcome"], it["note"] = "family", why
                 _flag_family(p, why)
                 res["family"].append(it["id"])
                 continue
+            it["acked_token"] = expect.get("token")      # what "Try again" may finish without a new tick
             try:
                 done = posts.approve(p["id"], checked)
                 r = dict(done.get("review") or {})
@@ -570,7 +620,7 @@ def family_hold(p: dict | None, verify: bool = False) -> str | None:
     (or changed since it was verified). A Ready post counts only once it needs a fresh look."""
     if not p or p.get("deleted") or p.get("status") not in ("draft", "ready"):
         return None
-    if p["status"] == "ready" and not fresh_review(p, verify):
+    if p["status"] == "ready" and not fresh_review(p, verify or p.get("kind") == "developer"):
         return None
     r = p.get("review") or {}
     nf = r.get("needs_family") or {}

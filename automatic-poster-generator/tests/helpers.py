@@ -176,3 +176,16 @@ def azizi_style_flyer(size: int = 1080) -> bytes:
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=92)
     return buf.getvalue()
+
+
+def approve_shown(client):
+    """Press Approve the way the approval page does: tick the box and send exactly the kept posts
+    it shows, with the version tokens it shows."""
+    b = client.get("/api/today").json()["batch"]
+    shown = []
+    for it in b["items"]:
+        p = it.get("post") or {}
+        done = p.get("status") == "posted" or (p.get("status") == "ready" and not it.get("fresh"))
+        if it.get("decision") == "keep" and p and not done and not it.get("changed") and not it.get("held"):
+            shown.append({"id": it["id"], "token": it.get("ack_token"), "eligible": bool(it.get("eligible"))})
+    return client.post("/api/today/approve", json={"acknowledged": True, "items": shown})
