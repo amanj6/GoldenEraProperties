@@ -266,3 +266,25 @@ def test_tailscale_proxy_is_not_the_laptop():
     assert auth.is_private_lan(_req("100.101.1.2", "100.64.0.1:8765"))
     assert not auth.is_private_lan(_req("8.8.8.8", "x"))
     assert not auth.allowed(_req("127.0.0.1", "laptop.tail1234.ts.net"))
+
+
+def test_post_approved_on_phone_gets_its_own_laptop_picture_after_sync(dev, client):
+    """What Posts ready tells the phone in away mode: the picture stays on the phone; the laptop
+    makes its own copy when the phone connects again, so the post is Ready there too."""
+    from app import posts
+    from app.content.checks import checklist_for
+    a = a_post(client, title="Approved on the phone")
+    client.post("/api/pair", json={"pin": "x"})
+    sync_now(dev, client)
+    dev.as_phone()
+    p = posts.get(a["id"])
+    st, out = phone_call("POST", f"/api/posts/{a['id']}/approve",
+                         {"checked": [i["id"] for i in checklist_for(p, db.get_settings())]})
+    assert st == 200 and out["status"] == "ready", out
+    dev.as_laptop()
+    assert client.get(f"/api/posts/{a['id']}").json()["status"] == "draft"     # not on the laptop yet
+    sync_now(dev, client)
+    got = client.get(f"/api/posts/{a['id']}").json()
+    assert got["status"] == "ready" and got["export_state"] == "current", got
+    assert got["review"]["export_origin"] == "drawn on the laptop after a phone check"
+    assert client.get(f"/api/posts/{a['id']}/download").status_code == 200

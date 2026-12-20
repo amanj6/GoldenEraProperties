@@ -33,9 +33,12 @@ DUBAI = timezone(timedelta(hours=4))       # Dubai has no daylight saving
 # post's checklist is a specific check: it must be ticked on that post's own review screen, or the
 # post goes to the family.
 GENERAL_CHECKS = {"contacts", "spelling", "logo", "images", "whatsapp", "permit_needed"}
-ACKNOWLEDGEMENT = ("I have looked at every kept post and every slide. The words, logo, pictures and our phone, "
-                   "email, website and WhatsApp details are right, we may use the pictures, and none of these "
-                   "general posts advertises a specific property.")
+# The one acknowledgement on the summary screen. It covers only the posts being approved; the
+# "specific property" point is about general posts (a checked developer deal does show a project).
+ACK_POINTS = ("Words, logo and pictures are right; we may use the pictures.",
+              "Our phone, email, website and WhatsApp are right.",
+              "The general posts (news, guides, tips) do not advertise a specific property.")
+ACKNOWLEDGEMENT = "I have looked at every post and slide that will be approved. " + " ".join(ACK_POINTS)
 SOURCE_PAIR = ("source", "not_current")
 
 # What makes a post "the same post" for a decision: what the public sees.
@@ -127,7 +130,7 @@ def _post_view(p: dict | None) -> dict | None:
     return {"id": p["id"], "status": p["status"], "export_state": state, "ready_note": note,
             "thumb_v": posts.thumb_key(p), "caption": p.get("caption") or "", "hashtags": p.get("hashtags") or "",
             "title": p.get("title"), "deleted": bool(p.get("deleted")), "kind": p.get("kind"),
-            "family": (p.get("review") or {}).get("needs_family")}
+            "family": (p.get("review") or {}).get("needs_family"), "hold": family_hold(p)}
 
 
 def state() -> dict:
@@ -164,13 +167,16 @@ def _view(b: dict) -> dict:
         v["post"] = _post_view(p)
         if p and p["status"] == "draft" and it.get("decision") == "keep" and it.get("kept_fp") != fingerprint(p):
             v["changed"] = True
+        v["held"] = family_hold(p) if p else None
         if p and it.get("decision") == "keep" and p["status"] == "draft" and not v.get("changed"):
             _checked, why = _eligibility(it, p)
-            v["eligible"], v["family_reason"] = why is None, why
+            if why is None and v["held"] and v["held"].startswith(TICKABLE):
+                v["held"] = None        # held earlier, but Granddad has now ticked the missing check himself
+            v["eligible"], v["family_reason"] = why is None and not v["held"], why or v["held"]
         items.append(v)
     return {"date": b["date"], "prepared": b.get("prepared"), "news": b.get("news"), "cursor": b.get("cursor", 0),
             "items": items, "result": b.get("result"), "carried_from": b.get("carried_from"),
-            "acknowledgement": ACKNOWLEDGEMENT}
+            "acknowledgement": ACKNOWLEDGEMENT, "ack_points": list(ACK_POINTS)}
 
 
 def idea_thumb(item_id: str) -> bytes | None:
@@ -236,6 +242,9 @@ def add_post(pid: str) -> dict:
         b = _current(create=True)
         for it in b["items"]:
             if it.get("post_id") == pid:
+                if it.get("outcome") == "family" and not family_hold(p):
+                    it["outcome"], it["note"] = None, None      # the family has cleared it: back to normal
+                    _save(b)
                 return {"item_id": it["id"], "added": False, **state()}
         it = _item_from_post(p)
         b["items"].append(it)
@@ -321,9 +330,10 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
     items = checks.checklist_for(p, s)
     specific = []
     ids = {i["id"] for i in items}
+    done_by_family = set((p.get("review") or {}).get("family_checked") or []) if family_still_valid(p) else set()
     for i in items:
-        if i["id"] in GENERAL_CHECKS or i["id"] == "all_slides":
-            continue
+        if i["id"] in GENERAL_CHECKS or i["id"] == "all_slides" or i["id"] in done_by_family:
+            continue                     # the family has already done this check (and nothing changed since)
         if i["id"] == "not_current" and "source" in ids:
             continue                     # shown together with "source" as one tick
         text = i["text"]
@@ -333,12 +343,13 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
         specific.append({"id": i["id"], "text": text})
     review = p.get("review") or {}
     family_only = p.get("kind") == "developer" and not (review.get("family_verified") and family_still_valid(p))
+    held = family_hold(p)
     idx = b["items"].index(it)
     return {"item": _view(b)["items"][idx], "position": idx + 1, "total": len(b["items"]),
             "post": dict(_post_view(p), source=p.get("source") or {}, category=p.get("category"),
                          caption_final=posts.final_caption(p) if p["status"] == "draft" else (p.get("caption") or ""),
                          slides=len((p.get("composition") or {}).get("slides") or [])),
-            "specific": specific, "family_only": family_only,
+            "specific": specific, "family_only": family_only, "held": held,
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}
 
 
@@ -355,6 +366,8 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             p = _draft_for(it)
             if not p:
                 raise TodayError("Open the post first.")
+            if dev_unverified(p):
+                raise TodayError("This developer deal is waiting for a family review, so it cannot be kept for approval yet.")
             slides = len((p.get("composition") or {}).get("slides") or [])
             if slides > 1 and not (seen_all or it.get("seen_all")):
                 raise TodayError(f"Please look at all {slides} slides first (use Next).")
@@ -413,7 +426,7 @@ def _eligibility(it: dict, p: dict) -> tuple[list[str] | None, str | None]:
             continue
         missing.append(i["text"])
     if missing:
-        return None, "Needs a family check: " + missing[0]
+        return None, TICKABLE + missing[0]
     return [i["id"] for i in items], None
 
 
@@ -487,12 +500,11 @@ def family_list() -> list[dict]:
     """Posts waiting for the family (held at approval, or developer deals not yet verified)."""
     out = []
     for p in posts.list_posts():
-        r = p.get("review") or {}
-        dev_unverified = p.get("kind") == "developer" and not (r.get("family_verified") and family_still_valid(p))
-        if p["status"] == "draft" and (r.get("needs_family") or dev_unverified):
-            nf = r.get("needs_family") or {}
+        why = family_hold(p)
+        if why:
+            nf = (p.get("review") or {}).get("needs_family") or {}
             out.append({"id": p["id"], "title": p.get("title"), "kind": p.get("kind"),
-                        "reason": nf.get("reason") or "Developer deal: the family checks it first.",
+                        "reason": why,
                         "at": nf.get("at") or p.get("updated_at"), "thumb_v": posts.thumb_key(p)})
     return out
 
@@ -508,6 +520,11 @@ def family_confirm(pid: str, checked: list[str]) -> dict:
     needed = items - GENERAL_CHECKS - {"all_slides"}
     if not needed <= set(chosen):
         raise TodayError("Please tick every check that applies to this post.")
+    if not (p.get("caption") or "").strip():
+        raise TodayError("Fix this first, then tick again: the caption is empty. Write the words for this post.")
+    blockers = posts.validate(pid)["blockers"]
+    if blockers:                 # ticks never clear a problem the app can see (e.g. a [placeholder])
+        raise TodayError("Fix this first, then tick again: " + blockers[0]["message"])
     r = dict(p.get("review") or {})
     r["family_checked"] = chosen
     r["family_checked_at"] = db.now_iso()
@@ -522,3 +539,27 @@ def family_confirm(pid: str, checked: list[str]) -> dict:
 def family_still_valid(p: dict) -> bool:
     r = p.get("review") or {}
     return bool(r.get("family_checked")) and r.get("family_fp") == fingerprint(p)
+
+
+TICKABLE = "Needs a family check: "     # held only for a tick Granddad may still give on the review screen
+DEV_HOLD = "New developer deal: the family checks the offer, permission and agent details first."
+
+
+def family_hold(p: dict | None) -> str | None:
+    """Why an unposted draft is waiting for the family, or None. One rule for Today, Saved posts,
+    Developer deals and the family list: held at approval, or developer material not yet verified
+    (or changed since it was verified)."""
+    if not p or p.get("status") != "draft" or p.get("deleted"):
+        return None
+    r = p.get("review") or {}
+    nf = r.get("needs_family") or {}
+    if nf:
+        return nf.get("reason") or "Waiting for a family review."
+    if dev_unverified(p):
+        return DEV_HOLD
+    return None
+
+
+def dev_unverified(p: dict) -> bool:
+    r = p.get("review") or {}
+    return p.get("kind") == "developer" and not (r.get("family_verified") and family_still_valid(p))

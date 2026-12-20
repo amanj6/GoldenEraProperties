@@ -124,17 +124,20 @@ def test_keep_does_not_approve_and_final_step_approves_only_eligible(client):
     car = items[4]
     _open(client, car["id"])
     _keep(client, car, seen_all=True)
-    _open(client, items[5]["id"])
-    _keep(client, items[5])                                       # developer deal, not verified
+    dev_info = _open(client, items[5]["id"])                      # it can still be opened to see why it waits
+    assert dev_info["held"] and dev_info["family_only"]
+    r = _keep(client, items[5])                                   # developer deal, not verified: not keepable
+    assert r.status_code == 400 and "family" in r.json()["detail"]
     assert all(p["status"] == "draft" for p in posts.list_posts())  # Keep only selects
     assert client.post("/api/today/approve", json={}).status_code == 400   # the one acknowledgement is required
     st = client.post("/api/today/approve", json={"acknowledged": True}).json()["batch"]
     res = st["result"]
     assert len(res["approved"]) == 4, st
-    assert set(res["family"]) == {items[0]["id"], items[5]["id"]}      # held items did not block the others
+    assert set(res["family"]) == {items[0]["id"]}                 # held items did not block the others
     held = {i["id"]: i for i in st["items"]}
     assert "source" in held[items[0]["id"]]["note"].lower() or "family" in held[items[0]["id"]]["note"].lower()
-    assert "Developer" in held[items[5]["id"]]["note"]
+    assert held[items[5]["id"]]["held"] and not held[items[5]["id"]].get("eligible")    # never counted for approval
+    assert held[items[0]["id"]]["held"]
     assert {p["id"] for p in client.get("/api/family/held").json()["posts"]} == {
         held[items[0]["id"]]["post_id"], pid}
     # pressing Approve again approves nothing twice

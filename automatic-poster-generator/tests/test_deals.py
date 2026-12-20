@@ -35,9 +35,10 @@ def test_uncertain_flyer_waits_for_the_family_and_does_not_block_others(client):
     assert client.post(f"/api/today/add/{p['id']}").json()["added"]
     b = _approve_all(client)
     res = b["result"]
-    assert len(res["approved"]) >= 4 and res["family"]          # the deal waits; the others are approved
+    assert len(res["approved"]) >= 4                             # the deal waits; the others are approved
     held = next(i for i in b["items"] if i["post_id"] == p["id"])
-    assert held["outcome"] == "family"
+    assert held["held"] and held["decision"] is None and not held.get("eligible")   # never kept for approval
+    assert held["id"] not in res["approved"] + res["family"]
     assert posts.get(p["id"])["status"] == "draft"
     for url in (f"/api/posts/{p['id']}/download", f"/api/posts/{p['id']}/slides/1"):
         assert client.get(url).status_code == 400              # nothing customer-facing yet

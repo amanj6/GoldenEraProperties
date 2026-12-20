@@ -420,6 +420,7 @@ def _post_out(p: dict) -> dict:
     p["export_state"] = state
     p["ready_note"] = note
     p["thumb_v"] = posts.thumb_key(p)
+    p["family_hold"] = today.family_hold(p)
     return p
 
 
@@ -937,11 +938,11 @@ def dev_deals():
                "updated_at": p.get("updated_at"), "reason": (r.get("needs_family") or {}).get("reason")}
         if p["status"] == "posted":
             out["earlier"].append(row)
-        elif r.get("family_verified") and today.family_still_valid(p):
-            out["verified"].append(row)
-        else:
+        elif today.family_hold(p):
             row["reason"] = row["reason"] or DEV_FAMILY_NOTE
             out["held"].append(row)
+        else:
+            out["verified"].append(row)
     return out
 
 
