@@ -188,10 +188,10 @@ def azizi_style_flyer(size: int = 1080) -> bytes:
     return buf.getvalue()
 
 
-def approve_shown(client):
+def approve_shown(client, state=None):
     """Press Approve the way the approval page does: tick the box and send exactly the kept posts
-    it shows, with the version tokens it shows."""
-    b = client.get("/api/today").json()["batch"]
+    it shows, with the version tokens it shows. Give state for a page that was opened earlier."""
+    b = (state or client.get("/api/today").json())["batch"]
     shown = []
     for it in b["items"]:
         p = it.get("post") or {}

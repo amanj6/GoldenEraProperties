@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
-from .content import claims
+from .content import claims, offers
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
@@ -426,6 +426,7 @@ def _post_out(p: dict) -> dict:
     p["thumb_v"] = posts.thumb_key(p)
     p["hold"] = today.hold(p)
     p["family_hold"] = (p["hold"] or {}).get("reason")
+    p["offer_ends"] = offers.label((p.get("review") or {}).get("offer_end")) or None
     p["release_token"] = posts.release_token(p)
     p["claims"], p["support"] = claims.find(p), posts.support(p)
     return p
@@ -503,7 +504,7 @@ def family_held():
 @app.post("/api/family/confirm/{pid}")
 def family_confirm(pid: str, body: dict = Body(default={})):
     return _post_out(_today(today.family_confirm, pid, body.get("checked") or [], body.get("version"),
-                            body.get("confirmed_date")))
+                            body.get("confirmed_date"), body.get("offer_end")))
 
 
 _PREVIEW_CACHE: dict = {}
@@ -590,7 +591,13 @@ def post_thumb(pid: str, v: str = ""):
 def post_checklist(pid: str):
     if not posts.get(pid):
         err(404, "Not found")
-    return posts.checklist(pid)
+    p = posts.get(pid)
+    out = posts.checklist(pid)
+    if claims.is_offer(p) and p["status"] != "posted":
+        end, lapse = (p.get("review") or {}).get("offer_end") or {}, posts.offer_lapse(p)
+        out["offer"] = {"end": end, "today": today.today_str(),
+                        "needs_terms": bool(lapse and not posts.current_terms(p, end.get("terms_asset"), lapse))}
+    return out
 
 
 @app.post("/api/posts/{pid}/approve")
@@ -790,7 +797,8 @@ def trust_post(table: str, iid: str):
 def posted(pid: str, body: dict = Body(default={})):
     if body.get("undo"):
         return _post_out(posts.unmark_posted(pid))
-    return _post_out(_release(posts.mark_posted, pid, body.get("date"), body.get("token")))
+    return _post_out(_release(posts.mark_posted, pid, body.get("date"), body.get("token"),
+                              body.get("before_end") is True))
 
 
 @app.put("/api/posts/{pid}/log")
@@ -952,7 +960,8 @@ def dev_deals():
         if p.get("kind") != "developer":
             continue
         row = {"id": p["id"], "title": p.get("title"), "status": p["status"], "thumb_v": posts.thumb_key(p),
-               "updated_at": p.get("updated_at"), "reason": None, "action": None}
+               "updated_at": p.get("updated_at"), "reason": None, "action": None,
+               "offer_ends": offers.label((p.get("review") or {}).get("offer_end")) or None}
         hold = today.hold(p)
         if p["status"] == "posted":
             out["earlier"].append(row)

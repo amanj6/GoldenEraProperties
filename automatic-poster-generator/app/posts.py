@@ -8,13 +8,13 @@ import json
 import re
 import shutil
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from PIL import Image
 
 from . import config, db, storage
-from .content import claims
+from .content import claims, offers
 from .content.checks import checklist_for
 from .render import engine
 
@@ -647,8 +647,12 @@ def clearance_fp(p: dict) -> str:
     """Identifies exactly what a person checked: the public words, the artwork (slides, permit QR)
     and the supporting material. App-made caption lines and planning notes do not count."""
     src = {k: v for k, v in (p.get("source") or {}).items() if k not in ("retrieved", "published_display")}
-    blob = json.dumps([p.get("id"), p.get("kind"), p.get("title"), _hashtags_str(p.get("hashtags")).strip(),
-                       p.get("composition"), _own_words(p), src], sort_keys=True, default=str)
+    parts = [p.get("id"), p.get("kind"), p.get("title"), _hashtags_str(p.get("hashtags")).strip(),
+             p.get("composition"), _own_words(p), src]
+    end = (p.get("review") or {}).get("offer_end")
+    if end:
+        parts.append({k: v for k, v in end.items() if k != "at"})
+    blob = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 
 
@@ -674,13 +678,83 @@ def support(p: dict) -> dict | None:
     """The material a person can compare this post's claims with, or None. A tick never replaces it."""
     src = p.get("source") or {}
     if claims.is_developer(p):
-        a = db.one("SELECT * FROM assets WHERE id=?", (src.get("asset_id") or (p.get("composition") or {}).get("source_asset") or "",))
+        terms = ((p.get("review") or {}).get("offer_end") or {}).get("terms_asset")
+        a = db.one("SELECT * FROM assets WHERE id=?", (terms or src.get("asset_id") or (p.get("composition") or {}).get("source_asset") or "",))
         return {"kind": "original", "asset_id": a["id"]} if a and storage.asset_path(a).is_file() else None
     for s in [src] + list(src.get("stories") or []):
         if re.match(r"https?://[^\s/]+\.[^\s/]+", str((s or {}).get("url") or "").strip(), re.I):
             return {"kind": "link", "url": s["url"].strip()}
     parent = get(src["from_post"]) if src.get("from_post") else None
     return support(parent) if parent and claims.is_developer(parent) else None
+
+
+ENDED_REASON = "This offer ended on {when}. To use it again, add the developer’s current terms and the new end date."
+ENDS_REASON = "Nobody has recorded yet when this offer ends."
+URGENT_REASON = "The words say “{text}”, so this offer needs its real end date."
+
+
+def offer_hold(p: dict) -> dict | None:
+    """An offer needs a known, current end (or a person's answer that none is stated)."""
+    o = (p.get("review") or {}).get("offer_end") or {}
+    if not claims.is_offer(p):
+        return None
+    if offers.ended(o):
+        return _hold("expired", ENDED_REASON.format(when=offers.label(o)), "Add current terms")
+    if o.get("choice") == "none":
+        words = claims.urgent(p)
+        return _hold("expiry", URGENT_REASON.format(text=words), "Confirm expiry") if words else None
+    return None if offers.ends_at(o) else _hold("expiry", ENDS_REASON, "Confirm expiry")
+
+
+def _same_flyer(a: str | None, b: str | None) -> bool:
+    """Is this the same developer file, also when it was uploaded twice?"""
+    if not a or not b or a == b:
+        return bool(a) and a == b
+    x, y = (config.DATA_DIR / "originals" / f"upload_{i}.bin" for i in (a, b))
+    return x.is_file() and y.is_file() and x.stat().st_size == y.stat().st_size and x.read_bytes() == y.read_bytes()
+
+
+def offer_lapse(p: dict) -> datetime | None:
+    """When this offer last ended, on this post or on another one made from the same flyer. A copy, a
+    second upload or "not sure" in between does not make old terms current again."""
+    src = p.get("source") or {}
+    mine, found = src.get("asset_id"), []
+    for q in db.query("SELECT id, source, review FROM posts"):
+        q_src, end = q.get("source") or {}, (q.get("review") or {}).get("offer_end") or {}
+        if not end or not (q["id"] in (p.get("id"), src.get("from_post")) or _same_flyer(mine, q_src.get("asset_id"))):
+            continue
+        if offers.ended(end):
+            found.append(offers.ends_at(end))
+        if end.get("lapsed"):
+            found.append(datetime.fromisoformat(end["lapsed"]))
+    return max(found) if found else None
+
+
+def current_terms(p: dict, asset_id: str | None, lapse: datetime) -> bool:
+    """Was this file added after the offer ended, and is it something other than the old flyer?"""
+    a = db.one("SELECT * FROM assets WHERE id=? AND kind='developer_original'", (asset_id or "",))
+    return bool(a and storage.asset_path(a).is_file() and datetime.fromisoformat(a["created_at"]) >= lapse.replace(microsecond=0)
+                and not _same_flyer(asset_id, (p.get("source") or {}).get("asset_id")))
+
+
+def offer_answer(p: dict, raw) -> dict:
+    """The end of the offer as answered now, ready to store. Raises ValueError with a plain message."""
+    old = (p.get("review") or {}).get("offer_end") or {}
+    raw = old if raw is None else raw if isinstance(raw, dict) else {}
+    o = offers.read(raw)
+    lapse = offer_lapse(p)
+    terms = (raw.get("terms_asset") or old.get("terms_asset")) if lapse else old.get("terms_asset")
+    if o["choice"] != "unsure":
+        if lapse and not current_terms(p, terms, lapse):
+            raise ValueError("This offer has ended before. Add the developer’s current terms (a new flyer, screenshot or photo) first.")
+        words = claims.urgent(p) if o["choice"] == "none" else None
+        if words:
+            raise ValueError(URGENT_REASON.format(text=words))
+    elif lapse:
+        o["lapsed"] = lapse.isoformat()
+    if terms:
+        o["terms_asset"] = terms
+    return o | {"at": db.now_iso()}
 
 
 def wording_hold(p: dict) -> dict | None:
@@ -693,8 +767,9 @@ def wording_hold(p: dict) -> dict | None:
     return None
 
 
-def clearance_hold(p: dict | None) -> dict | None:
-    """Why this unposted post may not be approved or released now ({code, reason, action}), or None."""
+def clearance_hold(p: dict | None, ended_ok: bool = False) -> dict | None:
+    """Why this unposted post may not be approved or released now ({code, reason, action}), or None.
+    ended_ok is only for recording that it was posted while the offer was still open."""
     if not p or p.get("status") not in ("draft", "ready"):
         return None
     h = wording_hold(p)
@@ -702,10 +777,15 @@ def clearance_hold(p: dict | None) -> dict | None:
     compared = (p.get("review") or {}).get("claims_cfp") == fp
     if h and h["code"] == "source" and p["status"] == "ready" and (compared or cleared(p)):
         h = None                       # compared before approval; losing the file later does not undo that
+    offer = offer_hold(p)
+    if offer and offer["code"] == "expired":
+        if not ended_ok:
+            return h or offer
+        offer = None
     if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
         return h or _hold("deal", DEV_REASON, "Check price and contacts")
-    if h:
-        return h
+    if h or offer:
+        return h or offer
     if p["status"] == "ready" and not claims.is_developer(p):
         found = claims.find(p)["compare"]
         if found and not compared:
@@ -736,13 +816,13 @@ def release_token(p: dict) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
-def check_release(p: dict | None, token: str | None = None) -> None:
+def check_release(p: dict | None, token: str | None = None, ended_ok: bool = False) -> None:
     """Raise unless this exact approved content may be given to a customer at this moment."""
     if not p or p["status"] not in ("ready", "posted"):
         raise NotReady("This post is not approved. Finish its checks and approve it first.")
     if token is not None and token != release_token(p):
         raise Conflict(STALE_PAGE)
-    h = clearance_hold(p)
+    h = clearance_hold(p, ended_ok)
     if h:
         raise NotReady(h["reason"] + " Nothing was copied or saved.")
 
@@ -1136,17 +1216,19 @@ def _save_to_downloads(pid: str, token: str | None) -> Path:
     return folder
 
 
-def mark_posted(pid: str, posted_date: str | None, token: str | None = None) -> dict:
+def mark_posted(pid: str, posted_date: str | None, token: str | None = None, before_end: bool = False) -> dict:
     with db._lock:
-        return _mark_posted(pid, posted_date, token)
+        return _mark_posted(pid, posted_date, token, before_end)
 
 
-def _mark_posted(pid: str, posted_date: str | None, token: str | None) -> dict:
+def _mark_posted(pid: str, posted_date: str | None, token: str | None, before_end: bool) -> dict:
     p = get(pid)
     d = posted_date or date.today().isoformat()
     if p["status"] not in ("ready", "posted"):
         raise NotReady("Please complete 'Check before posting' before marking as posted.")
-    check_release(p, token)
+    end = (p.get("review") or {}).get("offer_end") or {}
+    was_open = before_end and offers.ended(end) and bool(posted_date) and posted_date <= end["date"]
+    check_release(p, token, ended_ok=was_open)
     if needs_recheck(p):
         raise NotReady(LEGACY_NOTE)
     if p["status"] == "ready" and config.PHONE_MODE:

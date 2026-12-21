@@ -20,16 +20,15 @@ Help, Settings and the family's tools are under **Help & settings**.
 2. **Tap a poster to review** it. You see the picture, its caption and "2 of 6".
    * Tap the picture to make it bigger.
    * A swipe post has several slides: press **Next slide** until you have seen them all.
-   * A news post says **Family will check the source unless you verify it**. You can press
-     **Check source ↗** and tick it yourself, or leave it to the family. Opening the article
-     does not count as checking.
-   * A post marked **Needs family review** cannot be kept yet. Press **Next post →**; the
-     family will look at it.
+   * A news post has a tick under **Compare with the source**. Open the article, compare the
+     words the app lists (figures, dates, "up to", gross or net), then tick it. Not sure?
+     Press **Skip**: the draft waits in Saved posts. Opening the article alone is not checking.
+   * Today shows only posts that are ready for you to look at. Anything unfinished waits in
+     **Developer deals** or **Saved posts**, and never holds up the others.
 3. Press **Keep & next** for a post you like, or **Skip**. **Back** and **Undo** fix a
    mistake. Nothing is lost if you close the app: Today opens where you stopped.
 4. When you have looked at every post, tick the box and press **Approve** (it shows how
-   many, e.g. **Approve 3 posts**). Posts that need a family check wait for them and do
-   not hold up the others.
+   many, e.g. **Approve 3 posts**).
 5. **Posts ready:** finish one post at a time. Download it, copy its caption and paste it
    into Meta before copying the next caption. On the laptop press **📁 Save to Downloads ›
    Golden Era** (it puts the pictures, in order, and `caption.txt` in one folder); on the
@@ -41,22 +40,36 @@ Help, Settings and the family's tools are under **Help & settings**.
 
 ## Developer deals
 
-1. Open **Developer deals** and press **Upload developer deal**. Choose the flyer.
-2. The app adds our logo and contact bar and keeps the original file unchanged. A new deal
-   says **Needs family review – this deal cannot be posted yet**. Press **Add for review**
-   (it goes into today's list, marked as waiting) or **Try another file**.
-3. The family checks every new deal before it can be approved: agent names, phone numbers
-   or QR codes, broker-only lines such as "Push your clients now", "last day" offers without
-   a real date, and permission. Once checked it comes back to Today to keep and approve, and
-   later appears under **Ready to use again** with **✓ Use today**.
+1. Open **Developer deals** and press **＋ Add deal**. Choose the flyer. The app adds our logo
+   and contact bar and keeps the original file unchanged.
+2. Compare our poster with the original and tick each check: no old agent names, phone numbers
+   or codes; prices and terms the same; no broker-only lines such as "Push your clients now";
+   permission; the permit code. Correct the caption there if needed.
+3. Answer **When does this offer end?**
+   * **On a date:** the offer is good through the end of that day in Dubai. Add a time only if
+     the developer gives one.
+   * **I checked: no end date is stated.** Words like "last day" always need a real date.
+   * **Not sure — finish later:** the deal waits here.
+4. Press **✓ Checked – put it in Today**, then keep and approve it like any other post. Whoever
+   has the information can do all of this; nobody else has to check it again.
 
-**For the family:** held posts are listed in **Help & settings → Family tools** (and on the
-Developer deals tab). Open one, compare it with the original, fix it with the editor if
-needed, tick each check you have done and press **Checked – send back to Today**.
+When an offer ends, the app stops copying and saving it, even on a page that was already open. To
+use it again, press **Add current terms**, add the developer's new flyer or screenshot and enter
+the new date. If you posted it before it ended, open it in Saved posts and enter that date under
+**Mark as posted**.
+
+## Posts that still need something
+
+The button says what is missing, for example **Add source**, **Fix the wording**, **Check the
+figures** or **Confirm expiry**. Press it, do that one thing, and the post goes to Today.
+
+* A yield, a market figure or a guarantee needs a source (or the developer's original) to compare
+  it with. If there is none, add the link or take the figure out.
+* The app never lets a post promise "no risk". Change those words.
 
 ## Finding a finished post
 
-**Saved posts** shows everything, newest first: **Draft**, **Needs review**, **Ready** and
+**Saved posts** shows everything, newest first: **To finish**, **Drafts**, **Ready** and
 **Posted**. Tap a post to download it or copy its caption. "Needs review" says why (for
 example, the company phone number changed after it was checked) and has a button to look at
 it again in Today. **My week** is at the top of Saved posts.

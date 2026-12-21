@@ -21,7 +21,7 @@ def _clear(client, pid, title="Demo Tower"):
     posts.update(pid, {"title": title, "caption": f"{title} by Sample Developers – ask us for the official details, "
                                                   "current offer terms and payment plan."}, q["version"])
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
-    r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
+    r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 200, r.text
 
 
@@ -59,7 +59,7 @@ def test_family_ticks_never_clear_a_placeholder(client):
     pid = _deal(client)["id"]
     assert "[" in posts.get(pid)["caption"]                                   # the default caption asks for details
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
-    r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
+    r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 400 and "placeholder" in r.json()["detail"]
     assert _held_everywhere(client, pid)["deals"]
 
@@ -159,20 +159,20 @@ def test_family_caption_edit_through_the_save_path_clears_only_after_ticks(clien
     original = client.get(f"/api/developer/{asset}/original").content
     # blank caption: saved by the API but the family check refuses it
     q = client.put(f"/api/posts/{pid}", json={"caption": "  ", "version": q["version"]}).json()
-    r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
+    r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 400 and "empty" in r.json()["detail"]
     # a real caption, via the same PUT the screen uses
     words = "Demo Bay Residences by Sample Developers: 10% down payment, 60/40 plan."
     q = client.put(f"/api/posts/{pid}", json={"caption": words, "version": q["version"]}).json()
     assert q["composition"] == comp and q["family_hold"]                     # artwork kept, still held
     assert client.get(f"/api/developer/{asset}/original").content == original
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 200
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     assert not client.get(f"/api/posts/{pid}").json()["family_hold"]
     # editing again after the check puts it back on hold
     q = client.get(f"/api/posts/{pid}").json()
     q = client.put(f"/api/posts/{pid}", json={"caption": words + " Ask us.", "version": q["version"]}).json()
     assert q["family_hold"] and q["status"] == "draft"
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 200
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     # the reply word is added by the app and survives
     p = posts.get(pid)
     final = posts.final_caption(p)
@@ -259,7 +259,7 @@ def test_out_of_date_ready_developer_deal_goes_back_to_the_family(client):
     assert _item(client, item["id"])["held"] and _summary_set(client) == set()
     assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 400
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 200
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     client.post(f"/api/today/add/{pid}")
     client.post(f"/api/today/items/{item['id']}/open")
     assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 200
@@ -377,7 +377,7 @@ def test_changed_developer_export_is_held_on_every_screen_and_recovered_by_the_f
     assert next(i for i in client.get("/api/today").json()["batch"]["items"] if i["id"] == item["id"])["held"]
     assert client.get(f"/api/posts/{pid}/download").status_code == 400
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]  # recovery through Family tools
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 200
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     client.post(f"/api/today/add/{pid}")
     client.post(f"/api/today/items/{item['id']}/open")
     assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 200

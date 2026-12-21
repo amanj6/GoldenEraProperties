@@ -1,6 +1,6 @@
 # Golden Era Posters: project context (handover)
 
-Last updated: 20 December 2026. Permanent rules are in [../CLAUDE.md](../CLAUDE.md); this file is
+Last updated: 22 December 2026. Permanent rules are in [../CLAUDE.md](../CLAUDE.md); this file is
 the changing state. Update it at the end of each authorised milestone (see CLAUDE.md).
 
 ## 1. Current status and next permission required
@@ -9,13 +9,15 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   PR #12). The family trial on real devices (section 9) is still outstanding.
 - **Milestone 1A Stage A (mock-only) is merged:** [PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13)
   was squash-merged into `main` at `7345401` (20 Dec 2026).
-- **1A Stage B1 (offline live readiness, mock-only) is in draft
-  [PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14)** on `poster-1a-stage-b` (from
-  `main` at `7345401`): B1 commit `16b59fd`, then a review-corrections commit. Not merged.
+- **1A Stage B1 (offline live readiness, mock-only) is merged:** [PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14)
+  was squash-merged into `main` at `fea9480`.
+- **Milestone 1B (marketing safeguards) is on local branch `poster-1b-safeguards`** (from
+  `fea9480`), three commits, not pushed and awaiting the owner's independent review: exact-content
+  approval, claims and sources, offer expiry, and a simpler Today.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the owner's independent review of PR #14, then separate decisions on
-  (a) marking it ready / merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
+- **Next permission needed:** the owner's review of 1B, then separate decisions on (a) pushing,
+  opening a PR and merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
   explicit approval), (d) any live spend.
 
 ## 2. Original product vision
@@ -38,17 +40,18 @@ which posts produce leads.
 
 ## 4. Target users and everyday workflow
 
-- **Granddad (daily):** Today → prepare or resume the Dubai-day list → tap a poster → review image,
+- **Daily review:** Today shows only posts that are ready to look at → tap a poster → review image,
   caption and every carousel slide → **Keep & next** or **Skip** (with **Back** and **Undo**) →
-  one acknowledgement approves the eligible posts actually shown; held posts stay visible without
-  blocking the rest. Opening a source alone is not verification. No compulsory editing.
+  one acknowledgement approves the eligible posts actually shown. Unfinished drafts wait in
+  Developer deals or Saved posts, outside Today's count. No compulsory editing.
 - **Posting:** one post at a time. Laptop: Save to Downloads (ordered slides + `caption.txt`).
   Phone: download image or slides. Copy the matching caption, then post manually in Meta Business
   Suite. Mark as posted afterwards; the laptop confirms phone posting status.
-- **Family (exceptions):** Help & settings → Family tools. Review held posts and new developer
-  flyers: permission, dates, terms, permit details, agent contacts and QR codes, broker-only
-  wording, caption. Cover or crop unsuitable content, correct the caption, keep the original.
-  Edited or stale deals need fresh checks; verified current deals are reused, not duplicated.
+- **Finishing a held post:** Granddad or Uncle can do every check and approve personally; no
+  separate relative is needed. One screen names what is missing (**Check price and contacts**,
+  **Confirm expiry**, **Add source**, **Fix the wording**…), shows the original or source, the
+  caption and the ticks, then returns the post to Today once, unapproved. Edited or stale deals need
+  fresh checks; current checked deals are reused, not duplicated.
 - **Devices:** Dell Latitude 5400 and phones; laptop stays on for the first family trial. Phone
   away mode works with the laptop off.
 
@@ -70,9 +73,8 @@ portrait plus supported square formats. Code layout and environment variables: R
 - Rules: [docs/development/workflow.md](../../docs/development/workflow.md). Private material
   lives in ignored `.local/`. No worktrees, sibling copies or nested repositories.
 - **Observed 20 Dec 2026 (1A start):** `origin/main` at `c193c32` (PR #12 merge) contains PR #11
-  merge `619a5b3`. Stage A was merged as `7345401` (PR #13); local `main` was fast-forwarded
-  to it. B1 work is on `poster-1a-stage-b`, created from `7345401` in this checkout and
-  pushed to `origin/poster-1a-stage-b` (draft PR #14). Verify the base before any new branch.
+  merge `619a5b3`. Stage A was merged as `7345401` (PR #13) and B1 as `fea9480` (PR #14).
+  1B work is on local branch `poster-1b-safeguards`, created from `fea9480`. Verify the base before any new branch.
 - Other people's uncommitted work exists in the checkout (contract generator edits, an untracked
   contract test, `Milestone0-evidence.zip`). Leave it alone.
 - Claude Code sessions: start every marketing session in `automatic-poster-generator/` so
@@ -87,17 +89,22 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 0B ([PR #11](https://github.com/amanj6/GoldenEraProperties/pull/11), merge `619a5b3`, tip `59e7be5`) | Three-tab flow, direct poster selection, Keep/Skip/Back/Undo, one batch approval, Saved posts statuses, Help & settings, phone and large-text layouts. Final fixes: family caption editing, approval bound to shown IDs and versions, retries of failed items only, stale exports and carousels need a fresh full review, changed deal files return to family review. The old API-only caption workaround is obsolete. | PR and the 0B chat reported 377 passed, 0 failed, 0 skipped (361 and 368 were interim) |
 | 0C (same PR) | [Lovable feasibility desk note](0C-feasibility.md); no account, migration or deployment. | Desk study, prices unverified |
 | 1A Stage A mocks ([PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13), squash `7345401`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
-| 1A Stage B1 readiness ([draft PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), base `7345401`, not merged) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
-
-No tests were re-run for this handover.
+| 1A Stage B1 readiness ([PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), squash `fea9480`) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
+| 1B marketing safeguards (branch `poster-1b-safeguards`, from `fea9480`, not pushed) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B **611 passed, 0 failed** (100 new in `tests/test_1b_*.py`; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
 - **One folder, isolated test data:** avoids lost work and keeps company data out of tests.
 - **Three tabs for Granddad; advanced controls under Family tools:** daily use stays simple.
 - **Approval binds to what was shown:** prevents approving content Granddad never saw.
-- **Family review for developer flyers:** third-party contacts and broker-only offers must never
-  reach customers, while authentic permit details stay.
+- **A person checks every developer flyer against its original:** third-party contacts and
+  broker-only offers must never reach customers, while authentic permit details stay. Since 1B that
+  person may be Granddad or Uncle; a separate relative is never required (owner's decision, 22 Dec).
+- **Clearance belongs to exact content (1B):** `posts.clearance_hold` is the only rule and is asked
+  again at each approval and hand-over; app-made caption lines do not undo it; Posted is never gated.
+- **Missing material cannot be ticked away (1B):** a claim needs a source link or developer original.
+- **Offer end is an answer, never an assumption (1B):** no scheduler; the Dubai clock is read when it
+  matters. AI spending dates stay on UTC.
 - **Manual publishing via Meta Business Suite:** human control until stage 5 safeguards exist.
 - **App code applies branding, contacts and footer:** never trusted to AI or uploaded artwork.
 - **Local operation is always available:** the app works with no provider, account or network.
@@ -126,6 +133,17 @@ the phone, a real Meta draft paste and family usability. Away mode has automated
 2. On the Dell, retrieve them; check slide order and matching caption.
 3. On the phone, copy the caption and paste into an **unpublished** Meta Business Suite draft.
 4. Take one real developer deal through family correction and approval.
+
+**1B limitations:** wording checks read typed text only (caption, hashtags, poster, slides), not
+words inside a picture, and use narrow English patterns, so an unusual phrasing can be missed or
+an innocent one asked about. The app cannot open a source or judge a claim: a person compares, and a
+wrong tick still passes. An expiry date is as good as the answer given; the caption's own date is
+not compared with it. Renewal keeps the old artwork, so an old date printed on the flyer must be
+covered or replaced by a new deal. Terms can be added as a picture, not a PDF. Whether a deal needs a
+permit QR, and whether a QR is the right one, is still a human tick (planned 2B). Unposted deals from
+before 1B need one check and an expiry answer; older Ready posts with specific claims need one
+comparison. Approval calls without the shown version are refused. Not tested: the Dell, real phones,
+Safari's clipboard and a real Meta draft.
 
 **1A limitations (mock-only):** prices, model IDs, Batch support for image edits, the edit input
 format (data URL), usage fields and error codes come from the 20 Dec planning chat and are
@@ -203,8 +221,8 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 
 ## 10. Current and future AI strategy
 
-- **Now:** 1A Stage A mock-only OpenAI integration is merged (PR #13); B1 readiness controls are on
-  `poster-1a-stage-b` (draft PR #14, mock-only). Both are off by
+- **Now:** 1A Stage A mock-only OpenAI integration (PR #13) and the B1 readiness controls (PR #14,
+  mock-only) are merged. Both are off by
   default and refused live in code. Optional Cloudflare free-plan backgrounds (README section 8)
   remain, off unless configured.
 - **Worked pilot plan (simulated authorised maxima from unverified prices):** standard generation
@@ -261,8 +279,8 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 | Stage | Intent |
 |---|---|
 | 0 | Essential reliability, simplified interface, feasibility. **Merged.** |
-| 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A merged (PR #13); B1 offline readiness in draft PR #14, awaiting review; B2 blocked.** Any live pilot needs separate permission. |
-| 1B | Essential factual verification and source safeguards; unsupported claims stay out of production. |
+| 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A (PR #13) and B1 offline readiness (PR #14) merged; B2 blocked.** Any live pilot needs separate permission. |
+| 1B | Essential factual verification and source safeguards; unsupported claims stay out of production. **Built on `poster-1b-safeguards`, awaiting review.** |
 | 2 | Developer-deal intake and preparation first (proposed 2A/2B), then professional AI-assisted poster design, imagery and stronger calls to action (2C). See "Developer deals" below. |
 | 3 | Automated Dubai news and project research, six daily posts, rolling advance preparation, broader verification. Scheduling begins here. |
 | 4 | Hosted access and shared family use (Lovable subject to reassessment). |
@@ -336,19 +354,18 @@ shared service, screens, migration or acceptance criteria.
 
 ## 14. Latest handover and next authorised decision
 
-20 Dec 2026: Stage A was squash-merged as `7345401` (PR #13; 449 passed reported). The owner then
-approved the Stage B plan's B1 part (offline readiness only, USD 0) with four amendments: no
-`--replace-lost`, the exact approved subset, one open pilot request, unchanged money rules. B1 is
-on `poster-1a-stage-b` from `7345401`, in draft PR #14 (commit `16b59fd`): trusted live ledger and
-installation identity, approval list gate, recovery-only clients, live switch commands and an
-offline `preflight` (section 9). Full suite 489 passed, 0 failed, 0 skipped (6 min 23 s): the 449 reported for Stage A plus 40 B1 cases (`tests/test_ai_1a.py` now 112); two existing subprocess tests now set up their ledger first, because nothing creates one silently any more. Zero provider traffic, no key, no spend;
-`LIVE_AUTHORISED = False`, `PILOT_MANIFEST = None`. An independent review of PR #14 reproduced
-four defects offline; the authorised focused corrections (section 9) were committed to the same
-draft PR: full suite 511 passed, 0 failed, 0 skipped (489 + 22 regression cases;
-`tests/test_ai_1a.py` now 134), zero provider traffic, no spend. B2 stays blocked (section 9) and
-needs its own explicit approval. Next decision for the owner: independent review of PR #14 (then
-ready/merge), the family trial, and later any B2 authorisation. Sessions in
-this folder are read-only unless the owner says otherwise.
+22 Dec 2026: the owner authorised Milestone 1B (three changes plus usability amendments, offline,
+USD 0, local commits only). It is complete on `poster-1b-safeguards` from `fea9480` in three commits:
+(1) exact-content approval, permit QR and checked hand-over, (2) claims and sources, (3) offer expiry
+and this handover. Results, tap counts and limitations are in sections 7 and 9. No provider traffic,
+key or spend; `LIVE_AUTHORISED = False` and `PILOT_MANIFEST = None` are unchanged, as are the B2
+branch and its ledger. Nothing was pushed.
+
+Next decision for the owner: independent review of 1B, then whether to push, open a PR and merge.
+The family trial (section 9) and B2 remain separate decisions. If 1B is accepted, the CLAUDE.md
+line "New or changed developer flyers need family review" should be reworded to match (any
+informed person, checked against the original); it was left alone because that file is the owner's.
+Sessions in this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·
 [Workflow](../../docs/development/workflow.md) · [Playbook](MARKETING_PLAYBOOK.md) ·

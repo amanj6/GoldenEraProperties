@@ -1161,6 +1161,9 @@ async function viewPost(id) {
   const held = unfinished(p);
   const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note && !held;
   const canCheck = p.status !== 'posted' && !ready && !held;
+  // an offer that has ended can still be recorded as posted, for a day when it was open
+  const endedOffer = p.status === 'ready' && held && p.hold.code === 'expired';
+  if (endedOffer) postedDate.value = postedDate.max = p.review.offer_end.date;
   setView(
     backLink('#/posts', 'Saved posts'),
     h('h1', {}, p.title || 'Post'),
@@ -1189,8 +1192,8 @@ async function viewPost(id) {
         h('label', { class: 'field' }, 'Plan for a day (for your reference only – nothing is posted automatically)', planned),
         p.status === 'posted'
           ? h('button', { class: 'btn small', onclick: async () => { await POST(`/api/posts/${id}/posted`, { undo: true }); route(); } }, 'Undo “posted”')
-          : h('div', { class: 'row' }, h('label', { class: 'field', style: { flex: 1 } }, 'Date you posted it', postedDate),
-            h('button', { class: 'btn', disabled: !ready || null, onclick: async () => { try { await POST(`/api/posts/${id}/posted`, { date: postedDate.value, token: p.release_token }); toast('Marked as posted ✓'); route(); } catch (e) { toast(e.message, 5000); } } }, '✓ Mark as posted')),
+          : h('div', { class: 'row' }, h('label', { class: 'field', style: { flex: 1 } }, endedOffer ? 'Already posted before it ended? Date you posted it' : 'Date you posted it', postedDate),
+            h('button', { class: 'btn', disabled: !(ready || endedOffer) || null, onclick: async () => { try { await POST(`/api/posts/${id}/posted`, { date: postedDate.value, token: p.release_token, before_end: endedOffer }); toast('Marked as posted ✓'); route(); } catch (e) { toast(e.message, 5000); } } }, '✓ Mark as posted')),
         canDerive ? h('details', { class: 'section' }, h('summary', {}, '➕ Make more posts from this'),
           h('div', { class: 'inner' }, h('p', { class: 'small' }, isDev ? 'Creates a short project teaser (still needs the permit/QR checks) and a separate general buyer-education post. Each is saved as its own draft.' : 'Creates a “questions to ask” post and a “we can help” post, both keeping the original source link. Each is saved as its own draft.'),
             project ? h('label', { class: 'field' }, 'Project name', project) : null,
@@ -1370,7 +1373,7 @@ async function viewDeals() {
   };
   const card = (p, action) => h('div', { class: 'strip-item' },
     h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v}`, alt: '' }),
-    h('span', {}, h('strong', {}, p.title || 'Developer deal')),
+    h('span', {}, h('strong', {}, p.title || 'Developer deal'), p.offer_ends ? h('span', { class: 'small' }, (p.action === 'Add current terms' ? ' Ended ' : ' Ends ') + p.offer_ends) : null),
     action);
   const useToday = (p) => (inToday.has(p.id) ? h('a', { class: 'btn small', href: '#/' }, 'In today’s list →')
     : h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/add/' + p.id); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, 'Use today'));
@@ -2457,6 +2460,37 @@ function claimNotes(list) {
   return notes.length ? h('ul', { class: 'claim-notes' }, notes.map((n) => h('li', {}, n))) : null;
 }
 
+// “When does this offer end?”: one answer, never assumed. Dates and times are Dubai time.
+function offerQuestion(offer) {
+  const end = offer.end || {};
+  let terms = null;
+  const day = h('input', { type: 'date', id: 'offer-date', 'aria-label': 'Last day of the offer', min: offer.today, value: !offer.needs_terms && (end.date || '') >= offer.today ? end.date : '' });
+  const time = h('input', { type: 'time', id: 'offer-time', 'aria-label': 'Time it ends in Dubai (optional)', value: day.value ? end.time || '' : '' });
+  const when = h('div', { class: 'row offer-when' }, h('label', { class: 'field' }, 'Last day', day), h('label', { class: 'field' }, 'Time, if stated (Dubai)', time));
+  const start = end.choice === 'date' && !day.value ? null : end.choice;
+  const pick = (v, text) => h('label', { class: 'check-line' }, h('input', { type: 'radio', name: 'offer-end', value: v, checked: start === v || null, onchange: () => { when.hidden = v !== 'date'; } }), h('span', {}, text));
+  when.hidden = start !== 'date';
+  const shown = h('div', {});
+  const file = h('input', { type: 'file', accept: 'image/*', id: 'offer-terms', onchange: async () => {
+    if (!file.files[0]) return;
+    const fd = new FormData(); fd.append('file', file.files[0]);
+    try {
+      terms = (await UPLOAD('/api/developer/upload', fd)).asset.id;
+      shown.replaceChildren(h('img', { class: 'review-img', src: `/api/developer/${terms}/original?w=900`, alt: 'Current terms' }), h('p', { class: 'small' }, 'Current terms (private, never posted)'));
+    } catch (e) { shown.replaceChildren(errorBox(e)); }
+  } });
+  const el = h('fieldset', { class: 'offer-end' }, h('legend', {}, 'When does this offer end?'),
+    offer.needs_terms ? h('label', { class: 'field' }, 'The developer’s current terms (new flyer, screenshot or photo)', file, shown) : null,
+    pick('date', 'On a date'), when,
+    pick('none', 'I checked: no end date is stated'),
+    pick('unsure', 'Not sure — finish later'));
+  const value = () => {
+    const c = el.querySelector('input[name=offer-end]:checked');
+    return c ? { choice: c.value, date: day.value || null, time: time.value || null, terms_asset: terms } : null;
+  };
+  return { el, value };
+}
+
 // The one place to finish a held post: its words, its own checks and the material to compare them with.
 // Anyone who has done the checks can press the button. Checking never approves: the post returns to Today.
 async function viewFinish(pid) {
@@ -2493,10 +2527,17 @@ async function viewFinish(pid) {
     p = await PUT('/api/posts/' + pid, { ...change, version: p.version });
     return claimWords(p).every((c) => seen.has(c));
   };
+  const offer = cl.offer ? offerQuestion(cl.offer) : null;
+  const notSure = () => offer && (offer.value() || {}).choice === 'unsure';
+  const keepUnsure = async () => {
+    if (notSure()) p = await POST('/api/family/confirm/' + pid, { version: p.version, offer_end: offer.value() });
+  };
   const say = (text) => { out.replaceChildren(h('p', { class: 'notice warn', role: 'alert' }, text)); };
   const done = h('button', { class: 'btn primary big-btn', onclick: async () => {
     const chosen = boxes.map((l) => l.querySelector('input')).filter((i) => i.checked).map((i) => i.value);
+    if (notSure()) { later.click(); return; }
     if (chosen.length < boxes.length) { say('Tick each check once you have done it. Not sure? Press “Finish later”.'); return; }
+    if (offer && !offer.value()) { say('Please answer: When does this offer end?'); return; }
     if (dateInp && !dateInp.value) { say('Enter the date from the article.'); dateInp.focus(); return; }
     done.disabled = true;
     try {
@@ -2504,16 +2545,16 @@ async function viewFinish(pid) {
         sessionStorage.setItem('gep_flash', 'Words saved. They include a figure or an offer: compare it, then tick the checks.');
         route(); return;
       }
-      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]), version: p.version, confirmed_date: dateInp ? dateInp.value : null });
+      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]), version: p.version, confirmed_date: dateInp ? dateInp.value : null, offer_end: offer ? offer.value() : null });
       await POST('/api/today/add/' + pid);
       toast('Checked ✓ It is in Today for review.');
       location.hash = '#/';
     } catch (e) { done.disabled = false; out.replaceChildren(errorBox(e)); }
   } }, '✓ Checked – put it in Today');
   const later = h('button', { class: 'btn', onclick: async () => {
-    try { await saveWords(); toast('Draft saved.'); location.hash = back[0]; } catch (e) { out.replaceChildren(errorBox(e)); }
+    try { await saveWords(); await keepUnsure(); toast('Draft saved.'); location.hash = back[0]; } catch (e) { out.replaceChildren(errorBox(e)); }
   } }, 'Finish later');
-  const original = isDev && (p.source || {}).asset_id;
+  const original = p.support && p.support.kind === 'original' ? p.support.asset_id : isDev && (p.source || {}).asset_id;
   setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), flashLine(),
     h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, p.hold.action + '. '), p.hold.reason,
       p.hold.code === 'promise' && !p.hold.reason.startsWith('Caption:') ? h('div', { class: 'row' }, h('a', { class: 'btn small', href: editHref }, 'Open the editor')) : null),
@@ -2530,6 +2571,7 @@ async function viewFinish(pid) {
         dateInp ? h('label', { class: 'field' }, 'Article date (from the source)', dateInp) : null,
         claimNotes((p.claims || {}).compare),
         boxes,
+        offer ? offer.el : null,
         out,
         h('div', { class: 'review-actions' }, done, later),
         h('p', { class: 'small' }, h('a', { href: editHref }, isDev ? 'Cover or crop part of the flyer' : 'Change the poster in the editor'),

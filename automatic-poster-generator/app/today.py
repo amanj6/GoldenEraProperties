@@ -21,14 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from . import db, posts
-from .content import checks, claims
+from .content import checks, claims, offers
 
 KEY = "today_batch"
 PREVIOUS_KEY = "today_batch_previous"
-DUBAI = timezone(timedelta(hours=4))       # Dubai has no daylight saving
+DUBAI = offers.DUBAI
 
 # Checks covered by the one general acknowledgement on the summary screen. Everything else on a
 # post's checklist is a specific check: it must be ticked on that post's own review screen, or the
@@ -592,7 +592,15 @@ def family_list() -> list[dict]:
     return out
 
 
-def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_date: str | None = None) -> dict:
+def _offer_answer(p: dict, offer_end) -> dict:
+    try:
+        return posts.offer_answer(p, offer_end)
+    except ValueError as e:
+        raise TodayError(str(e)) from e
+
+
+def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_date: str | None = None,
+                   offer_end: dict | None = None) -> dict:
     """One person records the specific checks they have done, for exactly the version on their screen.
     The post can then be reviewed in Today. Checking never approves anything."""
     with db._lock:
@@ -605,6 +613,11 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
             raise posts.Conflict(posts.STALE_PAGE)
         if p["status"] == "ready" and not hold(p, verify=True):
             raise TodayError("This post is already approved. There is nothing to check.")
+        r = dict(p.get("review") or {})
+        if claims.is_offer(p) and isinstance(offer_end, dict) and offer_end.get("choice") == "unsure":
+            r["offer_end"] = _offer_answer(p, offer_end)        # kept for later; nothing is cleared
+            db.update("posts", "id", pid, {"review": r, "version": int(p["version"]) + 1, "updated_at": db.now_iso()})
+            return posts.get(pid)
         items = {i["id"] for i in checks.checklist_for(p, db.get_settings())}
         chosen = sorted({c for c in checked or [] if c in items})
         needed = items - GENERAL_CHECKS - {"all_slides"}
@@ -612,7 +625,8 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
             raise TodayError("Please tick every check that applies to this post.")
         if not (p.get("caption") or "").strip():
             raise TodayError("Fix this first, then tick again: the caption is empty. Write the words for this post.")
-        r = dict(p.get("review") or {})
+        if claims.is_offer(p):
+            r["offer_end"] = _offer_answer(p, offer_end)
         if confirmed_date:
             r["confirmed_date"] = confirmed_date
         if r.get("needs_date") and not r.get("confirmed_date"):
