@@ -24,17 +24,21 @@ build it.
 - **Granddad** reviews posts on his phone or the Windows laptop (Dell Latitude 5400) and posts by
   hand in Meta Business Suite. Large clear buttons, readable captions, phone layouts and enlarged
   text must keep working. He never faces a compulsory editor or provider choice.
-- **Family members** handle exceptions, developer-deal checks and settings (Help & settings →
-  Family tools).
+- **Granddad, Uncle or the owner** can each complete a post's checks and approve it alone,
+  developer deals included. No second person is ever compulsory.
+- **Family members** help with settings and the less common tools (Help & settings → Family tools).
 
 ## Product safeguards that must not regress
 
 - Exactly three main tabs: **Today** (default), **Developer deals**, **Saved posts**.
 - Only approved, current versions can be downloaded. Downloading, copying or opening Meta never
   publishes or marks a post Posted; the laptop confirms phone posting status.
-- New or changed developer flyers need family review. Keep the original; remove third-party agent
+- New or changed developer flyers are held until one informed person (Granddad, Uncle or the owner)
+  has compared the exact version with the original: agent contacts, prices and terms, broker-only
+  wording, offer end, permission and permit details. Keep the original; remove third-party agent
   contacts and broker-only wording; never strip legitimate permit details. Blank or placeholder
-  captions are blocked. Test OCR never means automatic clearance.
+  captions are blocked. Test OCR never means automatic clearance, and a tick never replaces missing
+  supporting material.
 - Company logo, fonts, gold accent and the uniform 40 px contact footer on every output; only
   verified contacts; WhatsApp only after explicit confirmation, cleared when the number changes.
   No invented amenities, views, returns, deadlines or prices. Named properties use authentic

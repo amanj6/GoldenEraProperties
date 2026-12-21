@@ -737,6 +737,11 @@ def current_terms(p: dict, asset_id: str | None, lapse: datetime) -> bool:
                 and not _same_flyer(asset_id, (p.get("source") or {}).get("asset_id")))
 
 
+def offer_renewing(p: dict) -> bool:
+    """Is this deal's artwork older than its current terms? Then a person must match the two."""
+    return bool(((p.get("review") or {}).get("offer_end") or {}).get("terms_asset") or offer_lapse(p))
+
+
 def offer_answer(p: dict, raw) -> dict:
     """The end of the offer as answered now, ready to store. Raises ValueError with a plain message."""
     old = (p.get("review") or {}).get("offer_end") or {}

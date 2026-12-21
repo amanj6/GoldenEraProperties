@@ -233,10 +233,58 @@ def test_renewal_needs_current_terms_every_way_round(client, clock, monkeypatch)
     monkeypatch.setattr(db, "now_iso", lambda: at(later, "12:30").astimezone(timezone.utc).isoformat())
     refused(pid, **ends(new, terms_asset=upload(client)))                    # the old flyer again is not new terms
     terms = upload(client, seed=9)
-    assert check_deal(client, pid, **ends(new, terms_asset=terms)).status_code == 200
+    ids = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())] + ["renewed_terms"]
+    assert check_deal(client, pid, checked=ids, **ends(new, terms_asset=terms)).status_code == 200
     p = client.get(f"/api/posts/{pid}").json()
     assert p["status"] == "draft" and p["support"]["asset_id"] == terms and not p["hold"]
     assert approve(client, pid).status_code == 200
+
+
+def renewal(client, clock, monkeypatch, caption=None):
+    """An approved deal whose offer has ended, and the developer's newer terms."""
+    pid = deal(client)
+    if caption:
+        client.put(f"/api/posts/{pid}", json={"caption": caption, "version": posts.get(pid)["version"]})
+    assert check_deal(client, pid, **ends()).status_code == 200 and approve(client, pid).status_code == 200
+    later = DAY + timedelta(days=2)
+    clock(at(later))
+    monkeypatch.setattr(db, "now_iso", lambda: at(later, "12:30").astimezone(timezone.utc).isoformat())
+    return pid, upload(client, seed=9), DAY + timedelta(days=60)
+
+
+def test_renewal_needs_a_person_to_match_poster_and_caption_with_the_new_terms(client, clock, monkeypatch):
+    old_words = f"Demo Tower. Offer ends {DAY.day} {DAY:%B %Y}."
+    pid, terms, new = renewal(client, clock, monkeypatch, old_words)
+    before = posts.get(pid)
+    r = check_deal(client, pid, **ends(new, terms_asset=terms))              # every ordinary tick, old words and flyer
+    assert r.status_code == 400 and "poster and caption" in r.json()["detail"]
+    assert posts.get(pid) == before and client.get(f"/api/posts/{pid}/download").status_code == 400
+    p = client.put(f"/api/posts/{pid}", json={"caption": "Demo Tower. Ask for the current offer.", "version": before["version"]}).json()
+    assert client.get(f"/api/posts/{pid}/checklist").json()["offer"]["renewing"]
+    ids = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())] + ["renewed_terms"]
+    assert check_deal(client, pid, checked=ids, **ends(new, terms_asset=terms)).status_code == 200
+    assert "renewed_terms" in posts.get(pid)["review"]["family_checked"] and approve(client, pid).status_code == 200
+    # a later change to a renewed deal is matched with the new terms again
+    client.put(f"/api/posts/{pid}", json={"caption": "Demo Tower. New words.", "version": posts.get(pid)["version"]})
+    assert check_deal(client, pid, **ends(new)).status_code == 400
+    assert check_deal(client, pid, checked=ids, **ends(new)).status_code == 200
+
+
+def test_new_terms_survive_a_visit_to_the_editor_and_can_become_the_new_poster(client, clock, monkeypatch):
+    pid, terms, new = renewal(client, clock, monkeypatch)
+    client.post(f"/api/family/confirm/{pid}", json={"version": posts.get(pid)["version"], "offer_end": {"choice": "unsure", "terms_asset": terms}})
+    offer = client.get(f"/api/posts/{pid}/checklist").json()["offer"]
+    assert offer["renewing"] and not offer["needs_terms"] and offer["end"]["terms_asset"] == terms
+    fresh = deal(client, terms)                                              # the newer flyer replaces the old artwork
+    assert not client.get(f"/api/posts/{fresh}/checklist").json()["offer"]["renewing"]
+    assert check_deal(client, fresh, **ends(new)).status_code == 200
+    assert client.get(f"/api/posts/{pid}").json()["hold"]                     # the old artwork stays held
+
+
+def test_ordinary_deals_get_no_extra_renewal_step(client):
+    pid = deal(client)
+    assert client.get(f"/api/posts/{pid}/checklist").json()["offer"]["renewing"] is False
+    assert check_deal(client, pid, **ends()).status_code == 200
 
 
 def test_other_posts_are_not_asked_about_offers(client):

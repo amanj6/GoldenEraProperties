@@ -11,7 +11,7 @@ from PIL import Image
 
 from app import config, db, posts
 from app.render import engine
-from tests.helpers import check_deal, carousel_comp, comp_for, flyer
+from tests.helpers import carousel_comp, check_deal, comp_for, flyer
 
 
 def make(client, comp, caption="Clear words for the caption.", kind="create", title="R3A", **extra) -> dict:
@@ -175,10 +175,15 @@ def test_flat_developer_picture_is_held_and_a_real_one_is_not(client):
     Image.new("RGB", (1080, 1080), (30, 40, 60)).save(buf, "PNG")
     blank = client.post("/api/developer/upload", files={"file": ("b.png", buf.getvalue(), "image/png")}).json()["asset"]
     p = client.post("/api/developer/create", json={"source_asset": blank["id"], "project_name": "Test Tower"}).json()
+    before, cl = exports(), checklist(client, p["id"])
+    hit = [b for b in cl["blockers"] if b["code"] == "blank"]
+    assert hit and hit[0]["message"] in cl["problems"]
     r = check_deal(client, p["id"])                 # ticks never clear a problem the app can see
-    assert "blank" in codes(checklist(client, p["id"])["blockers"])
-    assert r.status_code == 400 and "picture area is empty" in r.json()["detail"]
-    assert approve(client, p["id"]).status_code == 400
+    assert r.status_code == 400 and hit[0]["message"] in r.json()["detail"]
+    assert approve(client, p["id"]).status_code == 400 and posts.get(p["id"])["status"] == "draft"
+    with pytest.raises(posts.NotReady):
+        posts.render_export(p["id"])
+    assert exports() == before                      # nothing partial was saved
     real = client.post("/api/developer/upload", files={"file": ("f.jpg", flyer(1080), "image/jpeg")}).json()["asset"]
     p = client.post("/api/developer/create", json={"source_asset": real["id"], "project_name": "Test Tower"}).json()
     assert check_deal(client, p["id"]).status_code == 200

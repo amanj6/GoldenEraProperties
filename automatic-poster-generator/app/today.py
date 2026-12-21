@@ -592,6 +592,9 @@ def family_list() -> list[dict]:
     return out
 
 
+RENEWED = "renewed_terms"      # asked only when an ended offer is used again
+
+
 def _offer_answer(p: dict, offer_end) -> dict:
     try:
         return posts.offer_answer(p, offer_end)
@@ -627,6 +630,10 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
             raise TodayError("Fix this first, then tick again: the caption is empty. Write the words for this post.")
         if claims.is_offer(p):
             r["offer_end"] = _offer_answer(p, offer_end)
+            if posts.offer_renewing(p):
+                if RENEWED not in (checked or []):
+                    raise TodayError("Please confirm that our poster and caption match the developer’s current terms.")
+                chosen = sorted({*chosen, RENEWED})
         if confirmed_date:
             r["confirmed_date"] = confirmed_date
         if r.get("needs_date") and not r.get("confirmed_date"):

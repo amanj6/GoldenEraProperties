@@ -2461,9 +2461,10 @@ function claimNotes(list) {
 }
 
 // “When does this offer end?”: one answer, never assumed. Dates and times are Dubai time.
-function offerQuestion(offer) {
+function offerQuestion(offer, fix) {
   const end = offer.end || {};
   let terms = null;
+  const matches = offer.renewing ? h('input', { type: 'checkbox', value: 'renewed_terms' }) : null;
   const day = h('input', { type: 'date', id: 'offer-date', 'aria-label': 'Last day of the offer', min: offer.today, value: !offer.needs_terms && (end.date || '') >= offer.today ? end.date : '' });
   const time = h('input', { type: 'time', id: 'offer-time', 'aria-label': 'Time it ends in Dubai (optional)', value: day.value ? end.time || '' : '' });
   const when = h('div', { class: 'row offer-when' }, h('label', { class: 'field' }, 'Last day', day), h('label', { class: 'field' }, 'Time, if stated (Dubai)', time));
@@ -2483,12 +2484,16 @@ function offerQuestion(offer) {
     offer.needs_terms ? h('label', { class: 'field' }, 'The developer’s current terms (new flyer, screenshot or photo)', file, shown) : null,
     pick('date', 'On a date'), when,
     pick('none', 'I checked: no end date is stated'),
-    pick('unsure', 'Not sure — finish later'));
+    pick('unsure', 'Not sure — finish later'),
+    matches ? h('div', { class: 'renewal' },
+      h('label', { class: 'check-line' }, matches, h('span', {}, 'Our poster and the caption match the developer’s current terms. No old date, price or offer is left on either.')),
+      h('p', { class: 'small' }, 'Something old on the poster? ', h('button', { type: 'button', class: 'btn small', onclick: () => fix('cover') }, 'Cover old wording'), ' ',
+        h('button', { type: 'button', class: 'btn small', onclick: () => fix('replace') }, 'Use the new flyer instead'))) : null);
   const value = () => {
     const c = el.querySelector('input[name=offer-end]:checked');
     return c ? { choice: c.value, date: day.value || null, time: time.value || null, terms_asset: terms } : null;
   };
-  return { el, value };
+  return { el, value, matches, terms: () => terms || end.terms_asset || null };
 }
 
 // The one place to finish a held post: its words, its own checks and the material to compare them with.
@@ -2527,7 +2532,22 @@ async function viewFinish(pid) {
     p = await PUT('/api/posts/' + pid, { ...change, version: p.version });
     return claimWords(p).every((c) => seen.has(c));
   };
-  const offer = cl.offer ? offerQuestion(cl.offer) : null;
+  // an ended offer used again: fix the old artwork, or start from the new flyer. Nothing typed or added is lost.
+  const fixOld = async (how) => {
+    try {
+      const terms = offer.terms();
+      if (how === 'replace') {
+        if (!terms) { say('Add the developer’s new flyer above first.'); return; }
+        const d = await POST('/api/developer/create', { source_asset: terms, project_name: p.title });
+        toast('New deal made from the new flyer. The old one stays under “To finish”.', 5000);
+        location.hash = '#/finish/' + d.id; return;
+      }
+      await saveWords();
+      if (terms) p = await POST('/api/family/confirm/' + pid, { version: p.version, offer_end: { choice: 'unsure', terms_asset: terms } });
+      location.hash = editHref;
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  };
+  const offer = cl.offer ? offerQuestion(cl.offer, fixOld) : null;
   const notSure = () => offer && (offer.value() || {}).choice === 'unsure';
   const keepUnsure = async () => {
     if (notSure()) p = await POST('/api/family/confirm/' + pid, { version: p.version, offer_end: offer.value() });
@@ -2538,6 +2558,7 @@ async function viewFinish(pid) {
     if (notSure()) { later.click(); return; }
     if (chosen.length < boxes.length) { say('Tick each check once you have done it. Not sure? Press “Finish later”.'); return; }
     if (offer && !offer.value()) { say('Please answer: When does this offer end?'); return; }
+    if (offer && offer.matches && !offer.matches.checked) { say('Compare our poster and caption with the current terms, then tick that they match.'); return; }
     if (dateInp && !dateInp.value) { say('Enter the date from the article.'); dateInp.focus(); return; }
     done.disabled = true;
     try {
@@ -2545,7 +2566,7 @@ async function viewFinish(pid) {
         sessionStorage.setItem('gep_flash', 'Words saved. They include a figure or an offer: compare it, then tick the checks.');
         route(); return;
       }
-      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]), version: p.version, confirmed_date: dateInp ? dateInp.value : null, offer_end: offer ? offer.value() : null });
+      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general], offer && offer.matches ? ['renewed_terms'] : []), version: p.version, confirmed_date: dateInp ? dateInp.value : null, offer_end: offer ? offer.value() : null });
       await POST('/api/today/add/' + pid);
       toast('Checked ✓ It is in Today for review.');
       location.hash = '#/';
@@ -2563,7 +2584,7 @@ async function viewFinish(pid) {
     h('div', { class: 'grid2 finish' },
       h('div', {},
         h('figure', {}, h('img', { src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: 'Our poster', class: 'review-img' }), h('figcaption', { class: 'small' }, 'Our poster')),
-        original ? h('figure', {}, h('img', { src: `/api/developer/${original}/original?w=900`, alt: 'Original developer file', class: 'review-img' }), h('figcaption', { class: 'small' }, 'The developer’s original (private, never posted)')) : null,
+        original ? h('figure', {}, h('img', { src: `/api/developer/${original}/original?w=900`, alt: 'Original developer file', class: 'review-img' }), h('figcaption', { class: 'small' }, (cl.offer && original === (cl.offer.end || {}).terms_asset ? 'The developer’s current terms' : 'The developer’s original') + ' (private, never posted)')) : null,
         !isDev && p.source ? sourceBox(p.source.url || p.source.stories ? p.source : null, null) : null),
       h('div', {},
         caption ? h('label', { class: 'field' }, 'Caption', h('span', { class: 'hint' }, 'Do not add our phone number: the app adds how to reach us.'), caption) : null,

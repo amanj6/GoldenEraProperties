@@ -239,7 +239,8 @@ def test_family_check_releases_a_held_post_and_an_edit_cancels_it(client):
     approve_shown(client)
     p = posts.get(pid)
     ids = [i["id"] for i in __import__("app.content.checks", fromlist=["x"]).checklist_for(p, db.get_settings())]
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids[:2], "version": p["version"]}).status_code == 400
+    r = client.post(f"/api/family/confirm/{pid}", json={"checked": ids[:2], "version": p["version"], "offer_end": {"choice": "none"}})
+    assert r.status_code == 400 and "tick every check" in r.json()["detail"]
     assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     assert today.family_list() == []
     p = posts.get(pid)

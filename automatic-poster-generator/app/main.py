@@ -595,7 +595,7 @@ def post_checklist(pid: str):
     out = posts.checklist(pid)
     if claims.is_offer(p) and p["status"] != "posted":
         end, lapse = (p.get("review") or {}).get("offer_end") or {}, posts.offer_lapse(p)
-        out["offer"] = {"end": end, "today": today.today_str(),
+        out["offer"] = {"end": end, "today": today.today_str(), "renewing": posts.offer_renewing(p),
                         "needs_terms": bool(lapse and not posts.current_terms(p, end.get("terms_asset"), lapse))}
     return out
 
