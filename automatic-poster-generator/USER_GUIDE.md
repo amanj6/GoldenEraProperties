@@ -56,7 +56,8 @@ Help, Settings and the family's tools are under **Help & settings**.
 When an offer ends, the app stops copying and saving it, even on a page that was already open. To
 use it again, press **Add current terms**, add the developer's new flyer or screenshot, enter the
 new date and tick that our poster and caption match the new terms. If the poster still shows an old
-date or price, press **Cover old wording** or **Use the new flyer instead**. If you posted it before it ended, open it in Saved posts and enter that date under
+date or price, press **Cover old wording** or **Use the new flyer instead**. A copy of a renewed deal already
+has the current terms and end date filled in: compare them and tick. If you posted it before it ended, open it in Saved posts and enter that date under
 **Mark as posted**.
 
 ## Posts that still need something

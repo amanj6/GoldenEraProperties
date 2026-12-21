@@ -70,6 +70,20 @@ def _kept_same(it: dict, p: dict) -> bool:
     return it.get("kept_fp") == fingerprint(p) and it.get("kept_cfp") in (None, posts.clearance_fp(p))
 
 
+def review_token(p: dict) -> str:
+    """What the review screen showed: the words, slides, source and offer of this post, and the company
+    details drawn on it. A Keep counts only for this; planning a day or writing a note does not change it."""
+    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p), fresh_review(p)], default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
+
+
+def _confirmed(it: dict, p: dict | None) -> list[str]:
+    """The ticks given on the review screen, while they still belong to this exact material."""
+    if not p or not it.get("confirmed"):
+        return []
+    return it["confirmed"] if it.get("confirmed_key", it.get("kept_cfp")) == posts.clearance_fp(p) else []
+
+
 def ack_token(p: dict) -> str:
     """The exact version shown on the approval screen. Approval goes ahead only for this version."""
     blob = json.dumps([fingerprint(p), p.get("version"), p.get("status"), p.get("export_file"), fresh_review(p)],
@@ -114,7 +128,7 @@ def _item_from_idea(idea: dict) -> dict:
 
 
 def _item_from_post(p: dict) -> dict:
-    return {"id": db.new_id(), "kind": p.get("kind") or "create", "label": "Developer deal" if p.get("kind") == "developer" else "",
+    return {"id": db.new_id(), "kind": p.get("kind") or "create", "label": "Developer deal" if claims.is_developer(p) else "",
             "title": p.get("title") or "Post", "category_name": "", "why": "", "source": p.get("source") or {},
             "idea": None, "slides": len((p.get("composition") or {}).get("slides") or []),
             "post_id": p["id"], "decision": None, "kept_fp": None, "seen_all": False, "confirmed": [],
@@ -149,10 +163,10 @@ def _find(batch: dict, item_id: str) -> dict:
 def _post_view(p: dict | None) -> dict | None:
     if not p:
         return None
-    state, note = posts.export_state(p, verify=p.get("kind") == "developer")
+    state, note = posts.export_state(p, verify=claims.is_developer(p))
     return {"id": p["id"], "status": p["status"], "export_state": state, "ready_note": note,
             "thumb_v": posts.thumb_key(p), "caption": p.get("caption") or "", "hashtags": p.get("hashtags") or "",
-            "title": p.get("title"), "deleted": bool(p.get("deleted")), "kind": p.get("kind"),
+            "title": p.get("title"), "deleted": bool(p.get("deleted")), "kind": p.get("kind"), "developer": claims.is_developer(p),
             "family": (p.get("review") or {}).get("needs_family"), "hold": family_hold(p),
             "release_token": posts.release_token(p)}
 
@@ -199,7 +213,7 @@ def _view(b: dict) -> dict:
             v["changed"] = True          # changed after Keep: shown as "look again", never sent for approval
             v["decision"], v["note"] = None, "This post was changed after you kept it. Please look at it again."
         v["held"] = family_hold(p, verify=True) if p else None
-        v["seen_all"] = _seen(it, p)
+        v["seen_all"], v["confirmed"] = _seen(it, p), _confirmed(it, p)
         if active:
             v["ack_token"] = ack_token(p)
         if active and not v.get("changed"):
@@ -395,7 +409,7 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
     idx = b["items"].index(it)
     items = _view(b)["items"]
     shown = [v["id"] for v in items if not v["incomplete"] or v["id"] == it["id"]]
-    return {"item": items[idx], "position": shown.index(it["id"]) + 1, "total": len(shown),
+    return {"item": items[idx], "review_token": review_token(p), "position": shown.index(it["id"]) + 1, "total": len(shown),
             "post": dict(_post_view(p), source=p.get("source") or {}, category=p.get("category"),
                          caption_final=posts.final_caption(p) if p["status"] == "draft" else (p.get("caption") or ""),
                          slides=len((p.get("composition") or {}).get("slides") or [])),
@@ -403,8 +417,10 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}
 
 
-def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed: list | None = None) -> dict:
-    """Keep, Skip or Undo (decision None). Keeping only selects; it never approves."""
+def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed: list | None = None,
+           token: str | None = None) -> dict:
+    """Keep, Skip or Undo (decision None). Keeping only selects; it never approves. A Keep must carry the
+    review_token of the screen it was pressed on: slides seen and ticks given there count for that only."""
     if decision not in ("keep", "skip", None):
         raise TodayError("Unknown choice.")
     with db._lock:
@@ -419,6 +435,8 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             h = hold(p)
             if h and h["code"] != "tick":
                 raise TodayError(f"This post is not finished yet. {h['reason']}")
+            if token != review_token(p):
+                raise posts.Conflict(CHANGED_SINCE_OPEN)
             slides = len((p.get("composition") or {}).get("slides") or [])
             seen_before = _seen(it, p)
             if slides > 1 and not (seen_all or seen_before):
@@ -428,9 +446,9 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             it["seen_key"] = seen_key(p)
             it["kept_fresh"] = fresh_review(p)      # a Keep for an out-of-date Ready post counts only if given now
             it["seen_all"] = bool(seen_all or seen_before)
-            if confirmed is not None:
-                allowed = {i["id"] for i in checks.checklist_for(p, db.get_settings())}
-                it["confirmed"] = sorted({c for c in confirmed if c in allowed})
+            allowed = {i["id"] for i in checks.checklist_for(p, db.get_settings())}
+            it["confirmed"] = sorted({c for c in (_confirmed(it, p) if confirmed is None else confirmed) if c in allowed})
+            it["confirmed_key"] = posts.clearance_fp(p)
         if decision is None:
             it["kept_fp"], it["kept_cfp"], it["kept_fresh"] = None, None, None
         it["decision"] = decision
@@ -467,7 +485,7 @@ def _eligibility(it: dict, p: dict) -> tuple[list[str] | None, str | None]:
     if h:
         return None, h["reason"]
     items = checks.checklist_for(p, s)
-    confirmed = set(it.get("confirmed") or [])
+    confirmed = set(_confirmed(it, p))
     if "source" in confirmed:
         confirmed.add("not_current")
     family_ok = set(review.get("family_checked") or []) if family_still_valid(p) else set()
@@ -483,6 +501,7 @@ def _eligibility(it: dict, p: dict) -> tuple[list[str] | None, str | None]:
     return [i["id"] for i in items], None
 
 
+CHANGED_SINCE_OPEN = "This post was changed after you opened it. Please look at it again."
 LOOK_AGAIN = "This post changed after you looked at the approval page. Please look at it again."
 
 
@@ -554,7 +573,7 @@ def approve(acknowledged: bool, items: list | None = None, retry: list | None = 
                 done = posts.approve(p["id"], checked)
                 r = dict(done.get("review") or {})
                 r.update({"approved_via": "today", "acknowledgement": ACKNOWLEDGEMENT,
-                          "confirmed_on_review": sorted(set(it.get("confirmed") or []))})
+                          "confirmed_on_review": sorted(set(_confirmed(it, p)))})
                 r.pop("needs_family", None)
                 db.update("posts", "id", p["id"], {"review": r})
                 it["outcome"], it["note"], it["kept_fresh"] = "ready", None, None

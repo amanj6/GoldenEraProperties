@@ -10,7 +10,7 @@ import pytest
 
 from app import config, db, posts, sync, today
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, carousel_comp, comp_for, flyer, six_ideas
+from tests.helpers import approve_shown, carousel_comp, comp_for, flyer, opened, six_ideas
 
 WORDS = "Demo Tower by Sample Developers – ask us for the official details."
 
@@ -164,7 +164,7 @@ def test_a_source_changed_after_keep_must_be_looked_at_again(client):
     today.prepare(make_ideas=six_ideas)
     it = client.get("/api/today").json()["batch"]["items"][0]
     info = client.post(f"/api/today/items/{it['id']}/open").json()
-    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "confirmed": [c["id"] for c in info["specific"]]})
+    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id']), "confirmed": [c["id"] for c in info["specific"]]})
     p = posts.get(info["post"]["id"])
     client.put(f"/api/posts/{p['id']}", json={"source": dict(p["source"], url="https://example.test/other"), "version": p["version"]})
     assert approve_shown(client).json()["batch"]["result"]["approved"] == []
@@ -193,7 +193,7 @@ def test_formerly_ready_unverified_deal_is_held_everywhere_and_recovers(client):
     items = [i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid]
     assert len(items) == 1 and items[0]["decision"] is None and not items[0]["held"]
     client.post(f"/api/today/items/{items[0]['id']}/open")
-    client.post(f"/api/today/items/{items[0]['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{items[0]['id']}/decide", json={"decision": "keep", "review_token": opened(client, items[0]['id'])})
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [items[0]["id"]]
     assert set(outputs(client, pid).values()) == {200}
     assert picture.read_bytes() == data                               # the earlier approved file is kept
@@ -302,7 +302,7 @@ def test_five_eligible_and_one_incomplete_deal(client):
         info = client.post(f"/api/today/items/{it['id']}/open").json()
         assert (info["position"], info["total"]) == (n, 5)
         assert client.post(f"/api/today/items/{it['id']}/decide", json={
-            "decision": "keep", "seen_all": True, "confirmed": [c["id"] for c in info["specific"]]}).status_code == 200
+            "decision": "keep", "review_token": opened(client, it['id']), "seen_all": True, "confirmed": [c["id"] for c in info["specific"]]}).status_code == 200
     res = approve_shown(client).json()["batch"]["result"]
     assert len(res["approved"]) == 5 and not res["family"] and not res["failed"]
     assert posts.get(pid)["status"] == "draft"

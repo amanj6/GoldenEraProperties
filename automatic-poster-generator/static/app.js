@@ -81,7 +81,7 @@ async function api(method, url, body, isForm) {
   }
   let data = null;
   try { data = await r.json(); } catch (e) { /* not json */ }
-  if (!r.ok) throw new ApiError((data && data.detail) || `Something went wrong (${r.status}).`);
+  if (!r.ok) throw Object.assign(new ApiError((data && data.detail) || `Something went wrong (${r.status}).`), { status: r.status });
   return data;
 }
 const GET = (u) => api('GET', u);
@@ -1138,7 +1138,7 @@ async function viewPosts() {
 async function viewPost(id) {
   const p = await GET('/api/posts/' + id);
   const isDev = p.kind === 'developer';
-  const editHref = isDev ? '#/developer/' + id : '#/edit/' + id;
+  const editHref = (p.composition || {}).layout === 'developer' ? '#/developer/' + id : '#/edit/' + id;
   const planned = h('input', { type: 'date', value: p.planned_date || '' });
   planned.onchange = async () => { await PUT('/api/posts/' + id, { planned_date: planned.value || null }); toast('Saved in My week ✓'); };
   const postedDate = h('input', { type: 'date', value: p.posted_date || todayISO(), max: todayISO() });
@@ -1179,7 +1179,7 @@ async function viewPost(id) {
         h('img', { class: 'post-img', src: `/api/posts/${id}/thumb?v=${p.thumb_v || p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
         p.composition && p.composition.slides ? h('p', { class: 'small' }, `🖐 Swipe post: cover shown, ${p.composition.slides.length} slides in total.`) : null),
       h('div', {},
-        ready ? postActions(p, { video: !isDev })
+        ready ? postActions(p, { video: !p.developer })
           : (p.ready_note || held ? null : h('p', { class: 'small post-main-actions' }, 'Download becomes available after “Check before posting”.')),
         h('div', { class: 'row' },
           h('a', { class: ready ? 'btn small' : (held ? 'btn' : 'btn primary'), href: editHref }, '✏️ Edit'),
@@ -2118,7 +2118,7 @@ function nextOpenItem(b) {
 // The way to anything unfinished, without counting it as today's work.
 function unfinishedLine(b) {
   const waiting = b.items.filter((it) => it.incomplete);
-  const deals = waiting.filter((it) => it.post && it.post.kind === 'developer').length;
+  const deals = waiting.filter((it) => it.post && it.post.developer).length;
   const others = waiting.length - deals;
   if (!waiting.length) return null;
   return h('p', { class: 'small unfinished-line' }, 'Drafts you can finish later: ',
@@ -2258,11 +2258,14 @@ async function viewTodayReview(itemId) {
     if (confirmed().length < checks.length) { toChecks(); tickNote.hidden = false; return; }
     keepBtn.disabled = true;
     try {
-      const r = await POST(`/api/today/items/${it.id}/decide`, { decision: 'keep', seen_all: allSeen(), confirmed: confirmed() });
+      const r = await POST(`/api/today/items/${it.id}/decide`, { decision: 'keep', seen_all: allSeen(), confirmed: confirmed(), review_token: info.review_token });
       sessionStorage.setItem(TODAY_UNDO, it.id);
       sessionStorage.setItem('gep_flash', `✓ Kept: ${p.title}`);
       afterDecide(r);
-    } catch (e) { keepBtn.disabled = false; toast(e.message, 5000); }
+    } catch (e) {
+      if (e.status === 409) { sessionStorage.setItem('gep_flash', e.message); route(); return; }   // changed meanwhile: show it afresh
+      keepBtn.disabled = false; toast(e.message, 5000);
+    }
   };
   const skip = async () => {
     try {
@@ -2500,13 +2503,14 @@ function offerQuestion(offer, fix) {
 // Anyone who has done the checks can press the button. Checking never approves: the post returns to Today.
 async function viewFinish(pid) {
   let [p, cl] = await Promise.all([GET('/api/posts/' + pid), GET(`/api/posts/${pid}/checklist`)]);
-  const isDev = p.kind === 'developer' || (p.composition || {}).layout === 'developer';
+  const isDev = p.developer;
   const back = isDev ? ['#/developer', 'Developer deals'] : ['#/posts', 'Saved posts'];
   if (!p.hold) { location.hash = '#/post/' + pid; return; }
   markTab(back[0]);
   const general = new Set(['contacts', 'spelling', 'logo', 'images', 'whatsapp', 'permit_needed', 'all_slides']);
   const boxes = cl.items.filter((i) => !general.has(i.id)).map((i) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: i.id }), h('span', {}, i.text)));
-  const editHref = (isDev ? '#/developer/' : '#/edit/') + pid;
+  const flyer = (p.composition || {}).layout === 'developer';       // the flyer editor opens only a flyer; slides have their own
+  const editHref = (flyer ? '#/developer/' : '#/edit/') + pid;
   const out = h('div', { 'aria-live': 'polite' });
   const caption = p.status === 'posted' ? null : h('textarea', { id: 'finish-caption', rows: 6, class: 'caption-edit' });
   if (caption) caption.value = p.caption || '';
@@ -2575,7 +2579,10 @@ async function viewFinish(pid) {
   const later = h('button', { class: 'btn', onclick: async () => {
     try { await saveWords(); await keepUnsure(); toast('Draft saved.'); location.hash = back[0]; } catch (e) { out.replaceChildren(errorBox(e)); }
   } }, 'Finish later');
-  const original = p.support && p.support.kind === 'original' ? p.support.asset_id : isDev && (p.source || {}).asset_id;
+  // what to compare with: the current terms when there are newer ones, and every developer file the post shows
+  const terms = ((cl.offer || {}).end || {}).terms_asset;
+  const originals = [...new Set([terms, ...(p.support && p.support.kind === 'original' ? p.support.assets : [isDev && (p.source || {}).asset_id])])].filter(Boolean);
+  const slides = isDev ? ((p.composition || {}).slides || []).length : 0;
   setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), flashLine(),
     h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, p.hold.action + '. '), p.hold.reason,
       p.hold.code === 'promise' && !p.hold.reason.startsWith('Caption:') ? h('div', { class: 'row' }, h('a', { class: 'btn small', href: editHref }, 'Open the editor')) : null),
@@ -2583,8 +2590,8 @@ async function viewFinish(pid) {
       h('div', { class: 'row' }, h('a', { class: 'btn small', href: editHref }, 'Open the editor'))) : null,
     h('div', { class: 'grid2 finish' },
       h('div', {},
-        h('figure', {}, h('img', { src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: 'Our poster', class: 'review-img' }), h('figcaption', { class: 'small' }, 'Our poster')),
-        original ? h('figure', {}, h('img', { src: `/api/developer/${original}/original?w=900`, alt: 'Original developer file', class: 'review-img' }), h('figcaption', { class: 'small' }, (cl.offer && original === (cl.offer.end || {}).terms_asset ? 'The developer’s current terms' : 'The developer’s original') + ' (private, never posted)')) : null,
+        [...Array(slides || 1).keys()].map((k) => h('figure', {}, h('img', { src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}` + (slides ? `&slide=${k}` : ''), alt: 'Our poster', class: 'review-img' }), h('figcaption', { class: 'small' }, slides ? `Our poster, slide ${k + 1} of ${slides}` : 'Our poster'))),
+        originals.map((a) => h('figure', {}, h('img', { src: `/api/developer/${a}/original?w=900`, alt: 'Original developer file', class: 'review-img' }), h('figcaption', { class: 'small' }, (a === terms ? 'The developer’s current terms' : 'The developer’s original') + ' (private, never posted)'))),
         !isDev && p.source ? sourceBox(p.source.url || p.source.stories ? p.source : null, null) : null),
       h('div', {},
         caption ? h('label', { class: 'field' }, 'Caption', h('span', { class: 'hint' }, 'Do not add our phone number: the app adds how to reach us.'), caption) : null,
@@ -2595,7 +2602,7 @@ async function viewFinish(pid) {
         offer ? offer.el : null,
         out,
         h('div', { class: 'review-actions' }, done, later),
-        h('p', { class: 'small' }, h('a', { href: editHref }, isDev ? 'Cover or crop part of the flyer' : 'Change the poster in the editor'),
+        h('p', { class: 'small' }, h('a', { href: editHref }, flyer ? 'Cover or crop part of the flyer' : 'Change the poster in the editor'),
           isDev && p.status === 'draft' ? [' · ', h('a', { href: '#/developer', onclick: async (e) => { e.preventDefault(); await DEL('/api/posts/' + pid); toast('Moved to Deleted posts.'); location.hash = '#/developer'; } }, 'Remove this deal')] : null))));
 }
 

@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from app import config, db, posts, sync, today
-from tests.helpers import CONTACTS, approve_shown, flyer, six_ideas
+from tests.helpers import CONTACTS, approve_shown, flyer, opened, six_ideas
 
 WA = "+971 50 000 0000"
 
@@ -34,7 +34,7 @@ def _open(client, item_id):
 
 
 def _keep(client, item, **extra):
-    body = {"decision": "keep", **extra}
+    body = {"decision": "keep", "review_token": opened(client, item["id"]), **extra}
     return client.post(f"/api/today/items/{item['id']}/decide", json=body)
 
 

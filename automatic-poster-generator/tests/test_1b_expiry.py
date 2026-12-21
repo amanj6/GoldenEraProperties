@@ -9,7 +9,7 @@ import pytest
 from app import ai_budget, config, db, posts, today
 from app.content import offers
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, check_deal, comp_for, flyer, six_ideas
+from tests.helpers import approve_shown, check_deal, comp_for, flyer, opened, six_ideas
 
 DAY = (offers.now() + timedelta(days=10)).date()          # a Dubai date well ahead of today
 
@@ -146,7 +146,7 @@ def test_offer_that_ends_during_an_open_review_is_not_approved(client, clock):
     mine = next(i for i in items if i["post_id"] == pid)
     for it in (items[0], mine):
         info = client.post(f"/api/today/items/{it['id']}/open").json()
-        client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "confirmed": [c["id"] for c in info["specific"]]})
+        client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id']), "confirmed": [c["id"] for c in info["specific"]]})
     shown = client.get("/api/today").json()
     clock(at(DAY + timedelta(days=1), "00:00"))
     done = approve_shown(client, shown).json()["batch"]

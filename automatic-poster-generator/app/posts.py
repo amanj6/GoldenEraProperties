@@ -15,7 +15,7 @@ from PIL import Image
 
 from . import config, db, storage
 from .content import claims, offers
-from .content.checks import checklist_for
+from .content.checks import DEVELOPER_CHECKS, checklist_for
 from .render import engine
 
 EDITABLE = {"title", "category", "composition", "caption", "hashtags", "planned_date", "note", "source"}
@@ -659,7 +659,9 @@ def clearance_fp(p: dict) -> str:
 def cleared(p: dict) -> bool:
     """A person did this post's specific checks, for exactly this content."""
     r = p.get("review") or {}
-    return bool(r.get("family_checked")) and r.get("family_cfp") == clearance_fp(p)
+    done = set(r.get("family_checked") or [])
+    return bool(done) and r.get("family_cfp") == clearance_fp(p) and \
+        (not claims.is_developer(p) or DEVELOPER_CHECKS <= done)     # generic ticks never clear a deal
 
 
 def _hold(code: str, reason: str, action: str) -> dict:
@@ -679,8 +681,9 @@ def support(p: dict) -> dict | None:
     src = p.get("source") or {}
     if claims.is_developer(p):
         terms = ((p.get("review") or {}).get("offer_end") or {}).get("terms_asset")
-        a = db.one("SELECT * FROM assets WHERE id=?", (terms or src.get("asset_id") or (p.get("composition") or {}).get("source_asset") or "",))
-        return {"kind": "original", "asset_id": a["id"]} if a and storage.asset_path(a).is_file() else None
+        need = [terms] if terms else claims.flyers(p)
+        files = [a for a in (db.one("SELECT * FROM assets WHERE id=?", (i,)) for i in need) if a and storage.asset_path(a).is_file()]
+        return {"kind": "original", "asset_id": need[0], "assets": need} if need and len(files) == len(need) else None
     for s in [src] + list(src.get("stories") or []):
         if re.match(r"https?://[^\s/]+\.[^\s/]+", str((s or {}).get("url") or "").strip(), re.I):
             return {"kind": "link", "url": s["url"].strip()}
@@ -690,6 +693,7 @@ def support(p: dict) -> dict | None:
 
 ENDED_REASON = "This offer ended on {when}. To use it again, add the developer’s current terms and the new end date."
 ENDS_REASON = "Nobody has recorded yet when this offer ends."
+LAPSED_REASON = "This flyer’s offer has ended before. Check this post against the developer’s current terms."
 URGENT_REASON = "The words say “{text}”, so this offer needs its real end date."
 
 
@@ -702,31 +706,56 @@ def offer_hold(p: dict) -> dict | None:
         return _hold("expired", ENDED_REASON.format(when=offers.label(o)), "Add current terms")
     if o.get("choice") == "none":
         words = claims.urgent(p)
-        return _hold("expiry", URGENT_REASON.format(text=words), "Confirm expiry") if words else None
-    return None if offers.ends_at(o) else _hold("expiry", ENDS_REASON, "Confirm expiry")
+        if words:
+            return _hold("expiry", URGENT_REASON.format(text=words), "Confirm expiry")
+    elif not offers.ends_at(o):
+        return _hold("expiry", ENDS_REASON, "Confirm expiry")
+    lapse = offer_lapse(p)          # the same flyer ended (or was renewed) on another post
+    if lapse and not current_terms(p, o.get("terms_asset"), lapse) and \
+            (o["choice"] == "none" or not o.get("at") or datetime.fromisoformat(o["at"]) >= lapse):
+        return _hold("expiry", LAPSED_REASON, "Confirm expiry")
+    return None
 
 
-def _same_flyer(a: str | None, b: str | None) -> bool:
+def _same_file(a: str, b: str) -> bool:
     """Is this the same developer file, also when it was uploaded twice?"""
-    if not a or not b or a == b:
-        return bool(a) and a == b
+    if a == b:
+        return True
     x, y = (config.DATA_DIR / "originals" / f"upload_{i}.bin" for i in (a, b))
     return x.is_file() and y.is_file() and x.stat().st_size == y.stat().st_size and x.read_bytes() == y.read_bytes()
 
 
+def _shared(a: list, b: list) -> bool:
+    return any(_same_file(x, y) for x in a for y in b)
+
+
+def _offer_files(p: dict) -> list[str]:
+    """The flyers this offer rests on; a teaser rests on the deal it was made from."""
+    parent = get((p.get("source") or {}).get("from_post") or "")
+    return claims.flyers(p) + (claims.flyers(parent) if parent else [])
+
+
+def _end(p: dict) -> dict:
+    return (p.get("review") or {}).get("offer_end") or {}
+
+
 def offer_lapse(p: dict) -> datetime | None:
-    """When this offer last ended, on this post or on another one made from the same flyer. A copy, a
-    second upload or "not sure" in between does not make old terms current again."""
-    src = p.get("source") or {}
-    mine, found = src.get("asset_id"), []
-    for q in db.query("SELECT id, source, review FROM posts"):
-        q_src, end = q.get("source") or {}, (q.get("review") or {}).get("offer_end") or {}
-        if not end or not (q["id"] in (p.get("id"), src.get("from_post")) or _same_flyer(mine, q_src.get("asset_id"))):
-            continue
-        if offers.ended(end):
+    """When this offer last ended, on this post or on another one that used the same developer file. A
+    renewal, a copy, a second upload or "not sure" in between does not make an old flyer current again."""
+    mine, found = _offer_files(p), []
+    kin = (p.get("id"), (p.get("source") or {}).get("from_post"))
+    for q in db.query("SELECT * FROM posts WHERE json_extract(review,'$.offer_end.terms_asset') IS NOT NULL OR "
+                      "json_extract(review,'$.offer_end.lapsed') IS NOT NULL OR json_extract(review,'$.offer_end.date') <= ?",
+                      (offers.now().date().isoformat(),)):
+        end = _end(q)
+        terms = end.get("terms_asset")
+        same = q["id"] in kin or _shared(mine, _offer_files(q))
+        if offers.ended(end) and (same or (terms and _shared(mine, [terms]))):
             found.append(offers.ends_at(end))
-        if end.get("lapsed"):
-            found.append(datetime.fromisoformat(end["lapsed"]))
+        if same and (end.get("lapsed") or terms):       # its flyer had ended before these terms arrived
+            a = None if end.get("lapsed") else db.one("SELECT created_at FROM assets WHERE id=?", (terms,))
+            if end.get("lapsed") or a:
+                found.append(datetime.fromisoformat(end.get("lapsed") or a["created_at"]))
     return max(found) if found else None
 
 
@@ -734,29 +763,49 @@ def current_terms(p: dict, asset_id: str | None, lapse: datetime) -> bool:
     """Was this file added after the offer ended, and is it something other than the old flyer?"""
     a = db.one("SELECT * FROM assets WHERE id=? AND kind='developer_original'", (asset_id or "",))
     return bool(a and storage.asset_path(a).is_file() and datetime.fromisoformat(a["created_at"]) >= lapse.replace(microsecond=0)
-                and not _same_flyer(asset_id, (p.get("source") or {}).get("asset_id")))
+                and not _shared([asset_id], _offer_files(p)))
+
+
+def offer_known(p: dict, lapse: datetime | None) -> dict:
+    """What people already recorded for this developer material, so a copy need not start again:
+    {"terms": the current terms to compare with, "dated": another post's end date for the same material}."""
+    mine, terms = _offer_files(p), _end(p).get("terms_asset")
+    others = [q for q in db.query("SELECT * FROM posts WHERE deleted=0 AND json_extract(review,'$.offer_end.choice') = 'date' "
+                                  "ORDER BY json_extract(review,'$.offer_end.at') DESC")
+              if q["id"] != p.get("id") and not offers.ended(_end(q))]
+    if lapse and not current_terms(p, terms, lapse):
+        terms = next((_end(q)["terms_asset"] for q in others if _shared(mine, _offer_files(q))
+                      and current_terms(p, _end(q).get("terms_asset"), lapse)), None)
+    basis = [terms] if terms else mine
+    dated = next((_end(q) for q in others
+                  if _shared(basis, [_end(q)["terms_asset"]] if _end(q).get("terms_asset") else _offer_files(q))), None)
+    return {"terms": terms, "dated": dated}
 
 
 def offer_renewing(p: dict) -> bool:
     """Is this deal's artwork older than its current terms? Then a person must match the two."""
-    return bool(((p.get("review") or {}).get("offer_end") or {}).get("terms_asset") or offer_lapse(p))
+    return bool(_end(p).get("terms_asset") or offer_lapse(p))
 
 
 def offer_answer(p: dict, raw) -> dict:
     """The end of the offer as answered now, ready to store. Raises ValueError with a plain message."""
-    old = (p.get("review") or {}).get("offer_end") or {}
+    old = _end(p)
     raw = old if raw is None else raw if isinstance(raw, dict) else {}
     o = offers.read(raw)
     lapse = offer_lapse(p)
-    terms = (raw.get("terms_asset") or old.get("terms_asset")) if lapse else old.get("terms_asset")
+    known = offer_known(p, lapse)
+    terms = (raw.get("terms_asset") or known["terms"]) if lapse else old.get("terms_asset")
     if o["choice"] != "unsure":
         if lapse and not current_terms(p, terms, lapse):
             raise ValueError("This offer has ended before. Add the developer’s current terms (a new flyer, screenshot or photo) first.")
         words = claims.urgent(p) if o["choice"] == "none" else None
         if words:
             raise ValueError(URGENT_REASON.format(text=words))
-    elif lapse:
-        o["lapsed"] = lapse.isoformat()
+        if o["choice"] == "none" and known["dated"] and terms == known["terms"]:
+            raise ValueError(f"The same developer material is recorded on another post as ending on {offers.label(known['dated'])}. "
+                             "Enter that date, or correct the other post first.")
+    if lapse:
+        o["lapsed"] = lapse.isoformat()          # stays with the flyer through renewals and copies
     if terms:
         o["terms_asset"] = terms
     return o | {"at": db.now_iso()}

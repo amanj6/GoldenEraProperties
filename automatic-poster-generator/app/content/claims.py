@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from .. import db
+
 _URL = re.compile(r"https?://\S+")
 _SPLIT = re.compile(r"[!?;](?:\s|$)|\.(?:\s|$)|\n+|\s[•|]\s")
 PCT = r"\d{1,3}(?:[.,]\d+)?\s?(?:%|per\s?cent\b)"
@@ -26,7 +28,7 @@ _WARN = re.compile(r"\b(?:beware|be (?:wary|careful) (?:of|with|if)|myth|too goo
 
 # ---- absolute promises
 _RISK = re.compile(r"\brisk[\s-]*free\b|\b(?:no|zero)[\s-]risks?\b(?![\s-]*free)|\bwithout (?:any )?risks?\b|"
-                   r"\b(?:can[’']?t|cannot|never) lose\b|\b100\s?% (?:safe|secure)\b|"
+                   r"(?<![\d.,])0\s?% risk\b|\b(?:can[’']?t|cannot|never) lose\b|\b100\s?% (?:safe|secure)\b|"
                    r"\bguaranteed to (?:rise|grow|increase|profit|appreciate|make)\b", re.I)
 _RISK_FILL = (r"(?:such|thing|as|a|an|any|is|are|be|the|truly|completely|entirely|totally|really|ever|100%|"
               r"investments?|investing|property|properties|purchase|market|buying|off-plan|deal|comes?|can|one|that)")
@@ -59,15 +61,29 @@ _FIGURE = re.compile(rf"(?P<q>\b(?:up to|from|as much as|as low as|starting (?:a
 _FIGURE_LAYOUTS = {"insight", "stat", "bigword", "market_notes"}      # the only layouts that draw the big figure
 
 
+def _parts(p: dict) -> list[dict]:
+    comp = p.get("composition") or {}
+    return [x for x in [comp] + list(comp.get("slides") or []) if isinstance(x, dict)]
+
+
+def flyers(p: dict) -> list[str]:
+    """The developer files this post is made from: its recorded original and any it shows, on any slide."""
+    found = [(p.get("source") or {}).get("asset_id")] + [x.get("source_asset") for x in _parts(p)]
+    for x in _parts(p):
+        a = (x.get("background") or {}).get("asset_id")
+        if a and db.one("SELECT id FROM assets WHERE id=? AND kind='developer_original'", (a,)):
+            found.append(a)
+    return list(dict.fromkeys(a for a in found if a))
+
+
 def is_developer(p: dict) -> bool:
     """Developer material, whatever the post calls itself."""
-    comp = p.get("composition") or {}
-    return p.get("kind") == "developer" or comp.get("layout") == "developer" or \
-        any(isinstance(s, dict) and s.get("layout") == "developer" for s in comp.get("slides") or [])
+    return p.get("kind") == "developer" or any(x.get("layout") == "developer" for x in _parts(p)) or bool(flyers(p))
 
 
 def is_offer(p: dict) -> bool:
-    return is_developer(p) or p.get("category") == "developer"
+    """Developer material, or a post that promotes it (a teaser made from a deal)."""
+    return p.get("category") == "developer" or bool((p.get("source") or {}).get("from_post")) or is_developer(p)
 
 
 def _blocks(p: dict) -> list[tuple[str, str]]:
@@ -89,6 +105,59 @@ def _blocks(p: dict) -> list[tuple[str, str]]:
             if k != "source_line":
                 out += [(where, str(x)) for x in (v if isinstance(v, list) else [v]) if x]
     return out
+
+
+# ---- one claim spread over a picture's fields ("9%" large, "Net rental yield" under it)
+_BARE = re.compile(rf"^\W*(?:(?:up to|from|as much as|gross|net|around|about|nearly|over|now)\s+)*{PCT}\+?"
+                   r"(?:\s+(?:gross|net|p\.?a\.?|(?:a|per) year|today|now))*\W*$", re.I)
+_MOVED = re.compile(r"\b(?:rose|rise[ns]?|risen|increased?|grew|growth|fell|fall|drop(?:ped)?|declined?|higher|lower)\b", re.I)
+_SAYS = re.compile(rf"{_MOVED.pattern}|\b(?:prices?|rents?|rental|sales|transactions?|occupancy|average)\b|"
+                   r"\bof (?:all )?(?:\w+ )?(?:buyers|investors|sales|deals|transactions|homes|units)\b", re.I)
+_COST = re.compile(r"\b(?:fees?|deposit|down[\s-]?payment|vat|tax|commission|mortgage|loan|instal?ments?|costs?|charges?|"
+                   r"booking|handover|payment plan|monthly|ownership)\b", re.I)
+
+
+def _spread(p: dict) -> list[tuple[str, str, bool]]:
+    """(where, figure + words shown with it, is it a no-risk promise) for claims no single field makes."""
+    comp = p.get("composition") or {}
+    slides = comp.get("slides") or []
+    out = []
+    for i, part in enumerate(slides or [comp], 1):
+        t = part.get("text") or {}
+        layout = part.get("layout") or ("cover" if i == 1 else "end" if i == len(slides) else "step")
+        big = layout in _FIGURE_LAYOUTS
+        where = f"Slide {i}" if slides else "Poster"
+        word = lambda *keys: " ".join(str(t[k]) for k in keys if t.get(k)).strip()      # noqa: E731
+        head = [x for x in (word("figure_label") if big else "", word("headline", "accent"), word("kicker")) if x]
+        rest = [str(x) for k, v in t.items() if k not in ("figure", "figure_label", "label", "period", "headline", "accent", "kicker", "source_line", "cta")
+                for x in (v if isinstance(v, list) else [v]) if x]
+        figure = word("figure") if big else ""
+        if figure:                                      # "100%" + "Safe investment", "Zero" + "Risk"
+            out += [(where, f"{figure} {s}", True) for x in head for s in _sentences(x)[:1]
+                    if _promise(f"{figure} {s}") and not _promise(s)]
+        source = _sentences(word("source_line"))
+        for fig in ([figure] if figure else []) + head + rest:
+            if not re.search(PCT, fig, re.I) or re.search(r"\b100\s?%", fig) or _kind(fig, False):
+                continue
+            alone = fig is figure or bool(_BARE.match(fig))
+            if not alone and fig not in head:
+                continue                                # an ordinary sentence with a figure is read by itself
+            near = [s for x in head if x is not fig for s in _sentences(x)]
+            if _COST.search(" ".join([fig] + near)) and not any(_RETURN.search(s) or _MOVED.search(s) for s in near):
+                continue                                # "4%" + "Transfer fee": a cost to budget, not a market claim
+            said = [s for s in near + [s for x in rest if x is not fig for s in _sentences(x)]
+                    if _RETURN.search(s) or (alone and _SAYS.search(s))] + [s for s in source if _RETURN.search(s)]
+            if said:
+                out.append((where, f"{fig} {said[0]}", False))
+                break
+    return out
+
+
+def _source_lines(p: dict) -> list[tuple[str, str]]:
+    comp = p.get("composition") or {}
+    slides = comp.get("slides") or []
+    return [(f"Slide {i}" if slides else "Poster", s) for i, part in enumerate(slides or [comp], 1)
+            for s in _sentences(str((part.get("text") or {}).get("source_line") or ""))]
 
 
 def _sentences(text: str) -> list[str]:
@@ -169,6 +238,16 @@ def find(p: dict) -> dict:
             kind = _kind(s, dev)
             if kind:
                 out["compare"].append({"where": where, "text": short, "kind": kind, "notes": _notes(s, src)})
+    for where, s in _source_lines(p):          # an attribution is free; a promise or a return is not
+        if _promise(s):
+            out["promises"].append({"where": where, "text": s[:220]})
+        elif _kind(s, False) in ("guarantee", "yield"):
+            out["compare"].append({"where": where, "text": s[:220], "kind": _kind(s, False), "notes": _notes(s, src)})
+    for where, s, promise in _spread(p):
+        if promise:
+            out["promises"].append({"where": where, "text": s[:220]})
+        elif not any(c["where"] == where and s.startswith(c["text"]) for c in out["compare"]):
+            out["compare"].append({"where": where, "text": s[:220], "kind": _kind(s, False) or "figure", "notes": _notes(s, src)})
     return out
 
 

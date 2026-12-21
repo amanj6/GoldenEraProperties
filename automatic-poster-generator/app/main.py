@@ -419,7 +419,7 @@ def _post_out(p: dict) -> dict:
     p = dict(p)
     p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
     p["has_video"] = posts.has_video(p)
-    state, note = posts.export_state(p, verify=p.get("kind") == "developer")   # deal files are always hash-checked
+    state, note = posts.export_state(p, verify=claims.is_developer(p))   # deal files are always hash-checked
     p["needs_recheck"] = state == "needs_recheck"
     p["export_state"] = state
     p["ready_note"] = note
@@ -428,6 +428,7 @@ def _post_out(p: dict) -> dict:
     p["family_hold"] = (p["hold"] or {}).get("reason")
     p["offer_ends"] = offers.label((p.get("review") or {}).get("offer_end")) or None
     p["release_token"] = posts.release_token(p)
+    p["developer"] = claims.is_developer(p)
     p["claims"], p["support"] = claims.find(p), posts.support(p)
     return p
 
@@ -483,7 +484,8 @@ def today_open(item_id: str):
 
 @app.post("/api/today/items/{item_id}/decide")
 def today_decide(item_id: str, body: dict = Body(default={})):
-    return _today(today.decide, item_id, body.get("decision"), bool(body.get("seen_all")), body.get("confirmed"))
+    return _today(today.decide, item_id, body.get("decision"), bool(body.get("seen_all")), body.get("confirmed"),
+                  body.get("review_token"))
 
 
 @app.post("/api/today/cursor")
@@ -594,9 +596,14 @@ def post_checklist(pid: str):
     p = posts.get(pid)
     out = posts.checklist(pid)
     if claims.is_offer(p) and p["status"] != "posted":
-        end, lapse = (p.get("review") or {}).get("offer_end") or {}, posts.offer_lapse(p)
+        lapse, end = posts.offer_lapse(p), (p.get("review") or {}).get("offer_end") or {}
+        known = posts.offer_known(p, lapse)
+        if known["dated"] and (not end or end.get("terms_asset") != known["terms"]):     # a copy: offered, still a person's answer
+            end = {k: known["dated"].get(k) for k in ("choice", "date", "time")}
+        if known["terms"]:
+            end = end | {"terms_asset": known["terms"]}
         out["offer"] = {"end": end, "today": today.today_str(), "renewing": posts.offer_renewing(p),
-                        "needs_terms": bool(lapse and not posts.current_terms(p, end.get("terms_asset"), lapse))}
+                        "needs_terms": bool(lapse and not known["terms"])}
     return out
 
 
@@ -957,7 +964,7 @@ def dev_deals():
     and earlier (posted) deals. Newest first."""
     out = {"held": [], "verified": [], "earlier": []}
     for p in posts.list_posts():
-        if p.get("kind") != "developer":
+        if not claims.is_developer(p):
             continue
         row = {"id": p["id"], "title": p.get("title"), "status": p["status"], "thumb_v": posts.thumb_key(p),
                "updated_at": p.get("updated_at"), "reason": None, "action": None,

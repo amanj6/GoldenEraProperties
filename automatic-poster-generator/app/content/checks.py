@@ -6,6 +6,10 @@ from ..render import engine
 from . import claims
 
 
+# What a person compares with the developer's original. A deal is cleared only when all of them were done.
+DEVELOPER_CHECKS = {"old_contact", "project_details", "current_offer", "broker_lines", "permission", "permit"}
+
+
 def to_compare(post: dict) -> str:
     """The post's own specific claims, for the tick that compares them with the source or original."""
     found = claims.find(post)["compare"]
@@ -61,13 +65,12 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
         items.append({"id": "market_period", "text": "Every figure shows its period and source, and matches the source exactly."})
     if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and engine.whatsapp_url(settings):
         items.append({"id": "whatsapp", "text": "The WhatsApp QR code opens a chat with our number (scan it with a phone)."})
-    kind = post.get("kind")
     src = post.get("source") or {}
     compare = to_compare(post)
     if src.get("url") or post.get("category") in ("news", "market") or (compare and not claims.is_offer(post)):
         items.append({"id": "source", "text": "I opened the source link and the headline, figures, dates and period match it." + compare})
         items.append({"id": "not_current", "text": "Older figures are described as history, not as today's market."})
-    if kind == "developer" or post.get("category") == "developer":
+    if claims.is_offer(post):
         items += [
             {"id": "old_contact", "text": "No old salesperson names, phone numbers or emails remain anywhere on the image."},
             {"id": "project_details", "text": "The developer name, project details, prices and offer text are unchanged and still clear."

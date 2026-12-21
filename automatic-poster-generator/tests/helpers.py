@@ -115,6 +115,11 @@ def check_deal(client, pid, **extra):
     return client.post(f"/api/family/confirm/{pid}", json=body)
 
 
+def opened(client, item_id):
+    """The identity of what the review screen shows when this post is opened now; a Keep must carry it."""
+    return client.post(f"/api/today/items/{item_id}/open").json()["review_token"]
+
+
 # ------------------------------------------------------------- Today demo batch (synthetic)
 HASHTAGS = ["#DubaiRealEstate", "#GoldenEraProperties"]
 

@@ -7,7 +7,7 @@ import pytest
 
 from app import config, db, posts, today
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, flyer, six_ideas
+from tests.helpers import approve_shown, flyer, opened, six_ideas
 
 
 def _deal(client, size=1080, seed=1):
@@ -43,7 +43,7 @@ def test_new_and_edited_deals_need_family_review_in_every_list(client):
     assert item["held"] and not item.get("eligible")
     info = client.post(f"/api/today/items/{item['id']}/open").json()     # it can be opened to see why
     assert info["held"]
-    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 400
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])}).status_code == 400
     _clear(client, pid)
     h = _held_everywhere(client, pid)
     assert not any(h.values())
@@ -76,7 +76,7 @@ def test_mixed_batch_approves_general_and_cleared_deal_only(client):
     by_post = {}
     for it in (general, *[i for i in items if i["post_id"] in (cleared, unresolved)]):
         client.post(f"/api/today/items/{it['id']}/open")
-        r = client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "seen_all": True})
+        r = client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id']), "seen_all": True})
         by_post[it["id"]] = r.status_code
     unresolved_item = next(i for i in items if i["post_id"] == unresolved)
     assert by_post[unresolved_item["id"]] == 400
@@ -102,7 +102,7 @@ def test_missing_laptop_picture_is_recovered_through_today(client):
     today.prepare(make_ideas=six_ideas)
     it = client.get("/api/today").json()["batch"]["items"][1]
     client.post(f"/api/today/items/{it['id']}/open")
-    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id'])})
     approve_shown(client)
     pid = client.get("/api/today").json()["batch"]["items"][1]["post_id"]
     path = config.DATA_DIR / posts.get(pid)["export_file"]
@@ -112,7 +112,7 @@ def test_missing_laptop_picture_is_recovered_through_today(client):
     client.post(f"/api/today/add/{pid}")                                      # "Look at it again in Today"
     item = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
     client.post(f"/api/today/items/{item['id']}/open")
-    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])})
     approve_shown(client)
     assert client.get(f"/api/posts/{pid}").json()["export_state"] == "current"
     assert client.get(f"/api/posts/{pid}/download").status_code == 200
@@ -143,7 +143,7 @@ def test_checks_the_family_did_are_not_asked_again(client):
     item = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
     info = client.post(f"/api/today/items/{item['id']}/open").json()
     assert info["specific"] == [] and not info["held"]
-    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 200
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])}).status_code == 200
     b = client.get("/api/today").json()["batch"]
     assert next(i for i in b["items"] if i["post_id"] == pid)["eligible"]
 
@@ -186,7 +186,7 @@ def _approve_second_idea(client):
     today.prepare(make_ideas=six_ideas)
     it = client.get("/api/today").json()["batch"]["items"][1]
     client.post(f"/api/today/items/{it['id']}/open")
-    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id'])})
     approve_shown(client)
     return it["id"], client.get("/api/today").json()["batch"]["items"][1]["post_id"]
 
@@ -229,7 +229,7 @@ def test_out_of_date_ready_post_is_never_reapproved_on_an_old_keep(client, how, 
     assert today.fresh_review(posts.get(pid)) == state
     # a fresh look and Keep: the summary and the server agree on exactly this post
     client.post(f"/api/today/items/{item_id}/open")
-    assert client.post(f"/api/today/items/{item_id}/decide", json={"decision": "keep"}).status_code == 200
+    assert client.post(f"/api/today/items/{item_id}/decide", json={"decision": "keep", "review_token": opened(client, item_id)}).status_code == 200
     assert _summary_set(client) == {item_id}
     assert client.post("/api/today/approve", json={"acknowledged": False}).status_code == 400
     assert today.fresh_review(posts.get(pid)) == state                              # unticked: nothing redone
@@ -250,19 +250,19 @@ def test_out_of_date_ready_developer_deal_goes_back_to_the_family(client):
     client.post(f"/api/today/add/{pid}")
     item = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
     client.post(f"/api/today/items/{item['id']}/open")
-    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])})
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [item["id"]]
     assert not client.get(f"/api/posts/{pid}").json()["family_hold"]               # Ready and current: not held
     client.put("/api/settings", json={"phone": "+971 50 111 2222"})
     assert client.get(f"/api/posts/{pid}").json()["family_hold"]                   # needs the family again
     assert pid in {p["id"] for p in client.get("/api/family/held").json()["posts"]}
     assert _item(client, item["id"])["held"] and _summary_set(client) == set()
-    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 400
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])}).status_code == 400
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
     assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     client.post(f"/api/today/add/{pid}")
     client.post(f"/api/today/items/{item['id']}/open")
-    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 200
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])}).status_code == 200
     assert _summary_set(client) == {item["id"]}
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [item["id"]]
     assert client.get(f"/api/posts/{pid}").json()["export_state"] == "current"
@@ -286,7 +286,7 @@ def _keep_items(client, idx, **kw):
     items = client.get("/api/today").json()["batch"]["items"]
     for k in idx:
         client.post(f"/api/today/items/{items[k]['id']}/open")
-        client.post(f"/api/today/items/{items[k]['id']}/decide", json={"decision": "keep", **kw})
+        client.post(f"/api/today/items/{items[k]['id']}/decide", json={"decision": "keep", "review_token": opened(client, items[k]['id']), **kw})
     return client.get("/api/today").json()["batch"]["items"]
 
 
@@ -301,7 +301,7 @@ def test_approval_covers_only_the_posts_and_versions_on_the_page(client):
     posts.update(p2["id"], {"caption": p2["caption"] + " Edited."}, p2["version"])
     info = client.post(f"/api/today/items/{items[0]['id']}/open").json()
     src = [c["id"] for c in info["specific"] if c["id"] == "source"]
-    client.post(f"/api/today/items/{items[0]['id']}/decide", json={"decision": "keep", "confirmed": src})
+    client.post(f"/api/today/items/{items[0]['id']}/decide", json={"decision": "keep", "review_token": opened(client, items[0]['id']), "confirmed": src})
     assert next(i for i in client.get("/api/today").json()["batch"]["items"] if i["id"] == items[0]["id"])["eligible"]
     items = _keep_items(client, [3])
     res = client.post("/api/today/approve", json={"acknowledged": True, "items": page}).json()["batch"]["result"]
@@ -340,8 +340,8 @@ def test_carousel_needing_a_fresh_look_must_have_every_slide_seen_again(client):
     items = client.get("/api/today").json()["batch"]["items"]
     car = next(i for i in items if (i.get("slides") or 0) > 1)
     client.post(f"/api/today/items/{car['id']}/open")
-    assert client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep"}).status_code == 400
-    assert client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep", "seen_all": True}).status_code == 200
+    assert client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep", "review_token": opened(client, car['id'])}).status_code == 400
+    assert client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep", "review_token": opened(client, car['id']), "seen_all": True}).status_code == 200
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [car["id"]]
     pid = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["id"] == car["id"])["post_id"]
     export = config.DATA_DIR / posts.get(pid)["export_file"]
@@ -350,9 +350,9 @@ def test_carousel_needing_a_fresh_look_must_have_every_slide_seen_again(client):
     it = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["id"] == car["id"])
     assert it["fresh"] == "missing" and not it["seen_all"]                    # the earlier "seen all" no longer counts
     client.post(f"/api/today/items/{car['id']}/open")
-    r = client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep"})
+    r = client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep", "review_token": opened(client, car['id'])})
     assert r.status_code == 400 and "slides" in r.json()["detail"]
-    assert client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep", "seen_all": True}).status_code == 200
+    assert client.post(f"/api/today/items/{car['id']}/decide", json={"decision": "keep", "review_token": opened(client, car['id']), "seen_all": True}).status_code == 200
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [car["id"]]
     assert today.fresh_review(posts.get(pid)) is None
 
@@ -364,7 +364,7 @@ def test_changed_developer_export_is_held_on_every_screen_and_recovered_by_the_f
     client.post(f"/api/today/add/{pid}")
     item = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
     client.post(f"/api/today/items/{item['id']}/open")
-    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])})
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [item["id"]]
     assert not _held_everywhere(client, pid)["single"]
     f = config.DATA_DIR / posts.get(pid)["export_file"]
@@ -380,7 +380,7 @@ def test_changed_developer_export_is_held_on_every_screen_and_recovered_by_the_f
     assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     client.post(f"/api/today/add/{pid}")
     client.post(f"/api/today/items/{item['id']}/open")
-    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep"}).status_code == 200
+    assert client.post(f"/api/today/items/{item['id']}/decide", json={"decision": "keep", "review_token": opened(client, item['id'])}).status_code == 200
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [item["id"]]
     assert client.get(f"/api/posts/{pid}").json()["export_state"] == "current"
     assert not any(_held_everywhere(client, pid).values())

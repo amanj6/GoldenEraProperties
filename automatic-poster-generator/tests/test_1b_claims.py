@@ -7,7 +7,7 @@ import pytest
 from app import db, posts, suggest, today
 from app.content import carousels, claims, library
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, carousel_comp, check_deal, comp_for, flyer, six_ideas
+from tests.helpers import approve_shown, carousel_comp, check_deal, comp_for, flyer, opened, six_ideas
 
 SRC = {"publisher": "Example News", "url": "https://example.test/report", "published": "2026-04-09"}
 
@@ -173,7 +173,7 @@ def test_ordinary_ready_claim_from_an_earlier_version_needs_a_check(client):
     it = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == claim["id"])
     info = client.post(f"/api/today/items/{it['id']}/open").json()
     assert info["specific"] == []                                                       # not asked twice
-    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id'])})
     assert approve_shown(client).json()["batch"]["result"]["approved"] == [it["id"]]
     assert client.get(f"/api/posts/{claim['id']}/download").status_code == 200
 
@@ -199,7 +199,7 @@ def test_today_shows_the_claim_beside_its_source(client):
     info = client.post(f"/api/today/items/{items[0]['id']}/open").json()
     assert info["claims"][0]["text"] == "Rents rose 12% in Q1 2026" and info["post"]["source"]["url"]
     assert [c["id"] for c in info["specific"]] == ["source"]
-    client.post(f"/api/today/items/{items[0]['id']}/decide", json={"decision": "keep"})
+    client.post(f"/api/today/items/{items[0]['id']}/decide", json={"decision": "keep", "review_token": opened(client, items[0]['id'])})
     assert not client.get("/api/today").json()["batch"]["items"][0]["eligible"]          # no tick, no approval
 
 

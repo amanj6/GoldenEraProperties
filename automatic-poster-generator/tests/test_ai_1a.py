@@ -23,7 +23,7 @@ from app import ai_budget, ai_copy, ai_jobs, ai_trial, config, db, posts, today
 from app.ai_budget import USD, BudgetRefused
 from app.providers import openai_api, openai_mock, secrets
 from app.render import engine
-from tests.helpers import approve_shown, band, comp_for, six_ideas
+from tests.helpers import approve_shown, band, comp_for, opened, six_ideas
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ai_jobs.BATCH_IMAGE_MODEL
@@ -674,7 +674,7 @@ def test_granddads_flow_is_unchanged_with_trial_work_in_progress(client, fake, o
     today.prepare(make_ideas=six_ideas)
     for it in client.get("/api/today").json()["batch"]["items"]:
         assert client.post(f"/api/today/items/{it['id']}/open").status_code == 200
-        client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "seen_all": True})
+        client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id']), "seen_all": True})
     r = approve_shown(client)
     assert r.status_code == 200 and len(r.json()["batch"]["result"]["approved"]) == 4   # as without 1A
     ready = [p for p in posts.list_posts() if p["status"] == "ready"]
