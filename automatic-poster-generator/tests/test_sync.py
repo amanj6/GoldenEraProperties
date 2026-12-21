@@ -279,7 +279,7 @@ def test_post_approved_on_phone_gets_its_own_laptop_picture_after_sync(dev, clie
     dev.as_phone()
     p = posts.get(a["id"])
     st, out = phone_call("POST", f"/api/posts/{a['id']}/approve",
-                         {"checked": [i["id"] for i in checklist_for(p, db.get_settings())]})
+                         {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"]})
     assert st == 200 and out["status"] == "ready", out
     dev.as_laptop()
     assert client.get(f"/api/posts/{a['id']}").json()["status"] == "draft"     # not on the laptop yet

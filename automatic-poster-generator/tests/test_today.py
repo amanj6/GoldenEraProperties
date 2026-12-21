@@ -127,7 +127,7 @@ def test_keep_does_not_approve_and_final_step_approves_only_eligible(client):
     dev_info = _open(client, items[5]["id"])                      # it can still be opened to see why it waits
     assert dev_info["held"] and dev_info["family_only"]
     r = _keep(client, items[5])                                   # developer deal, not verified: not keepable
-    assert r.status_code == 400 and "family" in r.json()["detail"]
+    assert r.status_code == 400 and "not finished" in r.json()["detail"]
     assert all(p["status"] == "draft" for p in posts.list_posts())  # Keep only selects
     assert client.post("/api/today/approve", json={}).status_code == 400   # the one acknowledgement is required
     st = approve_shown(client).json()["batch"]
@@ -239,8 +239,8 @@ def test_family_check_releases_a_held_post_and_an_edit_cancels_it(client):
     approve_shown(client)
     p = posts.get(pid)
     ids = [i["id"] for i in __import__("app.content.checks", fromlist=["x"]).checklist_for(p, db.get_settings())]
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids[:2]}).status_code == 400
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids}).status_code == 200
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids[:2], "version": p["version"]}).status_code == 400
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": ids, "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 200
     assert today.family_list() == []
     p = posts.get(pid)
     posts.update(pid, {"caption": "Test Tower – ask us for the details. Edited."}, p["version"])

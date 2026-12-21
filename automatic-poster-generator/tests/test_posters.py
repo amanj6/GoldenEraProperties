@@ -78,11 +78,11 @@ def test_check_download_flow(client):
     p = _ready_post(client)
     pid = p["id"]
     assert client.get(f"/api/posts/{pid}/download").status_code == 400          # not checked yet
-    assert client.post(f"/api/posts/{pid}/approve", json={"checked": []}).status_code == 400
+    assert client.post(f"/api/posts/{pid}/approve", json={"checked": [], "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 400
     items = client.get(f"/api/posts/{pid}/checklist").json()["items"]
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in items[:-1]]})
+    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in items[:-1]], "version": client.get(f"/api/posts/{pid}").json()["version"]})
     assert r.status_code == 400                                                   # one box missing
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in items]})
+    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in items], "version": client.get(f"/api/posts/{pid}").json()["version"]})
     assert r.status_code == 200 and r.json()["status"] == "ready"
     d = client.get(f"/api/posts/{pid}/download")
     assert d.status_code == 200
@@ -99,7 +99,7 @@ def test_placeholder_caption_blocks_approval(client):
     v = p["version"]
     client.put(f"/api/posts/{p['id']}", json={"caption": "Call [name] today", "version": v})
     items = client.get(f"/api/posts/{p['id']}/checklist").json()["items"]
-    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in items]})
+    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in items], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
     assert r.status_code == 400 and "placeholder" in r.json()["detail"]
 
 

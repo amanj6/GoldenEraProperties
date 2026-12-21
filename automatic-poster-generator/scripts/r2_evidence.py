@@ -43,7 +43,7 @@ def main() -> None:
 
     def approve(c, pid):
         cl = c.get(f"/api/posts/{pid}/checklist").json()
-        r = c.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]]})
+        r = c.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": c.get(f"/api/posts/{pid}").json()["version"]})
         assert r.status_code == 200, r.text
         return r.json()
 

@@ -309,6 +309,8 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
             p = posts.get(pid)
             if not p or p["status"] != "ready" or posts.needs_recheck(p):
                 continue
+            if posts.clearance_hold(p):
+                continue                 # nothing customer-ready is made for a post whose checks are missing
             if posts.export_state(p)[0] == "missing":
                 export_file = posts.render_export(pid)
                 review = dict(p.get("review") or {})
@@ -332,7 +334,7 @@ def _record_laptop_exports(dst: sqlite3.Connection) -> None:
         if p["status"] != "ready":
             continue
         try:
-            state = posts.export_state(p, verify=True)[0]
+            state = "held" if posts.clearance_hold(p) else posts.export_state(p, verify=True)[0]
         except Exception:
             state = "missing"
         dst.execute("INSERT INTO laptop_exports VALUES(?,?,?)", (p["id"], int(p["version"]), state or "missing"))

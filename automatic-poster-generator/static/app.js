@@ -129,12 +129,39 @@ async function copyText(text, label = 'Copied', quiet = false) {
 // A Copy button whose "copied" note appears beside it, only after the copy really worked.
 // The most recently copied post is remembered, so a screen can show which caption is on the clipboard.
 const LAST_COPIED = 'gep_last_copied';
-function copyCaptionBtn(p, label = '📋 Copy caption', cls = 'btn') {
-  const text = (p.caption || '') + (p.hashtags ? '\n\n' + p.hashtags : '');
+// The caption is asked for again at that moment: an old page, a changed post or an ended offer copies nothing.
+async function currentCaption(p, draft) {
+  const url = `/api/posts/${p.id}/caption?` + (draft ? 'draft=true' : 'token=' + encodeURIComponent(p.release_token || ''));
+  if (window.isSecureContext) return (await GET(url)).text;
+  // On the home Wi‑Fi (http) a phone only allows copying straight from the tap, so this one request is made in step.
+  const x = new XMLHttpRequest();
+  x.open('GET', url, false);
+  try { x.send(); } catch (e) { throw new ApiError('Cannot reach the laptop, so the caption could not be checked.'); }
+  let d = {};
+  try { d = JSON.parse(x.responseText); } catch (e) { /* not json */ }
+  if (x.status !== 200) throw new ApiError(d.detail || 'The caption could not be checked.');
+  return d.text;
+}
+function copyCaptionBtn(p, label = '📋 Copy caption', cls = 'btn', draft = false) {
   const note = h('span', { class: 'copy-note', role: 'status', 'aria-live': 'polite' });
   const btn = h('button', { class: cls, onclick: async () => {
     note.textContent = '';
-    if (await copyText(text, '', true)) {
+    const got = currentCaption(p, draft);
+    let ok = false;
+    try {
+      if (window.isSecureContext && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': got.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+          ok = true;
+        } catch (e) { /* refused below, or this browser wants the simple way */ }
+      }
+      const text = await got;
+      if (!ok) ok = await copyText(text, '', true);
+    } catch (e) {
+      note.replaceChildren(h('span', { class: 'copy-refused', role: 'alert' }, 'Not copied. ', e.message, ' ', h('button', { class: 'btn small', onclick: () => route() }, 'Show the latest')));
+      return;
+    }
+    if (ok) {
       sessionStorage.setItem(LAST_COPIED, p.id);
       document.querySelectorAll('[data-copied-for]').forEach((el) => { el.hidden = el.dataset.copiedFor !== p.id; });
       document.querySelectorAll('.copy-note').forEach((n) => { n.textContent = ''; });   // only the latest copy says "copied"
@@ -142,6 +169,18 @@ function copyCaptionBtn(p, label = '📋 Copy caption', cls = 'btn') {
     }
   } }, label);
   return h('span', { class: 'copy-wrap' }, btn, note);
+}
+// A download that is checked when pressed: an old page gets the reason instead of a broken file.
+function releaseLink(p, href, cls, text) {
+  const url = href + (href.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(p.release_token || '');
+  return h('a', { class: cls, href: url, download: '', onclick: async (e) => {
+    if (e.currentTarget.dataset.ok) return;
+    e.preventDefault();
+    const a = e.currentTarget;
+    try { await GET(`/api/posts/${p.id}/caption?token=` + encodeURIComponent(p.release_token || '')); }
+    catch (err) { toast(err.message, 7000); return; }
+    a.dataset.ok = '1'; a.click(); delete a.dataset.ok;
+  } }, text);
 }
 function lastCopiedMark(p) {
   return h('p', { class: 'last-copied', 'data-copied-for': p.id, hidden: sessionStorage.getItem(LAST_COPIED) !== p.id || null },
@@ -188,7 +227,7 @@ const routes = [
   [/^#\/today\/ready$/, viewTodayReady],
   [/^#\/more$/, viewMore],
   [/^#\/family$/, viewFamily],
-  [/^#\/family\/check\/(\w+)$/, viewFamilyCheck],
+  [/^#\/(?:finish|family\/check)\/(\w+)$/, viewFinish],
   [/^#\/pair$/, viewPair],
   [/^#\/suggest$/, viewSuggest],
   [/^#\/edit\/(\w+)$/, viewEditor],
@@ -221,7 +260,7 @@ let leaveGuard = null;
 
 function markTab(hash) {
   const tab = /^#\/(developer|deal\/)/.test(hash) ? 'developer'
-    : /^#\/(posts|post\/|week)/.test(hash) ? 'posts'
+    : /^#\/(posts|post\/|week|finish\/)/.test(hash) ? 'posts'
       : /^#\/(more|settings|help|family|enquiry|replies|trust|news|property|swipe|suggest|edit|check|pair|welcome|home)/.test(hash) ? 'more' : 'today';
   document.querySelectorAll('.tabbar a').forEach((a) => {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
@@ -796,7 +835,10 @@ async function viewEditor(id) {
     const capP = h('div', { class: 'inner' },
       h('label', { class: 'field' }, 'Caption', h('span', { class: 'hint' }, 'Suggested shape: a friendly opening, one or two useful points, then one invitation to get in touch.'), cap),
       h('label', { class: 'field' }, 'Hashtags (3–6 is plenty)', tags),
-      h('button', { class: 'btn small', onclick: () => copyText(Editor.caption + '\n\n' + Editor.hashtags, 'Caption and hashtags copied') }, '📋 Copy caption + hashtags'));
+      h('button', { class: 'btn small', onclick: async () => {
+        if (Editor.dirty || Editor.saving) { toast('Still saving. Press it again in a moment.'); return; }
+        try { await copyText(await currentCaption(Editor.post, true), 'Draft words copied'); } catch (e) { toast(e.message, 6000); }
+      } }, '📋 Copy draft words'));
 
     const sec = (title, body, open) => h('details', { class: 'section', open: open || null }, h('summary', {}, title), body);
     panels.replaceChildren(
@@ -942,7 +984,7 @@ async function viewCheck(id) {
     msg.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }),
       car ? ` Making the final ${post.composition.slides.length} pictures… this takes a few seconds.` : ' Making the final picture…'));
     try {
-      const p = await POST(`/api/posts/${id}/approve`, { checked, confirmed_date: dateInp ? dateInp.value : null });
+      const p = await POST(`/api/posts/${id}/approve`, { checked, confirmed_date: dateInp ? dateInp.value : null, version: post.version });
       msg.replaceChildren();
       after.replaceChildren(readyActions(p));
       after.scrollIntoView({ behavior: 'smooth' });
@@ -971,7 +1013,7 @@ async function viewCheck(id) {
           h('button', { class: 'btn gold', onclick: approve }, '✓ I have checked everything – make the final image'),
           h('a', { class: 'btn', href: '#/edit/' + id }, 'Go back and edit')),
         after)));
-  if ((post.status === 'ready' || post.status === 'posted') && !post.ready_note) after.replaceChildren(readyActions(post));
+  if ((post.status === 'ready' || post.status === 'posted') && !post.ready_note && !post.hold) after.replaceChildren(readyActions(post));
 }
 
 // how our Instagram profile grid will look with this post added (newest first, 3:4 tiles like Instagram)
@@ -1004,7 +1046,7 @@ function downloadControls(p, n, savedBox) {
     b.disabled = true;
     savedBox.replaceChildren();
     try {
-      const r = await POST(`/api/posts/${p.id}/save-to-downloads`, { open: true });
+      const r = await POST(`/api/posts/${p.id}/save-to-downloads`, { open: true, token: p.release_token });
       const pics = (r.files || []).filter((x) => /\.(png|jpe?g)$/i.test(x));
       savedBox.replaceChildren(h('div', { class: 'notice ok' }, h('strong', {}, '✓ Saved on this laptop in '), h('code', {}, r.folder), '. ',
         car ? `${pics.length} slide pictures, in order (${pics.join(', ')}), ` : `The picture (${pics.join(', ')}) `, 'and caption.txt with this post’s caption.'));
@@ -1012,14 +1054,14 @@ function downloadControls(p, n, savedBox) {
     b.disabled = false;
   };
   const zipOrPic = `/api/posts/${p.id}/download`;     // one picture, or every slide in one zip
-  const slideLinks = (cls) => Array.from({ length: n }, (_, i) => h('a', { class: cls, href: `/api/posts/${p.id}/slides/${i + 1}`, download: '' }, `⬇ Slide ${i + 1} of ${n}`));
+  const slideLinks = (cls) => Array.from({ length: n }, (_, i) => releaseLink(p, `/api/posts/${p.id}/slides/${i + 1}`, cls, `⬇ Slide ${i + 1} of ${n}`));
   const main = local
     ? [h('button', { class: 'btn gold', onclick: saveDl }, '📁 Save to Downloads › Golden Era')]
-    : (car ? slideLinks('btn gold') : [h('a', { class: 'btn gold', href: zipOrPic, download: '' }, '⬇ Download to this phone')]);
+    : (car ? slideLinks('btn gold') : [releaseLink(p, zipOrPic, 'btn gold', '⬇ Download to this phone')]);
   const more = local
-    ? [h('a', { class: 'btn small', href: zipOrPic, download: '' }, car ? `⬇ All ${n} slides as one zip (browser download)` : '⬇ Download with the browser instead'),
+    ? [releaseLink(p, zipOrPic, 'btn small', car ? `⬇ All ${n} slides as one zip (browser download)` : '⬇ Download with the browser instead'),
       car ? h('div', { class: 'row' }, slideLinks('btn small')) : null]
-    : (car ? [h('a', { class: 'btn small', href: zipOrPic, download: '' }, `⬇ All ${n} slides as one zip file`)] : []);
+    : (car ? [releaseLink(p, zipOrPic, 'btn small', `⬇ All ${n} slides as one zip file`)] : []);
   return { main, more };
 }
 
@@ -1033,14 +1075,14 @@ function postActions(p, opts = {}) {
   const showVideo = () => vidBox.replaceChildren(
     h('video', { src: `/api/posts/${p.id}/video?t=${Date.now()}`, controls: true, playsinline: true, muted: true, class: 'reel' }),
     h('div', { class: 'row' },
-      h('a', { class: 'btn', href: `/api/posts/${p.id}/video?download=true`, download: '' }, '⬇ Download the video'),
+      releaseLink(p, `/api/posts/${p.id}/video?download=true`, 'btn', '⬇ Download the video'),
       local ? h('span', { class: 'small' }, 'Press “Save to Downloads › Golden Era” again to put the video there too.') : null),
     h('p', { class: 'small' }, 'Add music inside Instagram or Meta Business Suite, where licensed songs are free to use.'));
   const makeVid = async (e) => {
     e.target.disabled = true;
     vidBox.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }),
       ` Making the video… this takes about ${car ? 'half a minute to a minute' : '10 seconds'}. Please keep this page open.`));
-    try { await POST(`/api/posts/${p.id}/video`); showVideo(); toast('Video ready ✓'); }
+    try { await POST(`/api/posts/${p.id}/video`, { token: p.release_token }); showVideo(); toast('Video ready ✓'); }
     catch (err) { vidBox.replaceChildren(errorBox(err)); }
     e.target.disabled = false;
   };
@@ -1065,11 +1107,11 @@ const STATUS_LABEL = { draft: 'Draft', ready: 'Ready', posted: 'Posted' };
 // A Ready post that cannot be offered for posting (made before the contact footer, picture missing or
 // changed, or the company contact details changed since it was checked) is shown honestly, not as ready.
 const readyHeld = (p) => p.status === 'ready' && ['missing', 'changed', 'stale_contacts', 'needs_recheck'].includes(p.export_state);
-const needsFamily = (p) => !!p.family_hold;     // the server's one rule (Today, Saved posts, deals, family list)
+const unfinished = (p) => !!p.hold;     // the server's one rule (Today, Saved posts, deals)
 const statusLabel = (p) => (p.export_state === 'stale_contacts' ? 'Needs review – contact details changed'
   : p.needs_recheck ? 'Needs review – made before the footer' : readyHeld(p) ? 'Needs review – picture missing'
-    : needsFamily(p) ? 'Needs family review' : (STATUS_LABEL[p.status] || p.status));
-const statusClass = (p) => (readyHeld(p) || needsFamily(p) ? 'warn' : p.status);
+    : unfinished(p) ? p.hold.action : (STATUS_LABEL[p.status] || p.status));
+const statusClass = (p) => (readyHeld(p) || unfinished(p) ? 'warn' : p.status);
 async function viewPosts() {
   const [all, del] = await Promise.all([GET('/api/posts'), GET('/api/posts?include_deleted=true')]);
   let tab = sessionStorage.getItem('gep_tab') || 'all';
@@ -1077,9 +1119,9 @@ async function viewPosts() {
   const tabs = h('div', { class: 'tabs', role: 'tablist' });
   const deleted = del.posts.filter((p) => p.deleted);
   const draw = () => {
-    tabs.replaceChildren(...[['all', 'All'], ['review', 'Needs review'], ['draft', 'Drafts'], ['ready', 'Ready'], ['posted', 'Posted'], ['deleted', 'Deleted']].map(([id, n]) =>
+    tabs.replaceChildren(...[['all', 'All'], ['review', 'To finish'], ['draft', 'Drafts'], ['ready', 'Ready'], ['posted', 'Posted'], ['deleted', 'Deleted']].map(([id, n]) =>
       h('button', { class: 'chip', role: 'tab', 'aria-selected': String(tab === id), 'aria-pressed': String(tab === id), onclick: () => { tab = id; sessionStorage.setItem('gep_tab', id); draw(); } }, n)));
-    const list = tab === 'deleted' ? deleted : all.posts.filter((p) => tab === 'all' || (tab === 'review' ? (readyHeld(p) || needsFamily(p)) : p.status === tab && !readyHeld(p)));
+    const list = tab === 'deleted' ? deleted : all.posts.filter((p) => tab === 'all' || (tab === 'review' ? (readyHeld(p) || unfinished(p)) : p.status === tab && !readyHeld(p)));
     if (!list.length) { grid.replaceChildren(h('div', { class: 'empty' }, tab === 'all' ? 'No saved posts yet. Press “Prepare today’s posts” in Today.' : 'Nothing here.')); return; }
     grid.replaceChildren(...list.map((p) => h('a', { class: 'post-card', href: '#/post/' + p.id },
       h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v || p.version}`, alt: '', loading: 'lazy' }),
@@ -1116,8 +1158,8 @@ async function viewPost(id) {
       toast(`${r.posts.length} extra drafts saved ✓`); location.hash = '#/posts';
     } catch (e) { toast(e.message, 5000); }
   };
-  const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note;
-  const held = needsFamily(p);
+  const held = unfinished(p);
+  const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note && !held;
   const canCheck = p.status !== 'posted' && !ready && !held;
   setView(
     backLink('#/posts', 'Saved posts'),
@@ -1126,11 +1168,11 @@ async function viewPost(id) {
       h('div', {},
         h('div', { class: 'post-status' },
         h('p', {}, h('span', { class: 'badge ' + statusClass(p) }, statusLabel(p)), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : ''),
-        p.ready_note ? h('div', { class: 'notice warn', role: 'status' }, p.ready_note,
+        p.ready_note && !held ? h('div', { class: 'notice warn', role: 'status' }, p.ready_note,
           p.status === 'ready' ? h('div', { class: 'row', style: { marginTop: '8px' } },
             h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/add/' + id); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, 'Look at it again in Today')) : null) : null,
-        held ? h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, 'Needs family review. '), 'This post cannot be posted yet. ', p.family_hold,
-          h('div', { class: 'row', style: { marginTop: '8px' } }, h('a', { class: 'btn small', href: '#/family/check/' + id }, 'Family check (for the family)'))) : null),
+        held ? h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, 'Not finished yet. '), p.hold.reason,
+          h('div', { class: 'row', style: { marginTop: '8px' } }, h('a', { class: 'btn primary', href: '#/finish/' + id }, p.hold.action + ' →'))) : null),
         h('img', { class: 'post-img', src: `/api/posts/${id}/thumb?v=${p.thumb_v || p.version}`, alt: 'Poster', style: { width: '100%', borderRadius: '10px', border: '1px solid #ddd' } }),
         p.composition && p.composition.slides ? h('p', { class: 'small' }, `🖐 Swipe post: cover shown, ${p.composition.slides.length} slides in total.`) : null),
       h('div', {},
@@ -1139,7 +1181,7 @@ async function viewPost(id) {
         h('div', { class: 'row' },
           h('a', { class: ready ? 'btn small' : (held ? 'btn' : 'btn primary'), href: editHref }, '✏️ Edit'),
           canCheck ? h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting') : null,
-          ready || readyHeld(p) || held ? null : copyCaptionBtn(p, '📋 Copy draft caption')),
+          ready || readyHeld(p) || held ? null : copyCaptionBtn(p, '📋 Copy draft caption', 'btn', true)),
         h('h2', {}, 'Caption'),
         h('div', { class: 'card', style: { whiteSpace: 'pre-wrap' } }, p.caption || '(no caption)', '\n\n', p.hashtags || ''),
         p.source && p.source.url ? sourceBox(p.source, null) : null,
@@ -1148,7 +1190,7 @@ async function viewPost(id) {
         p.status === 'posted'
           ? h('button', { class: 'btn small', onclick: async () => { await POST(`/api/posts/${id}/posted`, { undo: true }); route(); } }, 'Undo “posted”')
           : h('div', { class: 'row' }, h('label', { class: 'field', style: { flex: 1 } }, 'Date you posted it', postedDate),
-            h('button', { class: 'btn', disabled: !ready || null, onclick: async () => { try { await POST(`/api/posts/${id}/posted`, { date: postedDate.value }); toast('Marked as posted ✓'); route(); } catch (e) { toast(e.message, 5000); } } }, '✓ Mark as posted')),
+            h('button', { class: 'btn', disabled: !ready || null, onclick: async () => { try { await POST(`/api/posts/${id}/posted`, { date: postedDate.value, token: p.release_token }); toast('Marked as posted ✓'); route(); } catch (e) { toast(e.message, 5000); } } }, '✓ Mark as posted')),
         canDerive ? h('details', { class: 'section' }, h('summary', {}, '➕ Make more posts from this'),
           h('div', { class: 'inner' }, h('p', { class: 'small' }, isDev ? 'Creates a short project teaser (still needs the permit/QR checks) and a separate general buyer-education post. Each is saved as its own draft.' : 'Creates a “questions to ask” post and a “we can help” post, both keeping the original source link. Each is saved as its own draft.'),
             project ? h('label', { class: 'field' }, 'Project name', project) : null,
@@ -1329,63 +1371,48 @@ async function viewDeals() {
   const card = (p, action) => h('div', { class: 'strip-item' },
     h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v}`, alt: '' }),
     h('span', {}, h('strong', {}, p.title || 'Developer deal')),
-    p.reason ? h('span', { class: 'small' }, p.reason) : null, action);
+    action);
   const useToday = (p) => (inToday.has(p.id) ? h('a', { class: 'btn small', href: '#/' }, 'In today’s list →')
     : h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/add/' + p.id); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, 'Use today'));
   setView(
     h('h1', {}, 'Developer deals'),
     h('div', { class: 'card today-start' },
-      h('p', { class: 'lead' }, 'Got a flyer from a developer? Add it here. The app adds our logo and contact bar and keeps the original file.'),
-      h('label', { class: 'btn primary huge', for: 'dealFile', tabindex: '0', role: 'button', onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } } }, '⬆ Upload developer deal'),
+      h('p', { class: 'lead' }, 'Got a flyer from a developer? The app adds our logo and contact bar and keeps the original file.'),
+      h('label', { class: 'btn primary huge', for: 'dealFile', tabindex: '0', role: 'button', onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } } }, '＋ Add deal'),
       file, out),
-    h('h2', {}, `Ready to use again (${d.verified.length})`),
-    d.verified.length ? h('div', { class: 'strip' }, d.verified.map((p) => card(p, useToday(p)))) : h('p', { class: 'small' }, 'Deals the family has checked appear here.'),
-    h('h2', {}, `Waiting for a family check (${d.held.length})`),
-    d.held.length ? h('div', { class: 'strip' }, d.held.map((p) => card(p, h('a', { class: 'btn small', href: '#/deal/' + p.id }, 'Needs family review – open')))) : h('p', { class: 'small' }, 'Nothing is waiting.'),
+    d.held.length ? [h('h2', {}, `To finish (${d.held.length})`), h('div', { class: 'strip' }, d.held.map((p) => card(p, h('a', { class: 'btn small', href: '#/finish/' + p.id }, p.action + ' →'))))] : null,
+    d.verified.length ? [h('h2', {}, `Ready to use (${d.verified.length})`), h('div', { class: 'strip' }, d.verified.map((p) => card(p, useToday(p))))] : null,
     d.earlier.length ? [h('h2', {}, `Posted before (${d.earlier.length})`), h('div', { class: 'strip' }, d.earlier.map((p) => card(p, h('a', { class: 'btn small', href: '#/post/' + p.id }, 'Open'))))] : null,
-    h('p', { class: 'small' }, 'Family: to cover an agent’s name or number by hand, use ', h('a', { href: '#/developer/new' }, 'the developer editor'), '.'));
+    h('p', { class: 'small' }, 'To cover a name or number on a flyer by hand, use ', h('a', { href: '#/developer/new' }, 'the developer editor'), '.'));
 }
 
 async function viewDeal(pid) {
   const [p, st] = await Promise.all([GET('/api/posts/' + pid), GET('/api/today')]);
+  if (p.hold) { await viewFinish(pid); return; }
   const src = (p.source || {}).asset_id || (p.composition || {}).source_asset;
   const inToday = !!(st.batch && st.batch.items.some((it) => it.post_id === pid));
-  const held = p.family_hold;
   const done = p.status === 'posted' || (p.status === 'ready' && p.export_state === 'current');
   const out = h('div', { 'aria-live': 'polite' });
   const add = (label) => h('button', { class: 'btn primary big-btn', onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true;
     try { await POST('/api/today/add/' + pid); location.hash = '#/'; } catch (err) { b.disabled = false; out.replaceChildren(errorBox(err)); }
   } }, label);
-  const tryAnother = h('button', { class: 'btn', onclick: async () => { await DEL('/api/posts/' + pid); location.hash = '#/developer'; } }, 'Try another file');
   let panel;
   if (p.status === 'posted') {
     panel = [h('p', { class: 'notice ok' }, `Posted${p.posted_date ? ' on ' + fmtDate(p.posted_date) : ''}.`), h('a', { class: 'btn', href: '#/post/' + pid }, 'Open in Saved posts')];
-  } else if (held) {
-    panel = [
-      h('div', { class: 'notice warn hold-box', role: 'status' },
-        h('strong', { class: 'hold-title' }, 'Needs family review'),
-        h('p', {}, h('strong', {}, 'This deal cannot be posted yet.'), ' ', held),
-        h('p', { class: 'small' }, 'The family finds it in Help & settings → Family tools → Waiting for a family check.')),
-      inToday
-        ? h('div', { class: 'deal-actions' }, h('p', { class: 'notice info' }, h('strong', {}, 'Waiting for family. '), 'It is in today’s list, but it will not be approved until the family has checked it.'),
-          h('a', { class: 'btn primary', href: '#/' }, '← Back to Today'))
-        : h('div', { class: 'deal-actions' }, add('Add for review'),
-          h('p', { class: 'small' }, 'Puts it in today’s list as “Needs family review”. It will not be approved until the family has checked it, and it does not hold up your other posts.')),
-      h('div', { class: 'row' }, tryAnother, h('a', { class: 'btn small', href: '#/family/check/' + pid }, 'Family check (for the family)'))];
   } else if (done) {
-    panel = [h('p', { class: 'notice ok' }, 'Checked by the family and approved. It is ready to download.'),
+    panel = [h('p', { class: 'notice ok' }, 'Checked and approved. It is ready to download.'),
       h('a', { class: 'btn gold', href: inToday ? '#/today/ready' : '#/post/' + pid }, inToday ? 'Posts ready →' : 'Open to download →')];
   } else {
-    panel = [h('p', { class: 'notice ok' }, 'Checked by the family ✓'),
+    panel = [h('p', { class: 'notice ok' }, 'Checked ✓'),
       inToday ? h('div', { class: 'deal-actions' }, h('p', {}, 'It is already in today’s list.'), h('a', { class: 'btn primary', href: '#/' }, 'Go to Today →'))
         : h('div', { class: 'deal-actions' }, add('✓ Use today'))];
   }
   setView(backLink('#/developer', 'Developer deals'),
-    h('h1', {}, held ? 'Developer deal (draft)' : 'Your branded deal'),
+    h('h1', {}, 'Your branded deal'),
     h('div', { class: 'review deal-view' },
       h('div', { class: 'review-art' }, h('img', { class: 'review-img', src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: done ? 'Branded developer deal' : 'Draft preview of the branded developer deal' }),
-        h('p', { class: 'small center' }, done ? 'The finished poster.' : 'Draft preview – not checked, not for posting.')),
+        h('p', { class: 'small center' }, done ? 'The finished poster.' : 'Draft preview – not approved yet.')),
       h('div', { class: 'review-side' },
         h('div', { class: 'deal-panel' }, panel, out),
         src ? h('details', {}, h('summary', {}, 'Original file (private – never posted)'), h('img', { class: 'review-img', src: `/api/developer/${src}/original?w=900`, alt: 'Original developer flyer, kept unchanged' })) : null)));
@@ -2016,14 +2043,14 @@ function viewHelp() {
       h('ol', {},
         h('li', {}, 'Open ', h('strong', {}, 'Today'), '. If there is no list yet, press ', h('strong', {}, 'Prepare today’s posts'), '. The app checks the news and makes a few different posts.'),
         h('li', {}, h('strong', {}, 'Tap a poster to review'), ' it. For a swipe post, press ', h('strong', {}, 'Next slide'), ' until you have seen every slide.'),
-        h('li', {}, 'Press ', h('strong', {}, 'Keep & next'), ' for posts you like, or ', h('strong', {}, 'Skip'), '. ', h('strong', {}, 'Back'), ' and ', h('strong', {}, 'Undo'), ' fix a mistake. If a post says “Family will check the source unless you verify it”, you can leave it to them. Posts marked “Needs family review” wait for the family; you do not need to do anything.'),
+        h('li', {}, 'Press ', h('strong', {}, 'Keep & next'), ' for posts you like, or ', h('strong', {}, 'Skip'), '. ', h('strong', {}, 'Back'), ' and ', h('strong', {}, 'Undo'), ' fix a mistake. If a post has a check to tick, compare it with the source first. Not sure? Press Skip: it waits in Saved posts.'),
         h('li', {}, 'Tick the box, then press ', h('strong', {}, 'Approve'), ' (it shows how many posts will be approved).'),
         h('li', {}, 'In ', h('strong', {}, 'Posts ready'), ': ', ONE_AT_A_TIME, ' On the laptop the main button is ', h('strong', {}, 'Save to Downloads › Golden Era'), '; on a phone it is ', h('strong', {}, 'Download to this phone'), ' (or one button per slide, in order). ', NOT_POSTED),
         h('li', {}, 'Afterwards open the post in ', h('strong', {}, 'Saved posts'), ' and press ', h('strong', {}, 'Mark as posted'), '.')),
       h('h2', {}, 'Developer deals'),
-      h('p', {}, 'Press ', h('strong', {}, 'Upload developer deal'), ' and choose the flyer. A new deal shows “Needs family review”: it cannot be posted until the family has checked it. Press ', h('strong', {}, 'Add for review'), ' or ', h('strong', {}, 'Try another file'), '. Once the family has checked it, the button says ', h('strong', {}, 'Use today'), '. It never holds up your other posts.'),
+      h('p', {}, 'Press ', h('strong', {}, 'Add deal'), ' and choose the flyer. Compare our poster with the original, write the caption, tick each check and press ', h('strong', {}, 'Checked – put it in Today'), '. You can also press ', h('strong', {}, 'Finish later'), ': the deal waits under Developer deals and never holds up your other posts.'),
       h('h2', {}, 'Finding a finished post'),
-      h('p', {}, h('strong', {}, 'Saved posts'), ' shows everything, newest first. Tap a post to download it or copy its caption. “Needs review” means the post must be looked at again before posting; the post explains why and has a button for it.'),
+      h('p', {}, h('strong', {}, 'Saved posts'), ' shows everything, newest first. Tap a post to download it or copy its caption. “To finish” lists posts that still need something; each one says what, and has a button for it.'),
       h('h2', {}, 'Phone and laptop'),
       h('p', {}, 'The phone and the laptop share the same posts when they are on the same Wi‑Fi: a post approved on either one is in Saved posts → Ready on the laptop. With the laptop off, pictures made on the phone stay on the phone; the laptop makes its own copy when the phone connects again. For the trial, keep the laptop on.'),
       h('h2', {}, 'If something goes wrong'),
@@ -2045,14 +2072,18 @@ function itemThumb(it) {
 }
 // Finished for today: posted, or Ready with files that can still be offered. A Ready post whose
 // files are missing, changed or show old contacts (it.fresh, from the server) must be looked at again.
-const isDone = (it) => !!it.post && (it.post.status === 'posted' || (it.post.status === 'ready' && !it.fresh));
+const isDone = (it) => !!it.post && !it.incomplete && (it.post.status === 'posted' || (it.post.status === 'ready' && !it.fresh));
+// Kept, but one of its own checks is not ticked yet: still to review.
+const needsTick = (it) => it.decision === 'keep' && !it.eligible && !it.changed && !isDone(it);
+// What Today shows and counts. Unfinished drafts wait in Developer deals or Saved posts.
+const todayItems = (b) => b.items.filter((it) => !it.incomplete);
 function itemBadge(it) {
   const p = it.post;
   if (p && p.status === 'posted') return ['posted', 'Posted'];
   if (isDone(it)) return ['ready', 'Ready ✓'];
-  if (it.held) return ['warn', 'Needs family review'];
+  if (it.incomplete) return ['warn', it.incomplete.action];
   if (it.fresh && it.decision !== 'keep') return ['warn', 'Needs a fresh look'];
-  if (it.outcome === 'family' || (p && p.family)) return ['warn', 'Family will check'];
+  if (needsTick(it)) return ['warn', 'Needs your tick'];
   if (it.outcome === 'failed') return ['warn', 'Not finished – try again'];
   if (it.changed || it.outcome === 'changed') return ['warn', 'Changed – look again'];
   if (it.decision === 'keep') return ['ready', 'Kept ✓'];
@@ -2060,29 +2091,36 @@ function itemBadge(it) {
   return ['planned', 'Not looked at yet'];
 }
 function todayCounts(b) {
-  const c = { total: b.items.length, kept: 0, skipped: 0, open: 0, ready: 0, eligible: 0, family: 0, held: 0 };
-  for (const it of b.items) {
-    const p = it.post;
-    if (isDone(it)) { c.ready++; continue; }
-    if (it.held) { c.held++; continue; }
-    if (it.decision === 'keep' && !it.changed) { c.kept++; if (it.eligible) c.eligible++; else c.family++; }
+  const items = todayItems(b);
+  const c = { total: items.length, kept: 0, skipped: 0, open: 0, ready: 0, eligible: 0 };
+  for (const it of items) {
+    if (isDone(it)) c.ready++;
     else if (it.decision === 'skip') c.skipped++;
-    else c.open++;
+    else if (it.decision === 'keep' && it.eligible) { c.kept++; c.eligible++; } else c.open++;
   }
   return c;
 }
 function todayCountLine(c) {
   return [c.ready ? `${c.ready} ready` : '', c.eligible ? `${c.eligible} to approve` : '', c.open ? `${c.open} to review` : '',
-    c.held ? `${c.held} awaiting family review` : '', c.family ? `${c.family} kept for the family` : '', c.skipped ? `${c.skipped} skipped` : '']
-    .filter(Boolean).join(' · ') || `${c.total} posts`;
+    c.skipped ? `${c.skipped} skipped` : ''].filter(Boolean).join(' · ');
 }
 function nextOpenItem(b) {
   const n = b.items.length;
   for (let k = 0; k < n; k++) {
     const it = b.items[(b.cursor + k) % n];
-    if (it && !it.decision && !it.held && !isDone(it)) return it;
+    if (it && !it.incomplete && !it.decision && !isDone(it)) return it;
   }
-  return null;
+  return b.items.find((it) => !it.incomplete && needsTick(it)) || null;
+}
+// The way to anything unfinished, without counting it as today's work.
+function unfinishedLine(b) {
+  const waiting = b.items.filter((it) => it.incomplete);
+  const deals = waiting.filter((it) => it.post && it.post.kind === 'developer').length;
+  const others = waiting.length - deals;
+  if (!waiting.length) return null;
+  return h('p', { class: 'small unfinished-line' }, 'Drafts you can finish later: ',
+    deals ? h('a', { href: '#/developer' }, `${deals} in Developer deals`) : null, deals && others ? ' · ' : null,
+    others ? h('a', { href: '#/posts', onclick: () => sessionStorage.setItem('gep_tab', 'review') }, `${others} in Saved posts`) : null);
 }
 
 async function viewToday() {
@@ -2093,7 +2131,7 @@ async function viewToday() {
   const head = h('div', { class: 'today-head' },
     h('h1', {}, 'Today'),
     h('p', { class: 'small' }, nicePrettyDate(st.date)));
-  if (!b || !b.items.length) {
+  if (!b || !b.items.length || (!todayItems(b).length && !b.prepared)) {
     const prepare = h('button', { class: 'btn primary huge', onclick: () => prepareToday(prepare) }, '✨ Prepare today’s posts');
     const earlier = st.earlier || (!b && st.previous && st.previous.unfinished ? st.previous : null);
     setView(head,
@@ -2106,31 +2144,30 @@ async function viewToday() {
         h('div', { class: 'row', style: { marginTop: '8px' } },
           h('button', { class: 'btn', onclick: async () => { await POST('/api/today/resume'); route(); } }, 'Continue those posts'),
           h('span', { class: 'small' }, 'Nothing is deleted: they are also in Saved posts.'))) : null,
-      b && b.items.length === 0 && b.prepared ? h('div', { class: 'notice warn' }, 'No posts could be prepared just now. ', h('a', { href: '#/swipe' }, 'Choose a swipe post instead')) : null);
+      b && b.items.length === 0 && b.prepared ? h('div', { class: 'notice warn' }, 'No posts could be prepared just now. ', h('a', { href: '#/swipe' }, 'Choose a swipe post instead')) : null,
+      b ? unfinishedLine(b) : null);
     return;
   }
   const c = todayCounts(b);
+  const shown = todayItems(b);
   const nxt = nextOpenItem(b);
   let primary;
   if (nxt) {
-    const pos = b.items.indexOf(nxt) + 1;
+    const pos = shown.indexOf(nxt) + 1;
     primary = h('a', { class: 'btn primary huge', href: '#/today/review/' + nxt.id },
       c.open === c.total ? 'Start: look at post 1' : `Continue: post ${pos} of ${c.total}`, ' →');
   } else if (c.eligible) {
     primary = h('a', { class: 'btn gold huge', href: '#/today/summary' }, `Next: approve ${c.eligible} post${c.eligible === 1 ? '' : 's'}`, ' →');
   } else if (c.ready) {
     primary = h('a', { class: 'btn gold huge', href: '#/today/ready' }, `Posts ready: download (${c.ready})`, ' →');
-  } else if (c.kept) {
-    primary = h('a', { class: 'btn primary huge', href: '#/today/summary' }, `See your ${c.kept} kept post${c.kept === 1 ? '' : 's'}`, ' →');
-  } else if (c.held) {
-    primary = h('p', { class: 'notice warn' }, h('strong', {}, 'Waiting for family review. '),
-      `${c.held} post${c.held === 1 ? ' is' : 's are'} waiting for the family. You do not need to do anything; they come back here once checked.`);
+  } else if (!c.total) {
+    primary = h('p', { class: 'notice info' }, 'Nothing is waiting for your review today.');
   } else {
     primary = h('p', { class: 'notice info' }, 'You skipped every post today. Tap one below to look at it again.');
   }
-  const grid = h('div', { class: 'today-grid' }, b.items.map((it, i) => {
+  const grid = h('div', { class: 'today-grid' }, shown.map((it, i) => {
     const [cls, label] = itemBadge(it);
-    return h('a', { class: 'today-tile', href: '#/today/review/' + it.id, 'aria-label': `Post ${i + 1} of ${b.items.length}: ${it.title}. ${label}. Tap to open.` },
+    return h('a', { class: 'today-tile', href: '#/today/review/' + it.id, 'aria-label': `Post ${i + 1} of ${shown.length}: ${it.title}. ${label}. Tap to open.` },
       h('span', { class: 'tile-img', 'data-loading': 'Loading picture…' }, h('img', { src: itemThumb(it), alt: '', loading: 'lazy' })),
       h('span', { class: 'tile-meta' },
         h('span', { class: 'badge ' + cls }, label),
@@ -2143,8 +2180,8 @@ async function viewToday() {
       h('p', { class: 'counts', role: 'status' }, todayCountLine(c))),
     flashLine(),
     b.carried_from ? h('p', { class: 'small' }, `These posts were started on ${nicePrettyDate(b.carried_from)}.`) : null,
-    h('h2', { class: 'tap-hint' }, c.open ? 'Tap a poster to review' : 'Today’s posts'),
-    grid, news,
+    c.total ? h('h2', { class: 'tap-hint' }, c.open ? 'Tap a poster to review' : 'Today’s posts') : null,
+    grid, unfinishedLine(b), news,
     c.ready && (nxt || c.kept) ? h('p', {}, h('a', { href: '#/today/ready' }, `See the ${c.ready} post${c.ready === 1 ? '' : 's'} ready to download →`)) : null);
 }
 
@@ -2174,9 +2211,7 @@ async function viewTodayReview(itemId) {
   let slide = 0;
   const seen = new Set([0]);
   const ready = isDone(it);
-  const heldWhy = ready ? null : (it.held || info.held);
-  // Held for something only the family can do (a developer deal, a date): no Keep, just "why" and Next.
-  const familyOnly = !!heldWhy && !heldWhy.startsWith('Needs a family check: ');
+  const todo = it.incomplete;        // not ready to review: say what is needed and open the place to do it
   const img = h('img', { class: 'review-img', alt: `Poster: ${p.title}` });
   const slideLabel = h('span', { class: 'slide-count', 'aria-live': 'polite' });
   const prevBtn = h('button', { class: 'btn small', onclick: () => showSlide(slide - 1) }, '← Previous slide');
@@ -2195,8 +2230,8 @@ async function viewTodayReview(itemId) {
   }
   function allSeen() { return n <= 1 || seen.size >= n || it.seen_all; }
   function updateKeep() {
-    if (ready || familyOnly) { keepBtn.textContent = 'Next post →'; return; }
-    keepBtn.textContent = allSeen() ? (it.decision === 'keep' ? '✓ Kept – next post →' : '✓ Keep & next') : `Next slide → (${seen.size} of ${n} seen)`;
+    if (ready || todo) { keepBtn.textContent = 'Next post →'; return; }
+    keepBtn.textContent = allSeen() ? (it.decision === 'keep' && it.eligible ? '✓ Kept – next post →' : '✓ Keep & next') : `Next slide → (${seen.size} of ${n} seen)`;
   }
   const checks = (info.specific || []).map((c) => {
     const cb = h('input', { type: 'checkbox', value: c.id });
@@ -2211,12 +2246,13 @@ async function viewTodayReview(itemId) {
     go(nx ? '#/today/review/' + nx.id : '#/today/summary');
   };
   keepBtn.onclick = async () => {
-    if (familyOnly) { const b = (await GET('/api/today')).batch; const nx = nextOpenItem(b); go(nx ? '#/today/review/' + nx.id : '#/'); return; }
+    if (todo) { const b = (await GET('/api/today')).batch; const nx = nextOpenItem(b); go(nx ? '#/today/review/' + nx.id : '#/'); return; }
     if (ready) { const b = (await GET('/api/today')).batch; const nx = nextOpenItem(b); go(nx ? '#/today/review/' + nx.id : '#/today/ready'); return; }
     if (!allSeen()) {
       const unseen = [...Array(n).keys()].find((k) => !seen.has(k));
       showSlide(unseen === undefined ? slide + 1 : unseen); return;
     }
+    if (confirmed().length < checks.length) { toChecks(); tickNote.hidden = false; return; }
     keepBtn.disabled = true;
     try {
       const r = await POST(`/api/today/items/${it.id}/decide`, { decision: 'keep', seen_all: allSeen(), confirmed: confirmed() });
@@ -2242,7 +2278,7 @@ async function viewTodayReview(itemId) {
     if (last === it.id) route(); else go('#/today/review/' + last);
   };
   const st = await GET('/api/today');
-  const items = st.batch ? st.batch.items : [];
+  const items = st.batch ? todayItems(st.batch) : [];
   const idx = items.findIndex((x) => x.id === it.id);
   const prevItem = idx > 0 ? items[idx - 1] : null;
   const capFull = (p.caption_final || p.caption || '') + (p.hashtags ? '\n\n' + p.hashtags : '');
@@ -2252,6 +2288,7 @@ async function viewTodayReview(itemId) {
   const [bcls, blabel] = itemBadge(it);
   const hasSource = checks.some((l) => l.querySelector('input').value === 'source');
   const toChecks = () => { const c = document.querySelector('.checks'); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); const i = c.querySelector('input'); if (i) i.focus({ preventScroll: true }); } };
+  const tickNote = h('p', { class: 'notice warn', role: 'alert', hidden: true }, 'Tick this once you have compared it. Not sure? Press Skip: the draft waits in Saved posts.');
   const capHead = h('h2', {}, 'Caption (as it will be posted)');
   const flash = flashLine();
   setView(
@@ -2267,33 +2304,25 @@ async function viewTodayReview(itemId) {
       h('div', { class: 'review-side' },
         h('h1', { class: 'review-title' }, p.title),
         h('p', {}, h('span', { class: 'badge ' + bcls }, blabel), it.label ? h('span', { class: 'small' }, ' · ' + it.label) : null),
-        familyOnly ? h('div', { class: 'notice warn hold-box review-hold', role: 'status' }, h('strong', { class: 'hold-title' }, 'Needs family review'),
-          h('p', {}, h('strong', {}, 'This post cannot be posted yet. '), heldWhy),
-          h('p', { class: 'small' }, 'You do not need to do anything. It will not be approved until the family has checked it.')) : null,
-        it.fresh && !familyOnly ? h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, 'Approved before, but it needs a fresh look. '),
+        todo ? h('div', { class: 'notice warn hold-box review-hold', role: 'status' }, h('strong', { class: 'hold-title' }, 'Not finished yet'),
+          h('p', {}, todo.reason),
+          h('a', { class: 'btn primary', href: '#/finish/' + p.id }, todo.action + ' →')) : null,
+        it.fresh && !todo ? h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, 'Approved before, but it needs a fresh look. '),
           ({ missing: 'The saved picture is not on this computer.', changed: 'The saved picture was changed after it was checked.',
             stale_contacts: 'Our company contact details changed after it was checked.', needs_recheck: 'It was made before the current contact footer.' })[it.fresh]
             || 'Its saved picture can no longer be used.', ' Keep it to approve it again with a new picture; Skip leaves it waiting.') : null,
-        h('div', { class: 'review-actions' + (ready || familyOnly ? ' single' : '') },
+        h('div', { class: 'review-actions' + (ready || todo ? ' single' : '') },
           keepBtn,
-          ready || familyOnly ? null : h('button', { class: 'btn', onclick: skip }, 'Skip')),
-        checks.length && !ready && !familyOnly ? h('div', { class: 'check-hint' },
-          h('p', {}, hasSource ? 'Family will check the source unless you verify it. You can leave it to them.'
-            : 'Family will check this unless you tick it. You can leave it to them.'),
-          h('div', { class: 'row' },
-            hasSource && src.url ? h('a', { class: 'btn small', href: src.url, target: '_blank', rel: 'noopener' }, 'Check source ↗') : null,
-            h('button', { class: 'btn small', onclick: toChecks }, hasSource ? 'Review source check ↓' : 'Review the check ↓'))) : null,
+          ready || todo ? null : h('button', { class: 'btn', onclick: skip }, 'Skip')),
         h('div', { class: 'row review-nav' },
           prevItem ? h('a', { class: 'btn small', href: '#/today/review/' + prevItem.id }, '← Back') : null,
           h('button', { class: 'btn small', onclick: undo }, '↶ Undo')),
         ready ? h('p', { class: 'notice ok' }, 'This post is approved. Its pictures are ready in “Posts ready”.') : null,
         it.note ? h('p', { class: 'notice warn' }, it.note) : null,
-        !familyOnly && info.needs_date ? h('p', { class: 'notice info' }, 'The family needs to confirm the date of this news story. You can keep it: it will wait for them.') : null,
-        checks.length && !ready && !familyOnly ? h('div', { class: 'card checks' },
-          h('strong', {}, hasSource ? 'Family will check the source unless you verify it' : 'Family will check this unless you tick it'),
+        checks.length && !ready && !todo ? h('div', { class: 'card checks' },
+          h('strong', {}, hasSource ? 'Compare with the source' : 'Before you keep it'),
           src.url ? h('p', {}, h('a', { class: 'btn small', href: src.url, target: '_blank', rel: 'noopener' }, `Open the article (${src.publisher || 'source'}) ↗`)) : null,
-          h('p', { class: 'small' }, 'You can leave it to them. Opening the article does not count as checking: tick only what you have compared yourself. Your other posts are not held up.'),
-          checks) : null,
+          checks, tickNote) : null,
         capHead,
         capBox,
         capFull.length > capShort.length ? h('button', { class: 'btn small', onclick: (e) => { capBox.textContent = capFull; e.target.remove(); } }, 'Show the full caption') : null,
@@ -2307,16 +2336,14 @@ async function viewTodaySummary() {
   const b = st.batch;
   if (!b) { location.hash = '#/'; return; }
   const c = todayCounts(b);
-  // the same set the server approves: kept drafts, and Ready posts kept again after they needed a fresh look
-  const open = b.items.filter((it) => !it.decision && !it.held && !isDone(it));
-  const kept = b.items.filter((it) => it.decision === 'keep' && it.post && !isDone(it) && !it.changed && !it.held);
-  const elig = kept.filter((it) => it.eligible);
-  const fam = kept.filter((it) => !it.eligible);
-  const heldItems = b.items.filter((it) => it.held);
-  const skipped = b.items.filter((it) => it.decision === 'skip');
+  // the same set the server approves: kept, checked drafts, and Ready posts kept again after they needed a fresh look
+  const items = todayItems(b);
+  const open = items.filter((it) => !isDone(it) && (!it.decision || needsTick(it)));
+  const elig = items.filter((it) => it.decision === 'keep' && it.eligible && it.post && !isDone(it) && !it.changed);
+  const skipped = items.filter((it) => it.decision === 'skip');
   const ack = h('input', { type: 'checkbox', id: 'ack' });
-  const label = elig.length ? `✓ Approve ${elig.length} post${elig.length === 1 ? '' : 's'}` : (fam.length ? `Send ${fam.length} to the family (nothing is approved)` : 'Nothing to approve');
-  const go = h('button', { class: 'btn gold huge', disabled: (!kept.length) || null }, label);
+  const label = elig.length ? `✓ Approve ${elig.length} post${elig.length === 1 ? '' : 's'}` : 'Nothing to approve';
+  const go = h('button', { class: 'btn gold huge', disabled: (!elig.length) || null }, label);
   const out = h('div', { 'aria-live': 'polite' });
   go.onclick = async () => {
     if (!ack.checked) { out.replaceChildren(h('p', { class: 'notice warn', role: 'alert' }, 'Tick the box above first. Nothing has been approved.')); ack.focus({ preventScroll: true }); return; }
@@ -2325,7 +2352,7 @@ async function viewTodaySummary() {
     try {
       // exactly what this page shows, in the versions shown: anything that changed since is not approved
       const r = await POST('/api/today/approve', { acknowledged: true,
-        items: kept.map((it) => ({ id: it.id, token: it.ack_token, eligible: !!it.eligible })) });
+        items: elig.map((it) => ({ id: it.id, token: it.ack_token, eligible: !!it.eligible })) });
       const res = r.batch.result || {};
       if ((res.failed || []).length) toast(`${res.failed.length} post(s) could not be finished. You can try again.`, 6000);
       location.hash = '#/today/ready';
@@ -2333,25 +2360,20 @@ async function viewTodaySummary() {
   };
   const strip = (list, why) => h('div', { class: 'strip' }, list.map((it) => h('a', { class: 'strip-item', href: '#/today/review/' + it.id },
     h('img', { src: itemThumb(it), alt: '' }), h('span', {}, it.title), why ? h('span', { class: 'small' }, why(it)) : null)));
-  const ackText = elig.length
-    ? h('span', {}, h('strong', {}, `I have looked at every post and slide being approved (${elig.length}):`),
-      h('ul', { class: 'ack-points' }, (b.ack_points || []).map((t) => h('li', {}, t))))
-    : h('span', {}, `I have looked at these ${fam.length} post${fam.length === 1 ? '' : 's'}. None will be approved now; the family checks them first.`);
-  const counts = [elig.length ? `${elig.length} to approve` : '', fam.length ? `${fam.length} kept for the family` : '',
-    heldItems.length ? `${heldItems.length} awaiting family review` : '', open.length ? `${open.length} not looked at yet` : '',
+  const ackText = h('span', {}, h('strong', {}, `I have looked at every post and slide being approved (${elig.length}):`),
+    h('ul', { class: 'ack-points' }, (b.ack_points || []).map((t) => h('li', {}, t))));
+  const counts = [elig.length ? `${elig.length} to approve` : '', open.length ? `${open.length} still to review` : '',
     c.ready ? `${c.ready} already ready` : ''].filter(Boolean).join(' · ');
   setView(
     backLink('#/', 'Today'),
     h('h1', {}, 'Ready to approve'),
     flashLine(),
     counts ? h('p', { class: 'counts', role: 'status' }, counts) : null,
-    kept.length ? h('div', { class: 'card approve-box' },
+    elig.length ? h('div', { class: 'card approve-box' },
       h('label', { class: 'check-line' }, ack, ackText),
-      go, out) : h('p', { class: 'notice info' }, 'You have not kept any posts yet.'),
-    open.length ? h('p', { class: 'notice warn' }, `${open.length} post${open.length === 1 ? '' : 's'} not looked at yet. `, h('a', { href: '#/today/review/' + open[0].id }, 'Look at them')) : null,
+      go, out) : h('p', { class: 'notice info' }, 'There is nothing to approve yet.'),
+    open.length ? h('p', { class: 'notice warn' }, `${open.length} post${open.length === 1 ? '' : 's'} still to review. `, h('a', { href: '#/today/review/' + open[0].id }, 'Look at them')) : null,
     elig.length ? [h('h2', {}, `Will be approved (${elig.length})`), strip(elig)] : null,
-    fam.length ? [h('h2', {}, `Will wait for the family (${fam.length})`), h('p', { class: 'small' }, 'Not approved: these need a check only the family can do. They do not hold up the others.'), strip(fam, (it) => it.family_reason || '')] : null,
-    heldItems.length ? [h('h2', {}, `Awaiting family review (${heldItems.length})`), h('p', { class: 'small' }, 'Not approved and not counted above.'), strip(heldItems, (it) => it.held || '')] : null,
     skipped.length ? [h('h2', {}, `Skipped (${skipped.length})`), h('p', { class: 'small' }, 'Tap one to change your mind.'), strip(skipped)] : null,
     c.ready ? h('p', {}, h('a', { href: '#/today/ready' }, `${c.ready} post${c.ready === 1 ? ' is' : 's are'} already ready →`)) : null);
 }
@@ -2361,11 +2383,9 @@ async function viewTodayReady() {
   const b = st.batch;
   if (!b) { location.hash = '#/'; return; }
   const ready = b.items.filter((it) => isDone(it) && it.post.status === 'ready');
-  const fam = b.items.filter((it) => it.outcome === 'family' && !it.held);
-  const heldItems = b.items.filter((it) => it.held && !isDone(it));
-  const failed = b.items.filter((it) => it.outcome === 'failed');
-  const changed = b.items.filter((it) => it.outcome === 'changed');
-  const stale = b.items.filter((it) => it.post && it.post.status === 'ready' && it.fresh);
+  const failed = b.items.filter((it) => it.outcome === 'failed' && !it.incomplete);
+  const changed = b.items.filter((it) => it.outcome === 'changed' && !it.incomplete);
+  const stale = b.items.filter((it) => it.post && it.post.status === 'ready' && it.fresh && !it.incomplete);
   const card = (it, k) => {
     const p = it.post;
     const n = it.slides > 1 ? it.slides : 1;
@@ -2394,9 +2414,7 @@ async function viewTodayReady() {
     ready.length ? h('div', { class: 'row', style: { marginTop: '14px' } },
       h('a', { class: 'btn', href: 'https://business.facebook.com/', target: '_blank', rel: 'noopener' }, 'Open Meta Business Suite ↗'),
       h('span', { class: 'small' }, NOT_POSTED)) : null,
-    fam.length || heldItems.length ? [h('h2', {}, `Awaiting family review (${fam.length + heldItems.length})`),
-      h('p', { class: 'small' }, 'Not approved and nothing to download yet.'),
-      h('ul', {}, fam.concat(heldItems).map((it) => h('li', {}, h('strong', {}, it.title), ': ', it.note || it.held || '')))] : null,
+    unfinishedLine(b),
     h('p', { class: 'small' }, 'After posting, open the post in Saved posts and press “Mark as posted”.'));
 }
 
@@ -2407,7 +2425,7 @@ function viewMore() {
     h('div', { class: 'home-actions' },
       link('#/help', '❓', 'How to use the app', 'Step-by-step help with the same words as the buttons'),
       link('#/settings', '⚙️', 'Settings', 'Company details, logo, WhatsApp, phone connection, backups'),
-      link('#/family', '🧰', 'Family tools', 'Checks for held posts, the editor, properties, enquiries and more')));
+      link('#/family', '🧰', 'Family tools', 'The editor, properties, enquiries and more')));
 }
 
 async function viewFamily() {
@@ -2415,10 +2433,8 @@ async function viewFamily() {
   const tool = (href, ico, text) => h('a', { class: 'btn tool', href }, h('span', { 'aria-hidden': 'true' }, ico), ' ', text);
   setView(backLink('#/more', 'Help & settings'), h('h1', {}, 'Family tools'),
     h('p', { class: 'small' }, 'Everything that is not part of the daily job lives here.'),
-    h('h2', {}, `Waiting for a family check (${held.posts.length})`),
-    held.posts.length ? h('div', { class: 'strip' }, held.posts.map((p) => h('a', { class: 'strip-item', href: '#/family/check/' + p.id },
-      h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v}`, alt: '' }), h('span', {}, p.title), h('span', { class: 'small' }, p.reason || ''))))
-      : h('p', { class: 'small' }, 'Nothing is waiting.'),
+    held.posts.length ? [h('h2', {}, `To finish (${held.posts.length})`), h('div', { class: 'strip' }, held.posts.map((p) => h('a', { class: 'strip-item', href: '#/finish/' + p.id },
+      h('img', { src: `/api/posts/${p.id}/thumb?v=${p.thumb_v}`, alt: '' }), h('span', {}, p.title), h('span', { class: 'small' }, p.action))))] : null,
     h('h2', {}, 'Make and change posts'),
     h('div', { class: 'tools' },
       tool('#/suggest', '✨', 'Four ideas (the old idea screen)'),
@@ -2435,62 +2451,63 @@ async function viewFamily() {
     h('p', { class: 'small' }, 'To change a post’s words, colours, photos or template: open it in Saved posts and press Edit. To make a short video: open a Ready post in Saved posts.'));
 }
 
-async function viewFamilyCheck(pid) {
-  const p = await GET('/api/posts/' + pid);
-  const cl = await GET(`/api/posts/${pid}/checklist`);
+// The one place to finish a held post: its words, its own checks and the material to compare them with.
+// Anyone who has done the checks can press the button. Checking never approves: the post returns to Today.
+async function viewFinish(pid) {
+  let [p, cl] = await Promise.all([GET('/api/posts/' + pid), GET(`/api/posts/${pid}/checklist`)]);
+  const isDev = p.kind === 'developer' || (p.composition || {}).layout === 'developer';
+  const back = isDev ? ['#/developer', 'Developer deals'] : ['#/posts', 'Saved posts'];
+  if (!p.hold) { location.hash = '#/post/' + pid; return; }
+  markTab(back[0]);
   const general = new Set(['contacts', 'spelling', 'logo', 'images', 'whatsapp', 'permit_needed', 'all_slides']);
   const boxes = cl.items.filter((i) => !general.has(i.id)).map((i) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: i.id }), h('span', {}, i.text)));
-  const reason = (p.review && p.review.needs_family && p.review.needs_family.reason) || '';
+  const editHref = (isDev ? '#/developer/' : '#/edit/') + pid;
   const out = h('div', { 'aria-live': 'polite' });
-  const save = async () => {
-    const chosen = boxes.map((l) => l.querySelector('input')).filter((i) => i.checked).map((i) => i.value);
-    try {
-      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]) });
-      await POST('/api/today/add/' + pid);
-      toast('Checked ✓ It is back in Today.');
-      location.hash = '#/';
-    } catch (e) { out.replaceChildren(errorBox(e)); }
+  const caption = p.status === 'posted' ? null : h('textarea', { id: 'finish-caption', rows: 6, class: 'caption-edit' });
+  if (caption) caption.value = p.caption || '';
+  const dateInp = cl.needs_date ? h('input', { type: 'date', max: todayISO(), id: 'finish-date' }) : null;
+  // problems in the picture itself; problems in the caption are fixed in the box on this page
+  const problems = (cl.problems || []).filter((x) => !/^The (caption|news date)/.test(x));
+  const saveWords = async () => {
+    if (!caption || caption.value.trim() === (p.caption || '').trim()) return;
+    if (!caption.value.trim()) throw new ApiError('The caption cannot be empty.');
+    p = await PUT('/api/posts/' + pid, { caption: caption.value.trim(), version: p.version });
   };
-  const isDev = p.kind === 'developer';
-  setView(backLink('#/family', 'Family tools'), h('h1', {}, 'Family check: ' + (p.title || 'post')), flashLine(),
-    reason ? h('p', { class: 'notice warn' }, reason) : null,
-    cl.problems && cl.problems.length ? h('div', { class: 'notice bad' }, h('strong', {}, 'The app found a problem to fix first: '), cl.problems[0],
-      h('div', { class: 'row' }, h('a', { class: 'btn small', href: (isDev ? '#/developer/' : '#/edit/') + pid }, 'Open the editor to fix it'))) : null,
-    h('div', { class: 'grid2' },
-      h('div', {}, h('img', { src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: 'Poster', class: 'review-img' }),
-        isDev && p.source && p.source.asset_id ? h('details', {}, h('summary', {}, 'Compare with the original developer file'),
-          h('img', { src: `/api/developer/${p.source.asset_id}/original?w=900`, alt: 'Original developer file', class: 'review-img' })) : null),
-      h('div', {},
-        h('p', {}, 'Tick each check you have done yourself. When everything is ticked, the post goes back to Today for approval.'),
-        isDev ? h('p', { class: 'small' }, 'Developer material: make sure no agent names, agent phone numbers or agent QR codes remain, broker-only lines are removed, the offer is current (not expired or undated “last day” wording), and the permit QR is the right one. Use the editor to cover or crop; never change prices, discount wording or the developer’s name.') : null,
-        boxes.length ? boxes : h('p', { class: 'small' }, 'No extra checks are needed for this post.'),
-        h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: save }, 'Checked – send back to Today'),
-          h('a', { class: 'btn', href: (isDev ? '#/developer/' : '#/edit/') + pid }, 'Open the editor')),
-        out,
-        captionEditor(p))));
-}
-
-// Family-only: replace the caption (e.g. a [placeholder]) with the existing save path. Saving
-// changes the post, so any earlier family check no longer counts and the ticks are needed again.
-function captionEditor(p) {
-  if (p.status !== 'draft') return h('div', {}, h('h2', {}, 'Caption'), h('div', { class: 'caption-box' }, (p.caption || '') + '\n\n' + (p.hashtags || '')));
-  const ta = h('textarea', { id: 'fam-caption', rows: 6, 'aria-label': 'Caption', class: 'caption-edit' });
-  ta.value = p.caption || '';
-  const note = h('p', { class: 'small', 'aria-live': 'polite' });
-  const btn = h('button', { class: 'btn', onclick: async () => {
-    const text = ta.value.trim();
-    if (!text) { note.className = 'notice warn'; note.textContent = 'The caption cannot be empty. Nothing was saved.'; return; }
-    btn.disabled = true;
+  const say = (text) => { out.replaceChildren(h('p', { class: 'notice warn', role: 'alert' }, text)); };
+  const done = h('button', { class: 'btn primary big-btn', onclick: async () => {
+    const chosen = boxes.map((l) => l.querySelector('input')).filter((i) => i.checked).map((i) => i.value);
+    if (chosen.length < boxes.length) { say('Tick each check once you have done it. Not sure? Press “Finish later”.'); return; }
+    if (dateInp && !dateInp.value) { say('Enter the date from the article.'); dateInp.focus(); return; }
+    done.disabled = true;
     try {
-      await PUT('/api/posts/' + p.id, { caption: text, version: p.version });
-      sessionStorage.setItem('gep_flash', '✓ Caption saved. Tick the checks again, then send it back to Today.');
-      route();
-    } catch (e) { btn.disabled = false; note.className = 'notice bad'; note.textContent = (e && e.message) || 'The caption was not saved.'; }
-  } }, 'Save caption');
-  return h('div', {}, h('h2', {}, 'Caption'),
-    h('p', { class: 'small' }, 'Write the words for this post. Do not add our phone number or the reply word: the app adds how to reach us when the post is approved.'),
-    ta, h('div', { class: 'row' }, btn), note,
-    p.hashtags ? h('p', { class: 'small' }, p.hashtags) : null);
+      await saveWords();
+      await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]), version: p.version, confirmed_date: dateInp ? dateInp.value : null });
+      await POST('/api/today/add/' + pid);
+      toast('Checked ✓ It is in Today for review.');
+      location.hash = '#/';
+    } catch (e) { done.disabled = false; out.replaceChildren(errorBox(e)); }
+  } }, '✓ Checked – put it in Today');
+  const later = h('button', { class: 'btn', onclick: async () => {
+    try { await saveWords(); toast('Draft saved.'); location.hash = back[0]; } catch (e) { out.replaceChildren(errorBox(e)); }
+  } }, 'Finish later');
+  const original = isDev && (p.source || {}).asset_id;
+  setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'),
+    h('p', { class: 'notice warn', role: 'status' }, h('strong', {}, p.hold.action + '. '), p.hold.reason),
+    problems.length ? h('div', { class: 'notice bad' }, h('strong', {}, 'Fix this first: '), problems[0],
+      h('div', { class: 'row' }, h('a', { class: 'btn small', href: editHref }, 'Open the editor'))) : null,
+    h('div', { class: 'grid2 finish' },
+      h('div', {},
+        h('figure', {}, h('img', { src: `/api/posts/${pid}/preview?w=720&v=${p.thumb_v}`, alt: 'Our poster', class: 'review-img' }), h('figcaption', { class: 'small' }, 'Our poster')),
+        original ? h('figure', {}, h('img', { src: `/api/developer/${original}/original?w=900`, alt: 'Original developer file', class: 'review-img' }), h('figcaption', { class: 'small' }, 'The developer’s original (private, never posted)')) : null,
+        !isDev && p.source ? sourceBox(p.source.url || p.source.stories ? p.source : null, null) : null),
+      h('div', {},
+        caption ? h('label', { class: 'field' }, 'Caption', h('span', { class: 'hint' }, 'Do not add our phone number: the app adds how to reach us.'), caption) : null,
+        dateInp ? h('label', { class: 'field' }, 'Article date (from the source)', dateInp) : null,
+        boxes,
+        out,
+        h('div', { class: 'review-actions' }, done, later),
+        h('p', { class: 'small' }, h('a', { href: editHref }, isDev ? 'Cover or crop part of the flyer' : 'Change the poster in the editor'),
+          isDev && p.status === 'draft' ? [' · ', h('a', { href: '#/developer', onclick: async (e) => { e.preventDefault(); await DEL('/api/posts/' + pid); toast('Moved to Deleted posts.'); location.hash = '#/developer'; } }, 'Remove this deal')] : null))));
 }
 
 // boot

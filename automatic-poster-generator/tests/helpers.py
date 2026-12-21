@@ -105,6 +105,16 @@ def qr_matrix(data: str) -> list[list[bool]]:
     return [list(row) for row in q.get_matrix()]
 
 
+def check_deal(client, pid, **extra):
+    """What one person does on the finish screen: every tick, for the version shown, and when the offer ends."""
+    from app import db, posts
+    from app.content.checks import checklist_for
+    p = posts.get(pid)
+    body = {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"],
+            "offer_end": {"choice": "none"}} | extra
+    return client.post(f"/api/family/confirm/{pid}", json=body)
+
+
 # ------------------------------------------------------------- Today demo batch (synthetic)
 HASHTAGS = ["#DubaiRealEstate", "#GoldenEraProperties"]
 

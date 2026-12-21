@@ -404,3 +404,8 @@ ul.plain { list-style: none; padding: 0; } ul.plain li { padding: 6px 0; border-
 .review > *, .review-side > *, .grid2 > * { min-width: 0; }
 .ack-points { font-size: .9rem; line-height: 1.3; }
 @media (max-width: 760px) { .approve-box { padding: 10px 12px; gap: 8px; } .approve-box .check-line { padding: 4px 0; } }
+
+/* finishing a held post (1B) */
+.copy-refused { color: var(--bad); font-weight: 600; }
+.finish figure { margin: 0 0 14px; }
+.unfinished-line { margin-top: 14px; }

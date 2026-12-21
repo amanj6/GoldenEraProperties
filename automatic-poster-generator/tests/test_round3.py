@@ -135,7 +135,7 @@ def test_listing_ideas_and_permit_qr_blocks_approval(client):
     p = client.put(f"/api/posts/{p['id']}", json={"composition": comp, "caption": cap, "version": p["version"]}).json()
     cl = client.get(f"/api/posts/{p['id']}/checklist").json()
     assert cl["problems"] == []
-    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]]})
+    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
     assert r.status_code == 200 and "Message us “MARINA”" in r.json()["caption"]
 
 

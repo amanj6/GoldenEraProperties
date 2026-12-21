@@ -10,7 +10,7 @@ imageio_ffmpeg = pytest.importorskip("imageio_ffmpeg")
 
 def _approve(client, pid):
     items = [i["id"] for i in client.get(f"/api/posts/{pid}/checklist").json()["items"]]
-    assert client.post(f"/api/posts/{pid}/approve", json={"checked": items}).status_code == 200
+    assert client.post(f"/api/posts/{pid}/approve", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]}).status_code == 200
 
 
 def test_video_needs_check_then_is_1080x1920(client):

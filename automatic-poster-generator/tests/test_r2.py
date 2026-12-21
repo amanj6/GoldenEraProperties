@@ -16,7 +16,7 @@ from PIL import Image
 from app import backup, config, db, enquiries, posts, suggest
 from app.content import library, photos
 from app.render import engine
-from tests.helpers import carousel_comp, comp_for, flyer
+from tests.helpers import check_deal, carousel_comp, comp_for, flyer
 
 
 # ------------------------------------------------------------------ helpers
@@ -33,7 +33,7 @@ def make(client, comp, caption="Our words.", kind="create", title="Test post", *
 
 def approve(client, pid) -> dict:
     cl = client.get(f"/api/posts/{pid}/checklist").json()
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]]})
+    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{pid}").json()["version"]})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -285,7 +285,7 @@ def test_posted_legacy_post_downloads_exact_bytes_and_cannot_be_reapproved(clien
     for name in ("render", "render_all", "render_slide"):
         monkeypatch.setattr(engine, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError("redrawn")))
     assert slides_of(download(client, p["id"])) == want
-    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": []})
+    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
     assert r.status_code == 400 and "already posted" in r.json()["detail"]
     assert slides_of(download(client, p["id"])) == want
 
@@ -342,6 +342,7 @@ def test_missing_or_changed_saved_picture_is_held_without_redrawing(client, monk
 def test_developer_post_keeps_its_saved_picture_when_the_upload_is_gone(client, monkeypatch):
     aid = client.post("/api/developer/upload", files={"file": ("f.jpg", flyer(1080), "image/jpeg")}).json()["asset"]["id"]
     p = client.post("/api/developer/create", json={"source_asset": aid, "project_name": "Sample Towers"}).json()
+    assert check_deal(client, p["id"]).status_code == 200
     p = approve(client, p["id"])
     want = download(client, p["id"]).content
     draft = client.post("/api/developer/create", json={"source_asset": aid, "project_name": "Sample Towers"}).json()
@@ -469,7 +470,7 @@ def test_ed_mortgage_neighbourhood_is_held_with_a_clear_reason(client):
     p = make(client, comp, title=t["headline"])
     cl = client.get(f"/api/posts/{p['id']}/checklist").json()
     assert any("Allow time for valuation" in x for x in cl["problems"])
-    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]]})
+    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
     assert r.status_code == 400 and "Allow time for valuation" in r.json()["detail"]
 
 

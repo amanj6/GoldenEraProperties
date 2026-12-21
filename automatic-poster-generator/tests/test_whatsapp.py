@@ -45,7 +45,7 @@ def make(client, comp, caption="Our words.\n#dubai") -> dict:
 
 def approve(client, pid) -> dict:
     cl = client.get(f"/api/posts/{pid}/checklist").json()
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]]})
+    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{pid}").json()["version"]})
     assert r.status_code == 200, r.text
     return r.json()
 

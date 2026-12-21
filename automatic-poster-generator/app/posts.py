@@ -14,6 +14,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import config, db, storage
+from .content import claims
 from .content.checks import checklist_for
 from .render import engine
 
@@ -26,6 +27,23 @@ class Conflict(Exception):
 
 class NotReady(Exception):
     pass
+
+
+class Refused(ValueError):
+    """A request tried to set something only the app itself may record."""
+
+
+# What the app records about checks, approval and saved files. Never accepted from a request.
+_APP_REVIEW_KEYS = {"needs_family", "checked", "checked_at", "statement", "export_files", "export_origin",
+                    "render_version", "render_inputs", "contacts", "previous_exports", "video", "approved_via",
+                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item"}
+_PATCHABLE_REVIEW = {"confirmed_date"}
+
+
+def client_review(review) -> dict:
+    """The review notes a request may bring to a new post, without anything that grants clearance."""
+    return {k: v for k, v in (review if isinstance(review, dict) else {}).items()
+            if k not in _APP_REVIEW_KEYS and not k.startswith(("family_", "offer_", "claims_"))}
 
 
 def _hashtags_str(h) -> str:
@@ -91,7 +109,8 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             _refuse_trial(fields["composition"])
         if "hashtags" in fields:
             fields["hashtags"] = _hashtags_str(fields["hashtags"])
-        content_changed = any(k in fields for k in ("composition", "caption", "hashtags", "title"))
+        content_changed = any(k in fields for k in ("composition", "caption", "hashtags", "title")) or \
+            ("source" in fields and fields["source"] != p["source"])
         if content_changed and p["status"] == "ready":
             fields["status"] = "draft"   # edits after checking need a fresh check
             review = dict(p["review"] or {})
@@ -99,6 +118,8 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             review.pop("checked_at", None)
             fields["review"] = review
         if "review_patch" in data:
+            if set(data["review_patch"] or {}) - _PATCHABLE_REVIEW:
+                raise Refused("That can only be recorded by doing the check in the app.")
             review = dict(fields.get("review") or p["review"] or {})
             review.update(data["review_patch"] or {})
             fields["review"] = review
@@ -289,6 +310,7 @@ BRANDING_PROBLEMS = {
                          "footer is incomplete.",
     "footer_too_long": "A company contact in Settings is too long for the contact footer. Shorten it in Settings.",
     "missing_source": "The developer picture is missing. Please upload it again.",
+    "qr_missing": "The permit QR image is missing. Please add it again.",
 }
 
 
@@ -321,7 +343,8 @@ def checklist(pid: str) -> dict:
 BLOCKER_CODES = {"missing_background": "missing_image", "missing_source": "missing_image",
                  "logo_placeholder": "logo_placeholder", "footer_incomplete": "contacts",
                  "footer_too_long": "contacts", "truncated": "truncated", "content_dropped": "content_dropped",
-                 "content_omitted": "content_omitted", "trial_background": "trial_background"}
+                 "content_omitted": "content_omitted", "trial_background": "trial_background",
+                 "qr_missing": "qr_missing"}
 ADVICE_CODES = ("small_text", "long_headline", "low_res")
 MIN_SLIDES, MAX_SLIDES = 2, 20       # Instagram's limits for a swipe post
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
@@ -388,7 +411,7 @@ def validate_rendered(p: dict, settings: dict, images: list, info: dict) -> dict
             msg = BRANDING_PROBLEMS.get(w["code"]) or w["message"]
             if w["code"] in BLOCKER_CODES:
                 add(blockers, BLOCKER_CODES[w["code"]], (f"Slide {i}: " if slide and w["code"] in
-                    ("truncated", "content_omitted", "content_dropped", "missing_background") else "") + msg, slide)
+                    ("truncated", "content_omitted", "content_dropped", "missing_background", "qr_missing") else "") + msg, slide)
             elif w["code"] in ADVICE_CODES:
                 add(advice, w["code"], (f"Slide {i}: " if slide else "") + w["message"], slide)
         if not developer and inf.get("own_words_drawn", 1) == 0:
@@ -601,10 +624,127 @@ def final_caption(post: dict, settings: dict | None = None) -> str:
     return with_photo_credit(out, comp)
 
 
-def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> dict:
+# ------------------------------------------------------------- clearance (Milestone 1B)
+# One rule for every way a post can reach a customer. It reads only stored data (nothing is drawn),
+# and is asked again each time, so an old page, a retry or a copied address cannot get round it.
+
+STALE_PAGE = "This post has changed since this page was opened. Open it again and look at the latest version."
+
+
+def _own_words(p: dict) -> str:
+    """The caption without the lines the app adds itself (reply word, WhatsApp, ORN, photo credits)."""
+    s = db.get_settings()
+    app_orn = str((p.get("review") or {}).get("approved_orn") or "")
+    lines = [ln for ln in (p.get("caption") or "").split("\n")
+             if not _app_line(ln, s) and not (app_orn and ln == f"RERA ORN {app_orn}")]
+    return _CREDIT_RE.sub("", "\n".join(lines)).strip()
+
+
+def clearance_fp(p: dict) -> str:
+    """Identifies exactly what a person checked: the public words, the artwork (slides, permit QR)
+    and the supporting material. App-made caption lines and planning notes do not count."""
+    src = {k: v for k, v in (p.get("source") or {}).items() if k not in ("retrieved", "published_display")}
+    blob = json.dumps([p.get("id"), p.get("kind"), p.get("title"), (p.get("hashtags") or "").strip(),
+                       p.get("composition"), _own_words(p), src], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:24]
+
+
+def cleared(p: dict) -> bool:
+    """A person did this post's specific checks, for exactly this content."""
+    r = p.get("review") or {}
+    return bool(r.get("family_checked")) and r.get("family_cfp") == clearance_fp(p)
+
+
+def _hold(code: str, reason: str, action: str) -> dict:
+    return {"code": code, "reason": reason, "action": action}
+
+
+DEV_REASON = ("The app cannot read the flyer. Please compare it with the original: agent names, phone numbers or QR "
+              "codes, broker-only lines, prices, offer dates and permission.")
+DEV_AGAIN = "This deal’s finished picture can no longer be used. Check the deal again to make a new one."
+
+
+def clearance_hold(p: dict | None) -> dict | None:
+    """Why this unposted post may not be approved or released now ({code, reason, action}), or None."""
+    if not p or p.get("status") not in ("draft", "ready"):
+        return None
+    if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
+        return _hold("deal", DEV_REASON, "Check price and contacts")
+    return None
+
+
+def unfinished(p: dict | None) -> dict | None:
+    """What a draft still needs before anyone can review it for posting, or None."""
+    h = clearance_hold(p)
+    if h or not p or p.get("status") != "draft":
+        return h
+    if not (p.get("caption") or "").strip():
+        return _hold("words", "The caption is empty.", "Finish the words")
+    if _PLACEHOLDER.search(p.get("caption") or "") or any(_PLACEHOLDER.search(v) for v in _text_values(p.get("composition") or {})):
+        return _hold("words", "Some words still have a [placeholder] to replace.", "Finish the words")
+    r = p.get("review") or {}
+    if r.get("needs_date") and not r.get("confirmed_date"):
+        return _hold("date", "The date of the news story is unknown. Add it from the article.", "Add the date")
+    return None
+
+
+def release_token(p: dict) -> str:
+    """Identifies the approved content on a page, so a copy or download from an old page is noticed.
+    Planning a day or writing a note does not change it."""
+    blob = json.dumps([clearance_fp(p), p.get("caption"), p.get("hashtags"), p.get("export_file"),
+                       (p.get("review") or {}).get("export_files")], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
+
+
+def check_release(p: dict | None, token: str | None = None) -> None:
+    """Raise unless this exact approved content may be given to a customer at this moment."""
+    if not p or p["status"] not in ("ready", "posted"):
+        raise NotReady("This post is not approved. Finish its checks and approve it first.")
+    if token is not None and token != release_token(p):
+        raise Conflict(STALE_PAGE)
+    h = clearance_hold(p)
+    if h:
+        raise NotReady(h["reason"] + " Nothing was copied or saved.")
+
+
+def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str:
+    """The caption to paste, checked at the moment of copying."""
+    p = get(pid)
+    if draft and p and p["status"] == "draft":
+        h = clearance_hold(p)
+        if h:
+            raise NotReady(h["reason"])
+    elif p and p["status"] == "posted":
+        check_release(p, token or "")
+    else:
+        if not p or p["status"] != "ready" or not token:
+            raise Conflict(STALE_PAGE)
+        _ready_export(pid, token)
+    return (p.get("caption") or "") + (f"\n\n{p['hashtags']}" if p.get("hashtags") else "")
+
+
+def approve(pid: str, checked: list[str], confirmed_date: str | None = None, version: int | None = None) -> dict:
+    """Approve one post. With version, only if the post is still the one that was on the screen."""
+    with db._lock:
+        return _approve(pid, checked, confirmed_date, version)
+
+
+def same_version(p: dict, version) -> bool:
+    try:
+        return int(version) == int(p["version"])
+    except (TypeError, ValueError):
+        return False
+
+
+def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: int | None) -> dict:
     p = get(pid)
     if not p:
         raise KeyError(pid)
+    if version is not None and not same_version(p, version):
+        raise Conflict(STALE_PAGE)
+    h = clearance_hold(p)
+    if h:
+        raise NotReady(h["reason"])
     if p["status"] == "posted":
         raise NotReady("This post was already posted, so its picture is kept exactly as it was. "
                        "To change it, make a copy (Saved posts → Duplicate).")
@@ -635,6 +775,7 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
     review["export_files"] = _file_hashes(export_file)
     review["render_inputs"] = render_inputs_key(p)
     review["contacts"] = contact_fingerprint(db.get_settings())
+    review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
     review.pop("video", None)                     # a video belongs to one approved export
     db.update("posts", "id", pid, {"review": review, "status": "ready",
                                    "export_file": export_file, "updated_at": db.now_iso(),
@@ -802,12 +943,13 @@ def export_state(p: dict, verify: bool = False) -> tuple[str | None, str | None]
     return "current", None
 
 
-def _ready_export(pid: str) -> Path:
+def _ready_export(pid: str, token: str | None = None) -> Path:
     """The saved, checked file(s). Never redrawn: a missing, changed or pre-footer file is
     reported instead, so what is downloaded is always exactly what was checked."""
     p = get(pid)
     if not p or p["status"] not in ("ready", "posted") or not p.get("export_file"):
         raise NotReady("Please complete 'Check before posting' first.")
+    check_release(p, token)
     state, note = export_state(p, verify=True)
     if state != "current":
         raise NotReady(note)
@@ -818,9 +960,9 @@ def slide_files(pid: str) -> list[Path]:
     return _export_images(_ready_export(pid))
 
 
-def export_bytes(pid: str) -> tuple[bytes, str, str]:
+def export_bytes(pid: str, token: str | None = None) -> tuple[bytes, str, str]:
     """The poster image, or for a swipe post a zip of all the slides."""
-    path = _ready_export(pid)
+    path = _ready_export(pid, token)
     if path.is_dir():
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
@@ -831,8 +973,8 @@ def export_bytes(pid: str) -> tuple[bytes, str, str]:
     return path.read_bytes(), path.name, mime
 
 
-def slide_bytes(pid: str, n: int) -> tuple[bytes, str, str]:
-    base = _ready_export(pid)
+def slide_bytes(pid: str, n: int, token: str | None = None) -> tuple[bytes, str, str]:
+    base = _ready_export(pid, token)
     files = _export_images(base)
     if not 1 <= n <= len(files):
         raise KeyError(n)
@@ -865,12 +1007,13 @@ def video_path(pid: str) -> Path:
     return config.data_path("exports", f"video_{pid}_{key}.mp4" if key else f"video_{pid}.mp4")
 
 
-def current_video(pid: str) -> Path:
+def current_video(pid: str, token: str | None = None) -> Path:
     """The video that belongs to the post's checked export. Raises NotReady (with a plain
     reason) when it must not be offered, FileNotFoundError when none has been made."""
     p = get(pid)
     if not p or p["status"] not in ("ready", "posted"):
         raise NotReady("Please complete 'Check before posting' first.")
+    check_release(p, token)
     if p["status"] == "ready":
         state, note = export_state(p, verify=True)
         if state != "current":
@@ -897,12 +1040,12 @@ def has_video(p: dict) -> bool:
         return False
 
 
-def make_video(pid: str) -> Path:
+def make_video(pid: str, token: str | None = None) -> Path:
     """Short 9:16 video (for Reels / Stories) of a checked post, tied to its checked export."""
     p = get(pid)
     if p and p["status"] == "posted":
         raise NotReady(VIDEO_POSTED_NOTE)
-    _ready_export(pid)
+    _ready_export(pid, token)
     p = get(pid)
     review = dict(p.get("review") or {})
     if review.get("render_inputs") != render_inputs_key(p):
@@ -926,10 +1069,15 @@ def downloads_dir() -> Path:
     return Path.home() / "Downloads" / "Golden Era"
 
 
-def save_to_downloads(pid: str) -> Path:
+def save_to_downloads(pid: str, token: str | None = None) -> Path:
     """Copy the checked post (slides, caption and video if made) into the laptop's
     Downloads folder, so Meta Business Suite can pick the files directly."""
-    base = _ready_export(pid)
+    with db._lock:                   # the pictures and the caption always belong to the same approval
+        return _save_to_downloads(pid, token)
+
+
+def _save_to_downloads(pid: str, token: str | None) -> Path:
+    base = _ready_export(pid, token)
     files = _export_images(base)
     p = get(pid)
     folder = downloads_dir() / (base.stem if base.is_file() else base.name)
@@ -946,11 +1094,17 @@ def save_to_downloads(pid: str) -> Path:
     return folder
 
 
-def mark_posted(pid: str, posted_date: str | None) -> dict:
+def mark_posted(pid: str, posted_date: str | None, token: str | None = None) -> dict:
+    with db._lock:
+        return _mark_posted(pid, posted_date, token)
+
+
+def _mark_posted(pid: str, posted_date: str | None, token: str | None) -> dict:
     p = get(pid)
     d = posted_date or date.today().isoformat()
     if p["status"] not in ("ready", "posted"):
         raise NotReady("Please complete 'Check before posting' before marking as posted.")
+    check_release(p, token)
     if needs_recheck(p):
         raise NotReady(LEGACY_NOTE)
     if p["status"] == "ready" and config.PHONE_MODE:
