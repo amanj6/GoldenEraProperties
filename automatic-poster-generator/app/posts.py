@@ -394,6 +394,9 @@ def validate_rendered(p: dict, settings: dict, images: list, info: dict) -> dict
         add(blockers, "placeholder", "The caption still contains a [placeholder]. Replace it with your own words.")
     if any(_PLACEHOLDER.search(v) for v in _text_values(comp)):
         add(blockers, "placeholder", "The poster still contains a [placeholder]. Replace it with your own words or figures.")
+    words = wording_hold(p)
+    if words:
+        add(blockers, words["code"], words["reason"])
     if review.get("needs_date") and not review.get("confirmed_date"):
         problems.append("The news date is unknown. Enter the article's date (from the source) below.")
     first = (comp.get("slides") or [comp])[0]
@@ -644,7 +647,7 @@ def clearance_fp(p: dict) -> str:
     """Identifies exactly what a person checked: the public words, the artwork (slides, permit QR)
     and the supporting material. App-made caption lines and planning notes do not count."""
     src = {k: v for k, v in (p.get("source") or {}).items() if k not in ("retrieved", "published_display")}
-    blob = json.dumps([p.get("id"), p.get("kind"), p.get("title"), (p.get("hashtags") or "").strip(),
+    blob = json.dumps([p.get("id"), p.get("kind"), p.get("title"), _hashtags_str(p.get("hashtags")).strip(),
                        p.get("composition"), _own_words(p), src], sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 
@@ -661,15 +664,52 @@ def _hold(code: str, reason: str, action: str) -> dict:
 
 DEV_REASON = ("The app cannot read the flyer. Please compare it with the original: agent names, phone numbers or QR "
               "codes, broker-only lines, prices, offer dates and permission.")
+PROMISE_REASON = "{where}: “{text}” reads as a no-risk promise. No investment is without risk, so please change these words."
+SUPPORT_REASON = "{where}: “{text}” needs a source to compare it with. Add the source, or take the claim out."
+FIGURES_REASON = "{where}: “{text}” has not been compared with its source for this version. Please check it."
 DEV_AGAIN = "This deal’s finished picture can no longer be used. Check the deal again to make a new one."
+
+
+def support(p: dict) -> dict | None:
+    """The material a person can compare this post's claims with, or None. A tick never replaces it."""
+    src = p.get("source") or {}
+    if claims.is_developer(p):
+        a = db.one("SELECT * FROM assets WHERE id=?", (src.get("asset_id") or (p.get("composition") or {}).get("source_asset") or "",))
+        return {"kind": "original", "asset_id": a["id"]} if a and storage.asset_path(a).is_file() else None
+    for s in [src] + list(src.get("stories") or []):
+        if re.match(r"https?://[^\s/]+\.[^\s/]+", str((s or {}).get("url") or "").strip(), re.I):
+            return {"kind": "link", "url": s["url"].strip()}
+    parent = get(src["from_post"]) if src.get("from_post") else None
+    return support(parent) if parent and claims.is_developer(parent) else None
+
+
+def wording_hold(p: dict) -> dict | None:
+    """Words that may not go out as they are: a no-risk promise, or a claim with nothing to compare it with."""
+    found = claims.find(p)
+    if found["promises"]:
+        return _hold("promise", PROMISE_REASON.format(**found["promises"][0]), "Fix the wording")
+    if found["compare"] and not support(p):
+        return _hold("source", SUPPORT_REASON.format(**found["compare"][0]), "Add source")
+    return None
 
 
 def clearance_hold(p: dict | None) -> dict | None:
     """Why this unposted post may not be approved or released now ({code, reason, action}), or None."""
     if not p or p.get("status") not in ("draft", "ready"):
         return None
+    h = wording_hold(p)
+    fp = clearance_fp(p)
+    compared = (p.get("review") or {}).get("claims_cfp") == fp
+    if h and h["code"] == "source" and p["status"] == "ready" and (compared or cleared(p)):
+        h = None                       # compared before approval; losing the file later does not undo that
     if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
-        return _hold("deal", DEV_REASON, "Check price and contacts")
+        return h or _hold("deal", DEV_REASON, "Check price and contacts")
+    if h:
+        return h
+    if p["status"] == "ready" and not claims.is_developer(p):
+        found = claims.find(p)["compare"]
+        if found and not compared:
+            return _hold("figures", FIGURES_REASON.format(**found[0]), "Check the figures")
     return None
 
 
@@ -775,6 +815,8 @@ def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: 
     review["export_files"] = _file_hashes(export_file)
     review["render_inputs"] = render_inputs_key(p)
     review["contacts"] = contact_fingerprint(db.get_settings())
+    if claims.find(p)["compare"]:
+        review["claims_cfp"] = clearance_fp(p)    # a person compared these claims with their source just now
     review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
     review.pop("video", None)                     # a video belongs to one approved export
     db.update("posts", "id", pid, {"review": review, "status": "ready",

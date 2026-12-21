@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
+from .content import claims
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
@@ -426,6 +427,7 @@ def _post_out(p: dict) -> dict:
     p["hold"] = today.hold(p)
     p["family_hold"] = (p["hold"] or {}).get("reason")
     p["release_token"] = posts.release_token(p)
+    p["claims"], p["support"] = claims.find(p), posts.support(p)
     return p
 
 

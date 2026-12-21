@@ -388,7 +388,7 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
         text = i["text"]
         if i["id"] == "source":
             text = ("I opened the source: the headline, figures and dates match it, and older figures are "
-                    "described as history.")
+                    "described as history." + checks.to_compare(p))
         specific.append({"id": i["id"], "text": text})
     review = p.get("review") or {}
     held = family_hold(p)
@@ -399,7 +399,7 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
             "post": dict(_post_view(p), source=p.get("source") or {}, category=p.get("category"),
                          caption_final=posts.final_caption(p) if p["status"] == "draft" else (p.get("caption") or ""),
                          slides=len((p.get("composition") or {}).get("slides") or [])),
-            "specific": specific, "family_only": bool(items[idx]["incomplete"]), "held": held,
+            "specific": specific, "claims": claims.find(p)["compare"], "family_only": bool(items[idx]["incomplete"]), "held": held,
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}
 
 

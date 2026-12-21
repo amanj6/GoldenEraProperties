@@ -2322,7 +2322,7 @@ async function viewTodayReview(itemId) {
         checks.length && !ready && !todo ? h('div', { class: 'card checks' },
           h('strong', {}, hasSource ? 'Compare with the source' : 'Before you keep it'),
           src.url ? h('p', {}, h('a', { class: 'btn small', href: src.url, target: '_blank', rel: 'noopener' }, `Open the article (${src.publisher || 'source'}) ↗`)) : null,
-          checks, tickNote) : null,
+          claimNotes(info.claims), checks, tickNote) : null,
         capHead,
         capBox,
         capFull.length > capShort.length ? h('button', { class: 'btn small', onclick: (e) => { capBox.textContent = capFull; e.target.remove(); } }, 'Show the full caption') : null,
@@ -2451,6 +2451,12 @@ async function viewFamily() {
     h('p', { class: 'small' }, 'To change a post’s words, colours, photos or template: open it in Saved posts and press Edit. To make a short video: open a Ready post in Saved posts.'));
 }
 
+// What the app noticed about a figure (a lost “up to”, an old period), shown where the person compares it.
+function claimNotes(list) {
+  const notes = (list || []).flatMap((c) => (c.notes || []).map((n) => `${c.where}: ${n}`));
+  return notes.length ? h('ul', { class: 'claim-notes' }, notes.map((n) => h('li', {}, n))) : null;
+}
+
 // The one place to finish a held post: its words, its own checks and the material to compare them with.
 // Anyone who has done the checks can press the button. Checking never approves: the post returns to Today.
 async function viewFinish(pid) {
@@ -2467,11 +2473,25 @@ async function viewFinish(pid) {
   if (caption) caption.value = p.caption || '';
   const dateInp = cl.needs_date ? h('input', { type: 'date', max: todayISO(), id: 'finish-date' }) : null;
   // problems in the picture itself; problems in the caption are fixed in the box on this page
-  const problems = (cl.problems || []).filter((x) => !/^The (caption|news date)/.test(x));
+  const problems = (cl.problems || []).filter((x) => !/^(The (caption|news date)|Caption:)/.test(x) && x !== p.hold.reason);
+  const addSource = p.hold.code === 'source' && !isDev;
+  const link = addSource ? h('input', { type: 'url', id: 'finish-source', placeholder: 'https://…', value: (p.source || {}).url || '' }) : null;
+  const from = addSource ? h('input', { type: 'text', placeholder: 'e.g. Dubai Land Department', value: (p.source || {}).publisher || '' }) : null;
+  const claimWords = (q) => ((q.claims || {}).compare || []).map((c) => c.where + c.text);
+  // Saves what was typed. Returns false when the new words hold a claim that was not on this page to compare.
   const saveWords = async () => {
-    if (!caption || caption.value.trim() === (p.caption || '').trim()) return;
-    if (!caption.value.trim()) throw new ApiError('The caption cannot be empty.');
-    p = await PUT('/api/posts/' + pid, { caption: caption.value.trim(), version: p.version });
+    const change = {};
+    if (caption && caption.value.trim() !== (p.caption || '').trim()) {
+      if (!caption.value.trim()) throw new ApiError('The caption cannot be empty.');
+      change.caption = caption.value.trim();
+    }
+    if (link && link.value.trim() && link.value.trim() !== (p.source || {}).url) {
+      change.source = Object.assign({}, p.source, { url: link.value.trim(), publisher: from.value.trim() || 'Source' });
+    }
+    if (!Object.keys(change).length) return true;
+    const seen = new Set(claimWords(p));
+    p = await PUT('/api/posts/' + pid, { ...change, version: p.version });
+    return claimWords(p).every((c) => seen.has(c));
   };
   const say = (text) => { out.replaceChildren(h('p', { class: 'notice warn', role: 'alert' }, text)); };
   const done = h('button', { class: 'btn primary big-btn', onclick: async () => {
@@ -2480,7 +2500,10 @@ async function viewFinish(pid) {
     if (dateInp && !dateInp.value) { say('Enter the date from the article.'); dateInp.focus(); return; }
     done.disabled = true;
     try {
-      await saveWords();
+      if (!await saveWords()) {
+        sessionStorage.setItem('gep_flash', 'Words saved. They include a figure or an offer: compare it, then tick the checks.');
+        route(); return;
+      }
       await POST('/api/family/confirm/' + pid, { checked: chosen.concat([...general]), version: p.version, confirmed_date: dateInp ? dateInp.value : null });
       await POST('/api/today/add/' + pid);
       toast('Checked ✓ It is in Today for review.');
@@ -2491,8 +2514,9 @@ async function viewFinish(pid) {
     try { await saveWords(); toast('Draft saved.'); location.hash = back[0]; } catch (e) { out.replaceChildren(errorBox(e)); }
   } }, 'Finish later');
   const original = isDev && (p.source || {}).asset_id;
-  setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'),
-    h('p', { class: 'notice warn', role: 'status' }, h('strong', {}, p.hold.action + '. '), p.hold.reason),
+  setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), flashLine(),
+    h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, p.hold.action + '. '), p.hold.reason,
+      p.hold.code === 'promise' && !p.hold.reason.startsWith('Caption:') ? h('div', { class: 'row' }, h('a', { class: 'btn small', href: editHref }, 'Open the editor')) : null),
     problems.length ? h('div', { class: 'notice bad' }, h('strong', {}, 'Fix this first: '), problems[0],
       h('div', { class: 'row' }, h('a', { class: 'btn small', href: editHref }, 'Open the editor'))) : null,
     h('div', { class: 'grid2 finish' },
@@ -2502,7 +2526,9 @@ async function viewFinish(pid) {
         !isDev && p.source ? sourceBox(p.source.url || p.source.stories ? p.source : null, null) : null),
       h('div', {},
         caption ? h('label', { class: 'field' }, 'Caption', h('span', { class: 'hint' }, 'Do not add our phone number: the app adds how to reach us.'), caption) : null,
+        link ? [h('label', { class: 'field' }, 'Link to the source', link), h('label', { class: 'field' }, 'Who published it', from)] : null,
         dateInp ? h('label', { class: 'field' }, 'Article date (from the source)', dateInp) : null,
+        claimNotes((p.claims || {}).compare),
         boxes,
         out,
         h('div', { class: 'review-actions' }, done, later),

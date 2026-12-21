@@ -428,7 +428,7 @@ def test_reply_word_older_than_400_posts_is_still_found(client):
 
 def test_ambiguous_reply_word_is_saved_without_a_post(client):
     a = ready(client, comp_for("editorial"), title="A")
-    b = ready(client, comp_for("insight"), title="B")
+    b = ready(client, comp_for("editorial", palette="ivory_ink"), title="B")
     legacy(b["id"], cta_code=a["review"]["cta_code"])                       # a copy from before R2
     client.post(f"/api/posts/{a['id']}/posted", json={"date": "2026-12-01"})
     e = client.post("/api/enquiries", json={"channel": "dm", "who": "tenant", "code": a["review"]["cta_code"]}).json()

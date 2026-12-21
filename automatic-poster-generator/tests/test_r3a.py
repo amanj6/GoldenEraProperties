@@ -14,8 +14,8 @@ from app.render import engine
 from tests.helpers import check_deal, carousel_comp, comp_for, flyer
 
 
-def make(client, comp, caption="Clear words for the caption.", kind="create", title="R3A") -> dict:
-    r = client.post("/api/posts", json={"kind": kind, "title": title, "composition": comp, "caption": caption})
+def make(client, comp, caption="Clear words for the caption.", kind="create", title="R3A", **extra) -> dict:
+    r = client.post("/api/posts", json={"kind": kind, "title": title, "composition": comp, "caption": caption} | extra)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -248,7 +248,8 @@ def test_library_posts_are_not_held(client):
         for lay in (t["layouts"] or ["editorial"])[:2]:
             comp = suggest.base_comp(lay, "navy_gold", "skyline_dusk", 7, suggest.topic_text(t))
             ims, info = engine.render_all(comp, s)
-            v = posts.validate_rendered({"composition": comp, "caption": "Words.", "review": {}}, s, ims, info)
+            v = posts.validate_rendered({"composition": comp, "caption": "Words.", "review": {},
+                                          "source": t.get("source")}, s, ims, info)
             held += [(t["id"], lay, b["code"]) for b in v["blockers"]]
     for c in carousels.CAROUSELS.values():
         comp = suggest.base_comp("cover", "navy_gold", "skyline_dusk", 7, {})
@@ -333,6 +334,9 @@ HELD_SAMPLES = [("neighbourhood", "body"), ("services", "body"), ("team", "body"
                 ("listing", "cta"), ("bigword", "body"), ("cover", "body")]
 
 
+SOURCE = {"publisher": "Example News", "url": "https://example.test/report"}   # the sample text states a yield
+
+
 def _sample(client, layout):
     extra = {}
     if layout == "listing":
@@ -345,7 +349,7 @@ def _sample(client, layout):
 @pytest.mark.parametrize("layout,field", HELD_SAMPLES)
 def test_original_full_sample_is_held(client, layout, field):
     db.set_settings({"orn": "12345"})
-    p = make(client, _sample(client, layout))
+    p = make(client, _sample(client, layout), source=SOURCE)
     cl = assert_held(client, p["id"], "content_omitted")
     assert cl["evidence"]["slides"][0]["omitted"] == [field]
     assert engine.FIELD_NAMES[field] in cl["blockers"][0]["message"]
@@ -356,6 +360,6 @@ def test_reduced_sample_is_approved(client, layout, field):
     db.set_settings({"orn": "12345"})
     comp = _sample(client, layout)
     comp["text"] = {k: v for k, v in comp["text"].items() if k != field}
-    p = make(client, comp)
+    p = make(client, comp, source=SOURCE)
     assert checklist(client, p["id"])["blockers"] == []
     assert approve(client, p["id"]).status_code == 200

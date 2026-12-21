@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import db, trust
 from .content import photos as photo_lib
+from .content import claims
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS
 from .content.library import CATEGORY_NAMES, TOPICS
 from .news import drafts
@@ -124,7 +125,8 @@ def news_idea(item: dict, picker: _Picker, rng: random.Random) -> dict:
                    "published_display": drafts.fmt_date(item.get("published_at")),
                    "retrieved": item.get("retrieved_at"), "title": item["title"],
                    "period": (d["figure"] or {}).get("period"), "date_known": bool(item.get("published_at")),
-                   "summary": item.get("summary", "")},
+                   "summary": item.get("summary", ""),
+                   "figures": claims.figures(f"{item['title']}. {item.get('summary') or ''}")},
         "review": review, "figure_extracted": d["figure"], "composition": comp, "caption": cap, "hashtags": tags,
         "news_id": item["id"], "topic_id": None, "art": None,
     }
