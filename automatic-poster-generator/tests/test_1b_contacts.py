@@ -165,6 +165,30 @@ def test_try_again_after_a_failure_does_not_use_changed_contacts(wa, monkeypatch
     refused_then_looked_at_again(wa, pid, item)
 
 
+@pytest.mark.parametrize("before,after", [(WA_OLD, WA_NEW), (WA_OLD, ""), ("", WA_NEW)])
+def test_today_renewed_caption_matches_copy_after_whatsapp_change(client, before, after):
+    """Show the new contact destination when reviewing an out-of-date Ready post."""
+    whatsapp(client, before)
+    pid = ordinary(client)
+    item = add(client, pid)
+    assert keep(client, item).status_code == 200
+    assert approve_shown(client).json()["batch"]["result"]["approved"] == [item]
+    whatsapp(client, after)
+    assert download(client, pid) == 400
+    info = client.post(f"/api/today/items/{item}/open").json()
+    assert info["item"]["fresh"] == "stale_contacts"
+    preview = info["post"]["caption_final"]
+    assert "wa.me/971500000000" not in preview
+    assert ("wa.me/971500000111" in preview) == bool(after)
+    result = client.post(f"/api/today/items/{item}/decide",
+                         json={"decision": "keep", "review_token": info["review_token"], "seen_all": True})
+    assert result.status_code == 200
+    assert approve_shown(client).json()["batch"]["result"]["approved"] == [item]
+    token = posts.release_token(posts.get(pid))
+    copied = client.get(f"/api/posts/{pid}/caption?token={token}")
+    assert copied.status_code == 200 and copied.json()["text"] == preview
+
+
 @pytest.mark.parametrize("what", CHANGES)
 def test_a_ready_post_kept_again_is_held_when_contacts_change_once_more(wa, what):
     pid = ordinary(wa)

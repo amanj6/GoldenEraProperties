@@ -423,7 +423,9 @@ def review_info(b: dict, it: dict, p: dict) -> dict:
     shown = [v["id"] for v in items if not v["incomplete"] or v["id"] == it["id"]]
     return {"item": items[idx], "review_token": review_token(p), "position": shown.index(it["id"]) + 1, "total": len(shown),
             "post": dict(_post_view(p), source=p.get("source") or {}, category=p.get("category"),
-                         caption_final=posts.final_caption(p) if p["status"] == "draft" else (p.get("caption") or ""),
+                         caption_final=(posts.final_caption(p, s)
+                                        if p["status"] == "draft" or (p["status"] == "ready" and items[idx]["fresh"])
+                                        else (p.get("caption") or "")),
                          slides=len((p.get("composition") or {}).get("slides") or [])),
             "specific": specific, "claims": claims.find(p)["compare"], "family_only": bool(items[idx]["incomplete"]), "held": held,
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date"))}

@@ -11,15 +11,15 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   was squash-merged into `main` at `7345401` (20 Dec 2026).
 - **1A Stage B1 (offline live readiness, mock-only) is merged:** [PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14)
   was squash-merged into `main` at `fea9480`.
-- **Milestone 1B (marketing safeguards) is on local branch `poster-1b-safeguards`** (from
+- **Milestone 1B (marketing safeguards) is complete on `poster-1b-safeguards`** (from
   `fea9480`): exact-content approval, claims and sources, offer expiry, a simpler Today, and a
-  focused closeout, in **draft** [PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15).
+  focused closeout, in [PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15).
   `1a8fec0` corrects four defects found by the independent review; the final correction after it binds
-  approval to the contact details that were seen (section 14). Nothing is merged.
+  approval to the contact details that were seen (section 14). Independent review passed; on 22 Dec 2026 the
+  owner authorised its squash merge into `main` once the final checks passed (confirm with `git log main`).
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** independent review of PR #15, then separate decisions on (a)
-  marking it ready and merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
+- **Next permission needed:** separate decisions on (a) the family trial, (b) any further milestone, (c) B2 (blocked: section 9; needs its own
   explicit approval), (d) any live spend.
 
 ## 2. Original product vision
@@ -76,7 +76,7 @@ portrait plus supported square formats. Code layout and environment variables: R
   lives in ignored `.local/`. No worktrees, sibling copies or nested repositories.
 - **Observed 20 Dec 2026 (1A start):** `origin/main` at `c193c32` (PR #12 merge) contains PR #11
   merge `619a5b3`. Stage A was merged as `7345401` (PR #13) and B1 as `fea9480` (PR #14).
-  1B work is on local branch `poster-1b-safeguards`, created from `fea9480`. Verify the base before any new branch.
+  1B was built on `poster-1b-safeguards`, created from `fea9480` (PR #15). Verify the base before any new branch.
 - Other people's uncommitted work exists in the checkout (contract generator edits, an untracked
   contract test, `Milestone0-evidence.zip`). Leave it alone.
 - Claude Code sessions: start every marketing session in `automatic-poster-generator/` so
@@ -92,7 +92,7 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 0C (same PR) | [Lovable feasibility desk note](0C-feasibility.md); no account, migration or deployment. | Desk study, prices unverified |
 | 1A Stage A mocks ([PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13), squash `7345401`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
 | 1A Stage B1 readiness ([PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), squash `fea9480`) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
-| 1B marketing safeguards (branch `poster-1b-safeguards`, from `fea9480`, draft PR #15, not merged) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections 669 passed; with the final contact correction 748 tests, 0 failed (237 new in `tests/test_1b_*.py`; 41 of 55 correction cases fail on `974b59d` and 68 of 79 contact cases on `1a8fec0`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
+| 1B marketing safeguards ([PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15), from `fea9480`) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections 669 passed; with the final contact corrections **751 tests, 0 failed** (240 new in `tests/test_1b_*.py`; 41 of 55 correction cases fail on `974b59d` and 68 of 79 contact cases on `1a8fec0`, all 3 caption preview cases on `e343c53`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -287,7 +287,7 @@ count); [Round 3 plan](ROUND3_RESEARCH_AND_PLAN.md) still assumes free-only. Sec
 |---|---|
 | 0 | Essential reliability, simplified interface, feasibility. **Merged.** |
 | 1A | Optional OpenAI integration, spending controls, Batch, recovery, local fallback. **Stage A (PR #13) and B1 offline readiness (PR #14) merged; B2 blocked.** Any live pilot needs separate permission. |
-| 1B | Essential factual verification and source safeguards; unsupported claims stay out of production. **Built on `poster-1b-safeguards`, awaiting review.** |
+| 1B | Essential factual verification and source safeguards; unsupported claims stay out of production. **Built and reviewed (PR #15).** |
 | 2 | Developer-deal intake and preparation first (proposed 2A/2B), then professional AI-assisted poster design, imagery and stronger calls to action (2C). See "Developer deals" below. |
 | 3 | Automated Dubai news and project research, six daily posts, rolling advance preparation, broader verification. Scheduling begins here. |
 | 4 | Hosted access and shared family use (Lovable subject to reassessment). |
@@ -385,8 +385,16 @@ normalised identity (`posts.contacts_token`, from the existing `contact_fingerpr
 seen, the approval page, Try again and the individual check screen (ordinary posts and deals), enforced by the
 server. The same details written another way, other settings and Posted history are unaffected.
 
-Next decision for the owner: independent review of PR #15, then whether to mark it ready and merge.
-The family trial (section 9) and B2 remain separate decisions.
+The independent review of `e343c53` passed, with one last defect fixed from the reviewer's patch: a Ready post
+reviewed again after the WhatsApp number changed showed its old stored caption in Today, while approval wrote
+the new number. Today now shows the caption that will be approved; current Ready and Posted posts still show
+their stored one.
+
+Known test-only issue: `test_b1_two_different_approved_requests_racing_leave_exactly_one_open` (1A) once
+deadlocked inside the SQLite library (one thread opening, one closing). Rerun it if a suite stalls there.
+
+Milestone 1B is closed. Next decision for the owner: whether and when to run the family trial.
+B2 and any new milestone remain separate decisions.
 Sessions in this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·
