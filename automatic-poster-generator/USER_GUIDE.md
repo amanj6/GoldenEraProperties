@@ -64,9 +64,12 @@ deal** and one picture is checked and approved on a single screen:
   was approved before, until someone checks it again.
 * If the offer has ended, the deal was changed into something else or this screen is switched off, the page
   says so and offers **Add current terms** or **Use the usual steps**, starting again, or removing the deal.
-* An extra post made from a deal waits too while that deal is unfinished or in doubt. Finish the deal first,
-  then check the extra post again.
 * Approving does not post anything. Download the picture, copy the caption and post it in Meta as usual.
+
+An extra post made from a deal ("Interested in …?") follows that deal. If the deal is unfinished, changed, removed
+or has ended, the extra post cannot be approved, copied or saved, even if it was approved before. Finish the deal
+first, then check the extra post again. General guides are not affected. If the developer's original file is missing
+or has changed since it was checked, the deal must be compared again before it can be approved.
 
 When an offer ends, the app stops copying and saving it, even on a page that was already open. To
 use it again, press **Add current terms**, add the developer's new flyer or screenshot, enter the

@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import zipfile
+from functools import lru_cache
 from datetime import date, datetime
 from pathlib import Path
 
@@ -73,9 +74,8 @@ def create(data: dict) -> dict:
         "source": data.get("source") or {}, "created_at": now, "updated_at": now, "version": 1,
     }
     row["review"] = dict(row["review"])
-    parent = claims.parent_deal(row)
-    if parent:
-        row["review"]["from_deal"] = parent["id"]
+    if claims.made_from(row):
+        row["review"]["from_deal"] = claims.made_from(row)[0]
     with db._lock:                       # the reply word is chosen and saved in one step
         row["review"].setdefault("cta_code", new_cta_code(row))
         db.insert("posts", row)
@@ -120,6 +120,9 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             review.pop("checked", None)
             review.pop("checked_at", None)
             fields["review"] = review
+        link = claims.made_from(p) or claims.made_from(p | fields)
+        if link and not (p["review"] or {}).get("from_deal"):        # an edit never cuts a post loose from its deal
+            fields["review"] = dict(fields.get("review") or p["review"] or {}, from_deal=link[0])
         if "review_patch" in data:
             if set(data["review_patch"] or {}) - _PATCHABLE_REVIEW:
                 raise Refused("That can only be recorded by doing the check in the app.")
@@ -666,11 +669,9 @@ def clearance_fp(p: dict) -> str:
     deal = claims.deal_of(p)
     if deal:
         parts.append({"deal": {k: deal.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}})
-    parent = claims.parent_deal(p)
-    if parent:                # made from a one-picture deal: what was established there, and when it was last checked
-        d = claims.deal_of(parent)
-        parts.append({"from_deal": [d.get(k) for k in ("asset_id", "sha256", "project", "developer")]
-                      + [(parent.get("review") or {}).get("family_checked_at")]})
+    for i in claims.made_from(p):       # which check of its deal this post relied on
+        d = (get(i) or {}).get("review") or {}
+        parts.append({"from_deal": [i, d.get("family_cfp"), d.get("family_checked_at")]})
     blob = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 
@@ -867,23 +868,64 @@ def deal_original(d: dict, full: bool = True) -> bool:
 
 
 PARENT_COMPARE = "Compare this post with the deal it was made from, then tick the checks."
+PARENT_OPEN = ("The deal this post was made from is not finished, was changed, or someone was not sure about it. "
+               "Finish that deal first, then check this post.")
+PARENT_GONE = "The deal this post was made from was removed, so this post cannot be used. Remove it too."
+PARENT_ENDED = "The offer behind this post has ended. Finish that deal with the current terms, or start a new one, first."
+MATERIAL = "The developer’s original is missing or has changed since it was checked. Compare it again."
 
 
-def parent_hold(p: dict) -> dict | None:
-    """A post made from a one-picture deal waits while that deal is unfinished or in doubt."""
-    q = claims.parent_deal(p)
-    if not q or q.get("status") == "posted" or (not deal_hold(q) and cleared(q)):
-        return None
-    if q.get("deleted"):
-        return _hold("parent", "The deal this post was made from was removed before it was finished. Remove this post too.", "See why")
-    return _hold("parent", "The deal this post was made from is not finished, or someone was not sure about it. "
-                 "Finish that deal first, then check this post.", "See why") | {"deal": q["id"]}
+def parent_hold(p: dict, ended_ok: bool = False, seen: tuple = ()) -> dict | None:
+    """A post that promotes a deal may be used only while that deal itself is checked, unchanged and current."""
+    for i in claims.made_from(p):
+        q = get(i)
+        if not q or q.get("deleted") or i in seen:
+            return _hold("parent", PARENT_GONE, "See why")
+        if not claims.is_offer(q):
+            continue
+        if offers.ended(_end(q)):
+            if ended_ok:
+                continue
+            return _hold("parent", PARENT_ENDED, "See why") | {"deal": i}
+        if q["status"] != "posted" and (clearance_hold(q, ended_ok, seen=(*seen, p.get("id"))) or
+                                        (claims.is_developer(q) and not cleared(q))):
+            return _hold("parent", PARENT_OPEN, "See why") | {"deal": i}
+    return None
 
 
-def deal_files(p: dict) -> bool:
-    """Is the original behind this post, or behind the deal it was made from, still exactly the one it started with?"""
-    q = claims.parent_deal(p)
-    return all(deal_original(d) for d in (claims.deal_of(p), claims.deal_of(q) if q else None) if d)
+@lru_cache(maxsize=256)
+def _known_hash(path: str, size: int, mtime: int) -> str:
+    return _hash_file(Path(path))
+
+
+def _own_material(p: dict, fresh: bool = False) -> dict:
+    """The developer files behind this post, as exact fingerprints: {asset: [uploaded file, picture shown]}, None
+    for a file that is not there. fresh reads every byte again instead of trusting an unchanged size and time."""
+    out = {}
+    for i in dict.fromkeys([*claims.flyers(p), _end(p).get("terms_asset")]):
+        a = db.one("SELECT * FROM assets WHERE id=?", (i,)) if i else None
+        if i:
+            files = [config.DATA_DIR / "originals" / f"upload_{i}.bin", storage.asset_path(a) if a else None]
+            out[i] = [None if not f or not f.is_file() else _hash_file(f) if fresh else
+                      _known_hash(str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in files]
+    return out
+
+
+def material(p: dict, fresh: bool = False) -> dict:
+    """The same, with the files of the deals this post was made from: what a person compares it with."""
+    out = {}
+    for q in [get(i) for i in claims.made_from(p)] + [p]:
+        out |= _own_material(q, fresh) if q else {}
+    return out
+
+
+def material_ok(p: dict) -> bool:
+    """Is everything here to compare with, and are the deals behind this post still on the files checked there?"""
+    for q in filter(None, (get(i) for i in claims.made_from(p))):
+        was = (q.get("review") or {}).get("family_files")
+        if was and was != _own_material(q, fresh=True):
+            return False
+    return all(None not in files for files in material(p, fresh=True).values())
 
 
 def deal_hold(p: dict, deal: bool = False) -> dict | None:
@@ -904,7 +946,7 @@ def deal_hold(p: dict, deal: bool = False) -> dict | None:
     return None
 
 
-def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False) -> dict | None:
+def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False, seen: tuple = ()) -> dict | None:
     """Why this unposted post may not be approved or released now ({code, reason, action}), or None.
     ended_ok is only for recording that it was posted while the offer was still open."""
     if not p or p.get("status") not in ("draft", "ready"):
@@ -919,13 +961,19 @@ def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False) -
         if not ended_ok:
             return h or offer
         offer = None
-    own = deal_hold(p, deal) or parent_hold(p)
+    own = deal_hold(p, deal)
     if own:
         return h or own
+    parent = parent_hold(p, ended_ok, seen)
+    if parent:                     # its own problem is named first, but the deal has to be finished before it
+        return parent | (h or offer or {}) | {"parent": parent["reason"]}
     if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
         return h or _hold("deal", DEV_REASON, "Check price and contacts")
-    if claims.parent_deal(p) and not cleared(p):          # also after that deal was checked again
+    if claims.made_from(p) and not cleared(p):            # also after that deal was checked again
         return h or offer or _hold("deal", PARENT_COMPARE, "Check this post")
+    if p["status"] == "draft" and (claims.is_developer(p) or claims.made_from(p)) and \
+            (p.get("review") or {}).get("family_files") != material(p):
+        return h or offer or _hold("original", MATERIAL, "Check the original again")
     if h or offer:
         return h or offer
     if p["status"] == "ready" and not claims.is_developer(p):
@@ -1017,8 +1065,8 @@ def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: 
     if p["status"] == "posted":
         raise NotReady("This post was already posted, so its picture is kept exactly as it was. "
                        "To change it, make a copy (Saved posts → Duplicate).")
-    if not deal_files(p):
-        raise NotReady(DEAL_ORIGINAL)
+    if (claims.is_developer(p) or claims.made_from(p)) and (p.get("review") or {}).get("family_files") != material(p, fresh=True):
+        raise NotReady(MATERIAL)
     review = dict(p.get("review") or {})
     if confirmed_date:
         review["confirmed_date"] = confirmed_date

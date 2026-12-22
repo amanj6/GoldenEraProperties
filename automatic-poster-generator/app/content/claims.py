@@ -91,14 +91,11 @@ def deal_of(p: dict) -> dict | None:
     return None
 
 
-def parent_deal(p: dict) -> dict | None:
-    """The one-picture deal this post was made from (a teaser, or a copy of one), or None. The app keeps the
-    link in its own part of the review, so changing the source does not lose it."""
-    for i in dict.fromkeys(((p.get("review") or {}).get("from_deal"), (p.get("source") or {}).get("from_post"))):
-        q = db.one("SELECT * FROM posts WHERE id=?", (i,)) if i and i != p.get("id") else None
-        if q and deal_of(q):
-            return q
-    return None
+def made_from(p: dict) -> list[str]:
+    """The posts this one promotes (a teaser made from a deal, or a copy of one). The app keeps the link in its
+    own part of the review, so changing the source does not lose it. Educational posts have no such link."""
+    ids = (p.get("review") or {}).get("from_deal"), (p.get("source") or {}).get("from_post")
+    return [i for i in dict.fromkeys(ids) if isinstance(i, str) and i and i != p.get("id")]
 
 
 def is_developer(p: dict) -> bool:

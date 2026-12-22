@@ -653,11 +653,9 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
         route = posts.deal_route(p)
         if route == "direct" and not deal:
             raise TodayError(posts.DEAL_ROUTE)
-        made_from = posts.parent_hold(p)
-        if made_from:
-            raise TodayError(made_from["reason"])
-        if not route and not posts.deal_files(p):
-            raise TodayError(posts.DEAL_ORIGINAL)
+        parent = posts.parent_hold(p)
+        if parent:
+            raise TodayError(parent["reason"])
         if p["status"] == "ready" and not hold(p, verify=True):
             raise TodayError("This post is already approved. There is nothing to check.")
         r = dict(p.get("review") or {})
@@ -697,6 +695,11 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
         blockers = posts.validate(pid)["blockers"]
         if blockers:             # ticks never clear a problem the app can see (e.g. a [placeholder])
             raise TodayError("Fix this first, then tick again: " + blockers[0]["message"])
+        if claims.is_developer(p) or claims.made_from(p):       # exactly which files were compared
+            if not posts.material_ok(p):
+                raise TodayError("The developer’s original is missing or was replaced, so there is nothing to compare with. "
+                                 "Start again with the developer’s flyer.")
+            r["family_files"] = posts.material(dict(p, review=r), fresh=True)
         r["family_checked"] = chosen
         r["family_checked_at"] = db.now_iso()
         r["family_cfp"] = posts.clearance_fp(dict(p, review=r))

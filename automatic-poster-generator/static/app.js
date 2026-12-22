@@ -2639,8 +2639,8 @@ async function viewFinish(pid) {
   if (p.deal_route === 'direct') { location.replace('#/deal/' + pid); return; }      // it has its own screen
   if (!p.hold) { location.hash = '#/post/' + pid; return; }
   markTab(back[0]);
-  if (p.hold.code === 'parent') {              // nothing to tick here: the deal it was made from comes first
-    setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), h('div', { class: 'notice warn', role: 'status' }, p.hold.reason),
+  if (p.hold.parent) {              // nothing to tick here: the deal it was made from comes first
+    setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), h('div', { class: 'notice warn', role: 'status' }, p.hold.parent),
       p.hold.deal ? h('p', {}, h('a', { class: 'btn primary big-btn', href: '#/deal/' + p.hold.deal }, 'Open that deal →')) : null,
       h('p', {}, h('a', { class: 'btn', href: '#/post/' + pid }, 'Go to this post')));
     return;
