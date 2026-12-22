@@ -12,6 +12,7 @@ from starlette.requests import Request
 from app import auth, config, db, phone, sync
 from app.content import photos as photo_lib
 from tests.conftest import jpeg_bytes
+from tests.helpers import contacts_seen
 
 
 class Devices:
@@ -279,7 +280,7 @@ def test_post_approved_on_phone_gets_its_own_laptop_picture_after_sync(dev, clie
     dev.as_phone()
     p = posts.get(a["id"])
     st, out = phone_call("POST", f"/api/posts/{a['id']}/approve",
-                         {"checked": [i["id"] for i in checklist_for(p, db.get_settings())]})
+                         {"contacts_token": contacts_seen(), "checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"]})
     assert st == 200 and out["status"] == "ready", out
     dev.as_laptop()
     assert client.get(f"/api/posts/{a['id']}").json()["status"] == "draft"     # not on the laptop yet

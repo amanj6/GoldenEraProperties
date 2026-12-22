@@ -730,7 +730,10 @@ def draw_qr(ctx: Ctx) -> None:
             text_box(ctx, qr["ref"], "sans_b", (ctx.M, ctx.content_bottom - 52, ctx.W - 2 * ctx.M, 40),
                      max_size=26, min_size=20, color=ctx.c("ink"), align="right")
         return
-    im = storage.load_asset_image(qr["asset_id"])
+    try:
+        im = storage.load_asset_image(qr["asset_id"])
+    except Exception:              # the file is there but is not a readable picture
+        im = None
     if im is None:
         ctx.warn("qr_missing", "The permit QR image could not be found. Please upload it again.")
         return

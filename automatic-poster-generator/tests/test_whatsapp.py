@@ -11,7 +11,7 @@ from PIL import Image
 
 from app import db, posts
 from app.render import engine
-from tests.helpers import carousel_comp, comp_for
+from tests.helpers import carousel_comp, comp_for, contacts_seen
 
 A = "+971 50 111 2222"          # stands in for the company WhatsApp number
 A_DIGITS = "971501112222"
@@ -45,7 +45,7 @@ def make(client, comp, caption="Our words.\n#dubai") -> dict:
 
 def approve(client, pid) -> dict:
     cl = client.get(f"/api/posts/{pid}/checklist").json()
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": [i["id"] for i in cl["items"]]})
+    r = client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{pid}").json()["version"]})
     assert r.status_code == 200, r.text
     return r.json()
 

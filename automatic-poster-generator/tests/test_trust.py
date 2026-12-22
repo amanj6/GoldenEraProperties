@@ -5,11 +5,12 @@ import random
 
 from app import db, suggest, trust
 from app.render import engine
+from tests.helpers import contacts_seen
 
 
 def _approve(client, pid, drop=None):
     items = [i["id"] for i in client.get(f"/api/posts/{pid}/checklist").json()["items"] if i["id"] != drop]
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": items})
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
 
 
 def test_add_list_and_validate(client):

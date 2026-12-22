@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from app import db, posts, today
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, azizi_style_flyer, flyer, six_ideas
+from tests.helpers import approve_shown, azizi_style_flyer, check_deal, flyer, opened, six_ideas
 
 
 def _upload(client, data, name="deal.jpg"):
@@ -20,7 +20,7 @@ def _deal(client, data):
 def _approve_all(client):
     for it in client.get("/api/today").json()["batch"]["items"]:
         client.post(f"/api/today/items/{it['id']}/open")
-        client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "seen_all": True})
+        client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it['id']), "seen_all": True})
     return approve_shown(client).json()["batch"]
 
 
@@ -54,9 +54,9 @@ def test_family_check_returns_deal_to_today_and_it_can_be_reused(client):
     posts.update(pid, {"title": "Demo Tower", "caption": "Demo Tower by Sample Developers – ask us for the official "
                                                           "details, current offer terms and payment plan."}, q["version"])
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
-    r = client.post(f"/api/family/confirm/{pid}", json={"checked": [i for i in items if i != "broker_lines"]})
+    r = client.post(f"/api/family/confirm/{pid}", json={"checked": [i for i in items if i != "broker_lines"], "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 400                                 # every specific check is needed
-    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items}).status_code == 200
+    assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     deals = client.get("/api/developer/deals").json()
     assert [d["id"] for d in deals["verified"]] == [pid] and deals["held"] == []
     client.post(f"/api/today/add/{pid}")
@@ -71,7 +71,7 @@ def test_edit_after_family_check_needs_the_family_again(client):
     q = posts.get(pid)
     posts.update(pid, {"caption": "Demo Tower – ask us for details."}, q["version"])
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
-    client.post(f"/api/family/confirm/{pid}", json={"checked": items})
+    client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     q = posts.get(pid)
     posts.update(pid, {"composition": dict(q["composition"], cut_bottom=0.9)}, q["version"])
     deals = client.get("/api/developer/deals").json()
@@ -83,6 +83,7 @@ def test_exact_reupload_of_our_own_finished_poster_is_refused(client):
     pid = p["id"]
     q = posts.get(pid)
     posts.update(pid, {"title": "Demo Tower", "caption": "Demo Tower – ask us for details."}, q["version"])
+    assert check_deal(client, pid).status_code == 200
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
     posts.approve(pid, items)
     data = client.get(f"/api/posts/{pid}/download").content

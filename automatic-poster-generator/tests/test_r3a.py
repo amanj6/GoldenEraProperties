@@ -11,11 +11,11 @@ from PIL import Image
 
 from app import config, db, posts
 from app.render import engine
-from tests.helpers import carousel_comp, comp_for, flyer
+from tests.helpers import carousel_comp, check_deal, comp_for, contacts_seen, flyer
 
 
-def make(client, comp, caption="Clear words for the caption.", kind="create", title="R3A") -> dict:
-    r = client.post("/api/posts", json={"kind": kind, "title": title, "composition": comp, "caption": caption})
+def make(client, comp, caption="Clear words for the caption.", kind="create", title="R3A", **extra) -> dict:
+    r = client.post("/api/posts", json={"kind": kind, "title": title, "composition": comp, "caption": caption} | extra)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -28,7 +28,7 @@ def checklist(client, pid) -> dict:
 
 def approve(client, pid):
     items = [i["id"] for i in checklist(client, pid)["items"]]
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": items})
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
 
 
 def exports() -> set:
@@ -175,9 +175,18 @@ def test_flat_developer_picture_is_held_and_a_real_one_is_not(client):
     Image.new("RGB", (1080, 1080), (30, 40, 60)).save(buf, "PNG")
     blank = client.post("/api/developer/upload", files={"file": ("b.png", buf.getvalue(), "image/png")}).json()["asset"]
     p = client.post("/api/developer/create", json={"source_asset": blank["id"], "project_name": "Test Tower"}).json()
-    assert_held(client, p["id"], "blank")
+    before, cl = exports(), checklist(client, p["id"])
+    hit = [b for b in cl["blockers"] if b["code"] == "blank"]
+    assert hit and hit[0]["message"] in cl["problems"]
+    r = check_deal(client, p["id"])                 # ticks never clear a problem the app can see
+    assert r.status_code == 400 and hit[0]["message"] in r.json()["detail"]
+    assert approve(client, p["id"]).status_code == 400 and posts.get(p["id"])["status"] == "draft"
+    with pytest.raises(posts.NotReady):
+        posts.render_export(p["id"])
+    assert exports() == before                      # nothing partial was saved
     real = client.post("/api/developer/upload", files={"file": ("f.jpg", flyer(1080), "image/jpeg")}).json()["asset"]
     p = client.post("/api/developer/create", json={"source_asset": real["id"], "project_name": "Test Tower"}).json()
+    assert check_deal(client, p["id"]).status_code == 200
     cl = checklist(client, p["id"])
     assert cl["blockers"] == [] and approve(client, p["id"]).status_code == 200
 
@@ -244,7 +253,8 @@ def test_library_posts_are_not_held(client):
         for lay in (t["layouts"] or ["editorial"])[:2]:
             comp = suggest.base_comp(lay, "navy_gold", "skyline_dusk", 7, suggest.topic_text(t))
             ims, info = engine.render_all(comp, s)
-            v = posts.validate_rendered({"composition": comp, "caption": "Words.", "review": {}}, s, ims, info)
+            v = posts.validate_rendered({"composition": comp, "caption": "Words.", "review": {},
+                                          "source": t.get("source")}, s, ims, info)
             held += [(t["id"], lay, b["code"]) for b in v["blockers"]]
     for c in carousels.CAROUSELS.values():
         comp = suggest.base_comp("cover", "navy_gold", "skyline_dusk", 7, {})
@@ -329,6 +339,9 @@ HELD_SAMPLES = [("neighbourhood", "body"), ("services", "body"), ("team", "body"
                 ("listing", "cta"), ("bigword", "body"), ("cover", "body")]
 
 
+SOURCE = {"publisher": "Example News", "url": "https://example.test/report"}   # the sample text states a yield
+
+
 def _sample(client, layout):
     extra = {}
     if layout == "listing":
@@ -341,7 +354,7 @@ def _sample(client, layout):
 @pytest.mark.parametrize("layout,field", HELD_SAMPLES)
 def test_original_full_sample_is_held(client, layout, field):
     db.set_settings({"orn": "12345"})
-    p = make(client, _sample(client, layout))
+    p = make(client, _sample(client, layout), source=SOURCE)
     cl = assert_held(client, p["id"], "content_omitted")
     assert cl["evidence"]["slides"][0]["omitted"] == [field]
     assert engine.FIELD_NAMES[field] in cl["blockers"][0]["message"]
@@ -352,6 +365,6 @@ def test_reduced_sample_is_approved(client, layout, field):
     db.set_settings({"orn": "12345"})
     comp = _sample(client, layout)
     comp["text"] = {k: v for k, v in comp["text"].items() if k != field}
-    p = make(client, comp)
+    p = make(client, comp, source=SOURCE)
     assert checklist(client, p["id"])["blockers"] == []
     assert approve(client, p["id"]).status_code == 200

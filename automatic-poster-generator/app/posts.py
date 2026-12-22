@@ -8,13 +8,14 @@ import json
 import re
 import shutil
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from PIL import Image
 
 from . import config, db, storage
-from .content.checks import checklist_for
+from .content import claims, offers
+from .content.checks import DEVELOPER_CHECKS, checklist_for
 from .render import engine
 
 EDITABLE = {"title", "category", "composition", "caption", "hashtags", "planned_date", "note", "source"}
@@ -26,6 +27,23 @@ class Conflict(Exception):
 
 class NotReady(Exception):
     pass
+
+
+class Refused(ValueError):
+    """A request tried to set something only the app itself may record."""
+
+
+# What the app records about checks, approval and saved files. Never accepted from a request.
+_APP_REVIEW_KEYS = {"needs_family", "checked", "checked_at", "statement", "export_files", "export_origin",
+                    "render_version", "render_inputs", "contacts", "previous_exports", "video", "approved_via",
+                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item"}
+_PATCHABLE_REVIEW = {"confirmed_date"}
+
+
+def client_review(review) -> dict:
+    """The review notes a request may bring to a new post, without anything that grants clearance."""
+    return {k: v for k, v in (review if isinstance(review, dict) else {}).items()
+            if k not in _APP_REVIEW_KEYS and not k.startswith(("family_", "offer_", "claims_"))}
 
 
 def _hashtags_str(h) -> str:
@@ -91,7 +109,8 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             _refuse_trial(fields["composition"])
         if "hashtags" in fields:
             fields["hashtags"] = _hashtags_str(fields["hashtags"])
-        content_changed = any(k in fields for k in ("composition", "caption", "hashtags", "title"))
+        content_changed = any(k in fields for k in ("composition", "caption", "hashtags", "title")) or \
+            ("source" in fields and fields["source"] != p["source"])
         if content_changed and p["status"] == "ready":
             fields["status"] = "draft"   # edits after checking need a fresh check
             review = dict(p["review"] or {})
@@ -99,6 +118,8 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             review.pop("checked_at", None)
             fields["review"] = review
         if "review_patch" in data:
+            if set(data["review_patch"] or {}) - _PATCHABLE_REVIEW:
+                raise Refused("That can only be recorded by doing the check in the app.")
             review = dict(fields.get("review") or p["review"] or {})
             review.update(data["review_patch"] or {})
             fields["review"] = review
@@ -289,6 +310,7 @@ BRANDING_PROBLEMS = {
                          "footer is incomplete.",
     "footer_too_long": "A company contact in Settings is too long for the contact footer. Shorten it in Settings.",
     "missing_source": "The developer picture is missing. Please upload it again.",
+    "qr_missing": "The permit QR image is missing. Please add it again.",
 }
 
 
@@ -310,6 +332,7 @@ def checklist(pid: str) -> dict:
     return {"items": items, "problems": problems, "warnings": info["warnings"], "review": review,
             "slides": len((p.get("composition") or {}).get("slides") or []),
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date")),
+            "contacts_token": contacts_token(s),
             "blockers": v["blockers"], "advice": v["advice"], "evidence": v["evidence"]}
 
 
@@ -321,7 +344,8 @@ def checklist(pid: str) -> dict:
 BLOCKER_CODES = {"missing_background": "missing_image", "missing_source": "missing_image",
                  "logo_placeholder": "logo_placeholder", "footer_incomplete": "contacts",
                  "footer_too_long": "contacts", "truncated": "truncated", "content_dropped": "content_dropped",
-                 "content_omitted": "content_omitted", "trial_background": "trial_background"}
+                 "content_omitted": "content_omitted", "trial_background": "trial_background",
+                 "qr_missing": "qr_missing"}
 ADVICE_CODES = ("small_text", "long_headline", "low_res")
 MIN_SLIDES, MAX_SLIDES = 2, 20       # Instagram's limits for a swipe post
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
@@ -371,6 +395,9 @@ def validate_rendered(p: dict, settings: dict, images: list, info: dict) -> dict
         add(blockers, "placeholder", "The caption still contains a [placeholder]. Replace it with your own words.")
     if any(_PLACEHOLDER.search(v) for v in _text_values(comp)):
         add(blockers, "placeholder", "The poster still contains a [placeholder]. Replace it with your own words or figures.")
+    words = wording_hold(p)
+    if words:
+        add(blockers, words["code"], words["reason"])
     if review.get("needs_date") and not review.get("confirmed_date"):
         problems.append("The news date is unknown. Enter the article's date (from the source) below.")
     first = (comp.get("slides") or [comp])[0]
@@ -388,7 +415,7 @@ def validate_rendered(p: dict, settings: dict, images: list, info: dict) -> dict
             msg = BRANDING_PROBLEMS.get(w["code"]) or w["message"]
             if w["code"] in BLOCKER_CODES:
                 add(blockers, BLOCKER_CODES[w["code"]], (f"Slide {i}: " if slide and w["code"] in
-                    ("truncated", "content_omitted", "content_dropped", "missing_background") else "") + msg, slide)
+                    ("truncated", "content_omitted", "content_dropped", "missing_background", "qr_missing") else "") + msg, slide)
             elif w["code"] in ADVICE_CODES:
                 add(advice, w["code"], (f"Slide {i}: " if slide else "") + w["message"], slide)
         if not developer and inf.get("own_words_drawn", 1) == 0:
@@ -601,10 +628,304 @@ def final_caption(post: dict, settings: dict | None = None) -> str:
     return with_photo_credit(out, comp)
 
 
-def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> dict:
+# ------------------------------------------------------------- clearance (Milestone 1B)
+# One rule for every way a post can reach a customer. It reads only stored data (nothing is drawn),
+# and is asked again each time, so an old page, a retry or a copied address cannot get round it.
+
+STALE_PAGE = "This post has changed since this page was opened. Open it again and look at the latest version."
+CONTACTS_CHANGED = ("The company contact details were changed after you looked at this post. "
+                    "Please look at it again.")
+
+
+def _own_words(p: dict) -> str:
+    """The caption without the lines the app adds itself (reply word, WhatsApp, ORN, photo credits)."""
+    s = db.get_settings()
+    app_orn = str((p.get("review") or {}).get("approved_orn") or "")
+    lines = [ln for ln in (p.get("caption") or "").split("\n")
+             if not _app_line(ln, s) and not (app_orn and ln == f"RERA ORN {app_orn}")]
+    return _CREDIT_RE.sub("", "\n".join(lines)).strip()
+
+
+def clearance_fp(p: dict) -> str:
+    """Identifies exactly what a person checked: the public words, the artwork (slides, permit QR)
+    and the supporting material. App-made caption lines and planning notes do not count."""
+    src = {k: v for k, v in (p.get("source") or {}).items() if k not in ("retrieved", "published_display")}
+    parts = [p.get("id"), p.get("kind"), p.get("title"), _hashtags_str(p.get("hashtags")).strip(),
+             p.get("composition"), _own_words(p), src]
+    end = (p.get("review") or {}).get("offer_end")
+    if end:
+        parts.append({k: v for k, v in end.items() if k != "at"})
+    blob = json.dumps(parts, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:24]
+
+
+def cleared(p: dict) -> bool:
+    """A person did this post's specific checks, for exactly this content."""
+    r = p.get("review") or {}
+    done = set(r.get("family_checked") or [])
+    return bool(done) and r.get("family_cfp") == clearance_fp(p) and \
+        (not claims.is_developer(p) or DEVELOPER_CHECKS <= done)     # generic ticks never clear a deal
+
+
+def _hold(code: str, reason: str, action: str) -> dict:
+    return {"code": code, "reason": reason, "action": action}
+
+
+DEV_REASON = ("The app cannot read the flyer. Please compare it with the original: agent names, phone numbers or QR "
+              "codes, broker-only lines, prices, offer dates and permission.")
+PROMISE_REASON = "{where}: “{text}” reads as a no-risk promise. No investment is without risk, so please change these words."
+SUPPORT_REASON = "{where}: “{text}” needs a source to compare it with. Add the source, or take the claim out."
+FIGURES_REASON = "{where}: “{text}” has not been compared with its source for this version. Please check it."
+DEV_AGAIN = "This deal’s finished picture can no longer be used. Check the deal again to make a new one."
+
+
+def support(p: dict) -> dict | None:
+    """The material a person can compare this post's claims with, or None. A tick never replaces it."""
+    src = p.get("source") or {}
+    if claims.is_developer(p):
+        terms = ((p.get("review") or {}).get("offer_end") or {}).get("terms_asset")
+        need = [terms] if terms else claims.flyers(p)
+        files = [a for a in (db.one("SELECT * FROM assets WHERE id=?", (i,)) for i in need) if a and storage.asset_path(a).is_file()]
+        return {"kind": "original", "asset_id": need[0], "assets": need} if need and len(files) == len(need) else None
+    for s in [src] + list(src.get("stories") or []):
+        if re.match(r"https?://[^\s/]+\.[^\s/]+", str((s or {}).get("url") or "").strip(), re.I):
+            return {"kind": "link", "url": s["url"].strip()}
+    parent = get(src["from_post"]) if src.get("from_post") else None
+    return support(parent) if parent and claims.is_developer(parent) else None
+
+
+ENDED_REASON = "This offer ended on {when}. To use it again, add the developer’s current terms and the new end date."
+ENDS_REASON = "Nobody has recorded yet when this offer ends."
+LAPSED_REASON = "This flyer’s offer has ended before. Check this post against the developer’s current terms."
+URGENT_REASON = "The words say “{text}”, so this offer needs its real end date."
+
+
+def offer_hold(p: dict) -> dict | None:
+    """An offer needs a known, current end (or a person's answer that none is stated)."""
+    o = (p.get("review") or {}).get("offer_end") or {}
+    if not claims.is_offer(p):
+        return None
+    if offers.ended(o):
+        return _hold("expired", ENDED_REASON.format(when=offers.label(o)), "Add current terms")
+    if o.get("choice") == "none":
+        words = claims.urgent(p)
+        if words:
+            return _hold("expiry", URGENT_REASON.format(text=words), "Confirm expiry")
+    elif not offers.ends_at(o):
+        return _hold("expiry", ENDS_REASON, "Confirm expiry")
+    lapse = offer_lapse(p)          # the same flyer ended (or was renewed) on another post
+    if lapse and not current_terms(p, o.get("terms_asset"), lapse) and \
+            (o["choice"] == "none" or not o.get("at") or datetime.fromisoformat(o["at"]) >= lapse):
+        return _hold("expiry", LAPSED_REASON, "Confirm expiry")
+    return None
+
+
+def _same_file(a: str, b: str) -> bool:
+    """Is this the same developer file, also when it was uploaded twice?"""
+    if a == b:
+        return True
+    x, y = (config.DATA_DIR / "originals" / f"upload_{i}.bin" for i in (a, b))
+    return x.is_file() and y.is_file() and x.stat().st_size == y.stat().st_size and x.read_bytes() == y.read_bytes()
+
+
+def _shared(a: list, b: list) -> bool:
+    return any(_same_file(x, y) for x in a for y in b)
+
+
+def _offer_files(p: dict) -> list[str]:
+    """The flyers this offer rests on; a teaser rests on the deal it was made from."""
+    parent = get((p.get("source") or {}).get("from_post") or "")
+    return claims.flyers(p) + (claims.flyers(parent) if parent else [])
+
+
+def _end(p: dict) -> dict:
+    return (p.get("review") or {}).get("offer_end") or {}
+
+
+def offer_lapse(p: dict) -> datetime | None:
+    """When this offer last ended, on this post or on another one that used the same developer file. A
+    renewal, a copy, a second upload or "not sure" in between does not make an old flyer current again."""
+    mine, found = _offer_files(p), []
+    kin = (p.get("id"), (p.get("source") or {}).get("from_post"))
+    for q in db.query("SELECT * FROM posts WHERE json_extract(review,'$.offer_end.terms_asset') IS NOT NULL OR "
+                      "json_extract(review,'$.offer_end.lapsed') IS NOT NULL OR json_extract(review,'$.offer_end.date') <= ?",
+                      (offers.now().date().isoformat(),)):
+        end = _end(q)
+        terms = end.get("terms_asset")
+        same = q["id"] in kin or _shared(mine, _offer_files(q))
+        if offers.ended(end) and (same or (terms and _shared(mine, [terms]))):
+            found.append(offers.ends_at(end))
+        if same and (end.get("lapsed") or terms):       # its flyer had ended before these terms arrived
+            a = None if end.get("lapsed") else db.one("SELECT created_at FROM assets WHERE id=?", (terms,))
+            if end.get("lapsed") or a:
+                found.append(datetime.fromisoformat(end.get("lapsed") or a["created_at"]))
+    return max(found) if found else None
+
+
+def current_terms(p: dict, asset_id: str | None, lapse: datetime) -> bool:
+    """Was this file added after the offer ended, and is it something other than the old flyer?"""
+    a = db.one("SELECT * FROM assets WHERE id=? AND kind='developer_original'", (asset_id or "",))
+    return bool(a and storage.asset_path(a).is_file() and datetime.fromisoformat(a["created_at"]) >= lapse.replace(microsecond=0)
+                and not _shared([asset_id], _offer_files(p)))
+
+
+def offer_known(p: dict, lapse: datetime | None) -> dict:
+    """What people already recorded for this developer material, so a copy need not start again:
+    {"terms": the current terms to compare with, "dated": another post's end date for the same material}."""
+    mine, terms = _offer_files(p), _end(p).get("terms_asset")
+    others = [q for q in db.query("SELECT * FROM posts WHERE deleted=0 AND json_extract(review,'$.offer_end.choice') = 'date' "
+                                  "ORDER BY json_extract(review,'$.offer_end.at') DESC")
+              if q["id"] != p.get("id") and not offers.ended(_end(q))]
+    if lapse and not current_terms(p, terms, lapse):
+        terms = next((_end(q)["terms_asset"] for q in others if _shared(mine, _offer_files(q))
+                      and current_terms(p, _end(q).get("terms_asset"), lapse)), None)
+    basis = [terms] if terms else mine
+    dated = next((_end(q) for q in others
+                  if _shared(basis, [_end(q)["terms_asset"]] if _end(q).get("terms_asset") else _offer_files(q))), None)
+    return {"terms": terms, "dated": dated}
+
+
+def offer_renewing(p: dict) -> bool:
+    """Is this deal's artwork older than its current terms? Then a person must match the two."""
+    return bool(_end(p).get("terms_asset") or offer_lapse(p))
+
+
+def offer_answer(p: dict, raw) -> dict:
+    """The end of the offer as answered now, ready to store. Raises ValueError with a plain message."""
+    old = _end(p)
+    raw = old if raw is None else raw if isinstance(raw, dict) else {}
+    o = offers.read(raw)
+    lapse = offer_lapse(p)
+    known = offer_known(p, lapse)
+    terms = (raw.get("terms_asset") or known["terms"]) if lapse else old.get("terms_asset")
+    if o["choice"] != "unsure":
+        if lapse and not current_terms(p, terms, lapse):
+            raise ValueError("This offer has ended before. Add the developer’s current terms (a new flyer, screenshot or photo) first.")
+        words = claims.urgent(p) if o["choice"] == "none" else None
+        if words:
+            raise ValueError(URGENT_REASON.format(text=words))
+        if o["choice"] == "none" and known["dated"] and terms == known["terms"]:
+            raise ValueError(f"The same developer material is recorded on another post as ending on {offers.label(known['dated'])}. "
+                             "Enter that date, or correct the other post first.")
+    if lapse:
+        o["lapsed"] = lapse.isoformat()          # stays with the flyer through renewals and copies
+    if terms:
+        o["terms_asset"] = terms
+    return o | {"at": db.now_iso()}
+
+
+def wording_hold(p: dict) -> dict | None:
+    """Words that may not go out as they are: a no-risk promise, or a claim with nothing to compare it with."""
+    found = claims.find(p)
+    if found["promises"]:
+        return _hold("promise", PROMISE_REASON.format(**found["promises"][0]), "Fix the wording")
+    if found["compare"] and not support(p):
+        return _hold("source", SUPPORT_REASON.format(**found["compare"][0]), "Add source")
+    return None
+
+
+def clearance_hold(p: dict | None, ended_ok: bool = False) -> dict | None:
+    """Why this unposted post may not be approved or released now ({code, reason, action}), or None.
+    ended_ok is only for recording that it was posted while the offer was still open."""
+    if not p or p.get("status") not in ("draft", "ready"):
+        return None
+    h = wording_hold(p)
+    fp = clearance_fp(p)
+    compared = (p.get("review") or {}).get("claims_cfp") == fp
+    if h and h["code"] == "source" and p["status"] == "ready" and (compared or cleared(p)):
+        h = None                       # compared before approval; losing the file later does not undo that
+    offer = offer_hold(p)
+    if offer and offer["code"] == "expired":
+        if not ended_ok:
+            return h or offer
+        offer = None
+    if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
+        return h or _hold("deal", DEV_REASON, "Check price and contacts")
+    if h or offer:
+        return h or offer
+    if p["status"] == "ready" and not claims.is_developer(p):
+        found = claims.find(p)["compare"]
+        if found and not compared:
+            return _hold("figures", FIGURES_REASON.format(**found[0]), "Check the figures")
+    return None
+
+
+def unfinished(p: dict | None) -> dict | None:
+    """What a draft still needs before anyone can review it for posting, or None."""
+    h = clearance_hold(p)
+    if h or not p or p.get("status") != "draft":
+        return h
+    if not (p.get("caption") or "").strip():
+        return _hold("words", "The caption is empty.", "Finish the words")
+    if _PLACEHOLDER.search(p.get("caption") or "") or any(_PLACEHOLDER.search(v) for v in _text_values(p.get("composition") or {})):
+        return _hold("words", "Some words still have a [placeholder] to replace.", "Finish the words")
+    r = p.get("review") or {}
+    if r.get("needs_date") and not r.get("confirmed_date"):
+        return _hold("date", "The date of the news story is unknown. Add it from the article.", "Add the date")
+    return None
+
+
+def release_token(p: dict) -> str:
+    """Identifies the approved content on a page, so a copy or download from an old page is noticed.
+    Planning a day or writing a note does not change it."""
+    blob = json.dumps([clearance_fp(p), p.get("caption"), p.get("hashtags"), p.get("export_file"),
+                       (p.get("review") or {}).get("export_files")], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
+
+
+def check_release(p: dict | None, token: str | None = None, ended_ok: bool = False) -> None:
+    """Raise unless this exact approved content may be given to a customer at this moment."""
+    if not p or p["status"] not in ("ready", "posted"):
+        raise NotReady("This post is not approved. Finish its checks and approve it first.")
+    if token is not None and token != release_token(p):
+        raise Conflict(STALE_PAGE)
+    h = clearance_hold(p, ended_ok)
+    if h:
+        raise NotReady(h["reason"] + " Nothing was copied or saved.")
+
+
+def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str:
+    """The caption to paste, checked at the moment of copying."""
+    p = get(pid)
+    if draft and p and p["status"] == "draft":
+        h = clearance_hold(p)
+        if h:
+            raise NotReady(h["reason"])
+    elif p and p["status"] == "posted":
+        check_release(p, token or "")
+    else:
+        if not p or p["status"] != "ready" or not token:
+            raise Conflict(STALE_PAGE)
+        _ready_export(pid, token)
+    return (p.get("caption") or "") + (f"\n\n{p['hashtags']}" if p.get("hashtags") else "")
+
+
+def approve(pid: str, checked: list[str], confirmed_date: str | None = None, version: int | None = None,
+            contacts: str | None = None) -> dict:
+    """Approve one post. With version, only if the post is still the one that was on the screen; with
+    contacts (a contacts_token), only if the company contact details are still the ones shown there."""
+    with db._lock:
+        if contacts is not None and contacts != contacts_token():
+            raise Conflict(CONTACTS_CHANGED)
+        return _approve(pid, checked, confirmed_date, version)
+
+
+def same_version(p: dict, version) -> bool:
+    try:
+        return int(version) == int(p["version"])
+    except (TypeError, ValueError):
+        return False
+
+
+def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: int | None) -> dict:
     p = get(pid)
     if not p:
         raise KeyError(pid)
+    if version is not None and not same_version(p, version):
+        raise Conflict(STALE_PAGE)
+    h = clearance_hold(p)
+    if h:
+        raise NotReady(h["reason"])
     if p["status"] == "posted":
         raise NotReady("This post was already posted, so its picture is kept exactly as it was. "
                        "To change it, make a copy (Saved posts → Duplicate).")
@@ -635,6 +956,9 @@ def approve(pid: str, checked: list[str], confirmed_date: str | None = None) -> 
     review["export_files"] = _file_hashes(export_file)
     review["render_inputs"] = render_inputs_key(p)
     review["contacts"] = contact_fingerprint(db.get_settings())
+    if claims.find(p)["compare"]:
+        review["claims_cfp"] = clearance_fp(p)    # a person compared these claims with their source just now
+    review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
     review.pop("video", None)                     # a video belongs to one approved export
     db.update("posts", "id", pid, {"review": review, "status": "ready",
                                    "export_file": export_file, "updated_at": db.now_iso(),
@@ -744,6 +1068,12 @@ def contact_fingerprint(settings: dict) -> dict:
             "website": _norm_site(settings.get("website")), "whatsapp": engine.whatsapp_number(settings)}
 
 
+def contacts_token(settings: dict | None = None) -> str:
+    """Which public contact details a person was shown. A Keep or an approval counts only for these."""
+    blob = json.dumps(contact_fingerprint(settings or db.get_settings()), sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
+
+
 def contacts_stale(p: dict, settings: dict | None = None) -> bool:
     """True when an unposted Ready post was checked with different public contact details."""
     if p.get("status") != "ready":
@@ -802,12 +1132,13 @@ def export_state(p: dict, verify: bool = False) -> tuple[str | None, str | None]
     return "current", None
 
 
-def _ready_export(pid: str) -> Path:
+def _ready_export(pid: str, token: str | None = None) -> Path:
     """The saved, checked file(s). Never redrawn: a missing, changed or pre-footer file is
     reported instead, so what is downloaded is always exactly what was checked."""
     p = get(pid)
     if not p or p["status"] not in ("ready", "posted") or not p.get("export_file"):
         raise NotReady("Please complete 'Check before posting' first.")
+    check_release(p, token)
     state, note = export_state(p, verify=True)
     if state != "current":
         raise NotReady(note)
@@ -818,9 +1149,9 @@ def slide_files(pid: str) -> list[Path]:
     return _export_images(_ready_export(pid))
 
 
-def export_bytes(pid: str) -> tuple[bytes, str, str]:
+def export_bytes(pid: str, token: str | None = None) -> tuple[bytes, str, str]:
     """The poster image, or for a swipe post a zip of all the slides."""
-    path = _ready_export(pid)
+    path = _ready_export(pid, token)
     if path.is_dir():
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
@@ -831,8 +1162,8 @@ def export_bytes(pid: str) -> tuple[bytes, str, str]:
     return path.read_bytes(), path.name, mime
 
 
-def slide_bytes(pid: str, n: int) -> tuple[bytes, str, str]:
-    base = _ready_export(pid)
+def slide_bytes(pid: str, n: int, token: str | None = None) -> tuple[bytes, str, str]:
+    base = _ready_export(pid, token)
     files = _export_images(base)
     if not 1 <= n <= len(files):
         raise KeyError(n)
@@ -865,12 +1196,13 @@ def video_path(pid: str) -> Path:
     return config.data_path("exports", f"video_{pid}_{key}.mp4" if key else f"video_{pid}.mp4")
 
 
-def current_video(pid: str) -> Path:
+def current_video(pid: str, token: str | None = None) -> Path:
     """The video that belongs to the post's checked export. Raises NotReady (with a plain
     reason) when it must not be offered, FileNotFoundError when none has been made."""
     p = get(pid)
     if not p or p["status"] not in ("ready", "posted"):
         raise NotReady("Please complete 'Check before posting' first.")
+    check_release(p, token)
     if p["status"] == "ready":
         state, note = export_state(p, verify=True)
         if state != "current":
@@ -897,12 +1229,12 @@ def has_video(p: dict) -> bool:
         return False
 
 
-def make_video(pid: str) -> Path:
+def make_video(pid: str, token: str | None = None) -> Path:
     """Short 9:16 video (for Reels / Stories) of a checked post, tied to its checked export."""
     p = get(pid)
     if p and p["status"] == "posted":
         raise NotReady(VIDEO_POSTED_NOTE)
-    _ready_export(pid)
+    _ready_export(pid, token)
     p = get(pid)
     review = dict(p.get("review") or {})
     if review.get("render_inputs") != render_inputs_key(p):
@@ -926,10 +1258,15 @@ def downloads_dir() -> Path:
     return Path.home() / "Downloads" / "Golden Era"
 
 
-def save_to_downloads(pid: str) -> Path:
+def save_to_downloads(pid: str, token: str | None = None) -> Path:
     """Copy the checked post (slides, caption and video if made) into the laptop's
     Downloads folder, so Meta Business Suite can pick the files directly."""
-    base = _ready_export(pid)
+    with db._lock:                   # the pictures and the caption always belong to the same approval
+        return _save_to_downloads(pid, token)
+
+
+def _save_to_downloads(pid: str, token: str | None) -> Path:
+    base = _ready_export(pid, token)
     files = _export_images(base)
     p = get(pid)
     folder = downloads_dir() / (base.stem if base.is_file() else base.name)
@@ -946,11 +1283,19 @@ def save_to_downloads(pid: str) -> Path:
     return folder
 
 
-def mark_posted(pid: str, posted_date: str | None) -> dict:
+def mark_posted(pid: str, posted_date: str | None, token: str | None = None, before_end: bool = False) -> dict:
+    with db._lock:
+        return _mark_posted(pid, posted_date, token, before_end)
+
+
+def _mark_posted(pid: str, posted_date: str | None, token: str | None, before_end: bool) -> dict:
     p = get(pid)
     d = posted_date or date.today().isoformat()
     if p["status"] not in ("ready", "posted"):
         raise NotReady("Please complete 'Check before posting' before marking as posted.")
+    end = (p.get("review") or {}).get("offer_end") or {}
+    was_open = before_end and offers.ended(end) and bool(posted_date) and posted_date <= end["date"]
+    check_release(p, token, ended_ok=was_open)
     if needs_recheck(p):
         raise NotReady(LEGACY_NOTE)
     if p["status"] == "ready" and config.PHONE_MODE:

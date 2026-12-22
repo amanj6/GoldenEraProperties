@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
+from .content import claims, offers
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
 from .content.library import CATEGORY_NAMES, TOPICS, counts
@@ -418,12 +419,17 @@ def _post_out(p: dict) -> dict:
     p = dict(p)
     p["category_name"] = CATEGORY_NAMES.get(p.get("category") or "", p.get("category") or "")
     p["has_video"] = posts.has_video(p)
-    state, note = posts.export_state(p, verify=p.get("kind") == "developer")   # deal files are always hash-checked
+    state, note = posts.export_state(p, verify=claims.is_developer(p))   # deal files are always hash-checked
     p["needs_recheck"] = state == "needs_recheck"
     p["export_state"] = state
     p["ready_note"] = note
     p["thumb_v"] = posts.thumb_key(p)
-    p["family_hold"] = today.family_hold(p)
+    p["hold"] = today.hold(p)
+    p["family_hold"] = (p["hold"] or {}).get("reason")
+    p["offer_ends"] = offers.label((p.get("review") or {}).get("offer_end")) or None
+    p["release_token"] = posts.release_token(p)
+    p["developer"] = claims.is_developer(p)
+    p["claims"], p["support"] = claims.find(p), posts.support(p)
     return p
 
 
@@ -434,6 +440,8 @@ def _today(fn, *a, **k):
         return fn(*a, **k)
     except today.TodayError as e:
         err(400, str(e))
+    except posts.Conflict as e:
+        err(409, str(e))
 
 
 @app.get("/api/today")
@@ -476,7 +484,8 @@ def today_open(item_id: str):
 
 @app.post("/api/today/items/{item_id}/decide")
 def today_decide(item_id: str, body: dict = Body(default={})):
-    return _today(today.decide, item_id, body.get("decision"), bool(body.get("seen_all")), body.get("confirmed"))
+    return _today(today.decide, item_id, body.get("decision"), bool(body.get("seen_all")), body.get("confirmed"),
+                  body.get("review_token"))
 
 
 @app.post("/api/today/cursor")
@@ -496,7 +505,8 @@ def family_held():
 
 @app.post("/api/family/confirm/{pid}")
 def family_confirm(pid: str, body: dict = Body(default={})):
-    return _post_out(_today(today.family_confirm, pid, body.get("checked") or []))
+    return _post_out(_today(today.family_confirm, pid, body.get("checked") or [], body.get("version"),
+                            body.get("confirmed_date"), body.get("offer_end")))
 
 
 _PREVIEW_CACHE: dict = {}
@@ -526,7 +536,7 @@ def post_preview(pid: str, slide: int | None = None, w: int = 720):
 def create_post(body: dict = Body(...)):
     if not isinstance(body.get("composition"), dict):
         err(400, "Missing design.")
-    return _post_out(posts.create(body))
+    return _post_out(posts.create(body | {"review": posts.client_review(body.get("review"))}))
 
 
 @app.get("/api/posts")
@@ -548,6 +558,8 @@ def put_post(pid: str, body: dict = Body(...)):
         return _post_out(posts.update(pid, body, body.get("version")))
     except posts.Conflict as e:
         err(409, str(e))
+    except posts.Refused as e:
+        err(400, str(e))
     except KeyError:
         err(404, "That post could not be found.")
 
@@ -581,46 +593,73 @@ def post_thumb(pid: str, v: str = ""):
 def post_checklist(pid: str):
     if not posts.get(pid):
         err(404, "Not found")
-    return posts.checklist(pid)
+    p = posts.get(pid)
+    out = posts.checklist(pid)
+    if claims.is_offer(p) and p["status"] != "posted":
+        lapse, end = posts.offer_lapse(p), (p.get("review") or {}).get("offer_end") or {}
+        known = posts.offer_known(p, lapse)
+        if known["dated"] and (not end or end.get("terms_asset") != known["terms"]):     # a copy: offered, still a person's answer
+            end = {k: known["dated"].get(k) for k in ("choice", "date", "time")}
+        if known["terms"]:
+            end = end | {"terms_asset": known["terms"]}
+        out["offer"] = {"end": end, "today": today.today_str(), "renewing": posts.offer_renewing(p),
+                        "needs_terms": bool(lapse and not known["terms"])}
+    return out
 
 
 @app.post("/api/posts/{pid}/approve")
 def approve_post(pid: str, body: dict = Body(...)):
+    p = posts.get(pid)
+    if not p:
+        err(404, "That post could not be found.")
+    if not posts.same_version(p, body.get("version")):
+        err(409, posts.STALE_PAGE)
+    return _post_out(_release(posts.approve, pid, body.get("checked") or [], body.get("confirmed_date"),
+                              version=body["version"], contacts=body.get("contacts_token") or ""))
+
+
+def _release(fn, *a, **k):
+    """Run an approval or hand-over step, turning its plain reasons into answers."""
     try:
-        return _post_out(posts.approve(pid, body.get("checked") or [], body.get("confirmed_date")))
+        return fn(*a, **k)
     except posts.NotReady as e:
         err(400, str(e))
+    except posts.Conflict as e:
+        err(409, str(e))
+
+
+@app.get("/api/posts/{pid}/caption")
+def copy_caption(pid: str, token: str | None = None, draft: bool = False):
+    """The caption for the Copy button, checked at the moment it is pressed."""
+    return {"text": _release(posts.caption_text, pid, token, draft)}
 
 
 @app.get("/api/posts/{pid}/download")
-def download(pid: str):
-    try:
-        data, name, mime = posts.export_bytes(pid)
-    except posts.NotReady as e:
-        err(400, str(e))
+def download(pid: str, token: str | None = None):
+    data, name, mime = _release(posts.export_bytes, pid, token)
     return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/api/posts/{pid}/slides/{n}")
-def download_slide(pid: str, n: int):
+def download_slide(pid: str, n: int, token: str | None = None):
     try:
-        data, name, mime = posts.slide_bytes(pid, n)
-    except posts.NotReady as e:
-        err(400, str(e))
+        data, name, mime = _release(posts.slide_bytes, pid, n, token)
     except KeyError:
         err(404, "That slide does not exist.")
     return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.post("/api/posts/{pid}/video")
-def make_video(pid: str):
+def make_video(pid: str, body: dict = Body(default={})):
     from .render import video
     if not posts.get(pid):
         err(404, "Not found")
     try:
-        path = posts.make_video(pid)
+        path = posts.make_video(pid, body.get("token"))
     except posts.NotReady as e:
         err(400, str(e))
+    except posts.Conflict as e:
+        err(409, str(e))
     except video.VideoUnavailable as e:
         err(400, str(e))
     except Exception as e:
@@ -629,14 +668,16 @@ def make_video(pid: str):
 
 
 @app.get("/api/posts/{pid}/video")
-def get_video(pid: str, download: bool = False):
+def get_video(pid: str, download: bool = False, token: str | None = None):
     p = posts.get(pid)
     if not p:
         err(404, "Not found")
     try:
-        path = posts.current_video(pid)
+        path = posts.current_video(pid, token)
     except posts.NotReady as e:
         err(400, str(e))
+    except posts.Conflict as e:
+        err(409, str(e))
     except FileNotFoundError:
         err(404, "Make the video first.")
     name = storage.export_filename(p["title"] or "post", pid, "mp4")
@@ -649,10 +690,7 @@ def save_to_downloads(pid: str, request: Request, body: dict = Body(default={}))
     """Laptop only: copy the checked post into Downloads/Golden Era/<post>/."""
     if not auth.is_local(request):
         err(403, "Saving to the Downloads folder works on the laptop. On a phone, use Download instead.")
-    try:
-        folder = posts.save_to_downloads(pid)
-    except posts.NotReady as e:
-        err(400, str(e))
+    folder = _release(posts.save_to_downloads, pid, body.get("token"))
     if body.get("open"):
         _open_folder(folder)
     return {"ok": True, "folder": str(folder), "files": sorted(f.name for f in folder.iterdir())}
@@ -764,12 +802,10 @@ def trust_post(table: str, iid: str):
 
 @app.post("/api/posts/{pid}/posted")
 def posted(pid: str, body: dict = Body(default={})):
-    try:
-        if body.get("undo"):
-            return _post_out(posts.unmark_posted(pid))
-        return _post_out(posts.mark_posted(pid, body.get("date")))
-    except posts.NotReady as e:
-        err(400, str(e))
+    if body.get("undo"):
+        return _post_out(posts.unmark_posted(pid))
+    return _post_out(_release(posts.mark_posted, pid, body.get("date"), body.get("token"),
+                              body.get("before_end") is True))
 
 
 @app.put("/api/posts/{pid}/log")
@@ -918,31 +954,26 @@ def dev_create(body: dict = Body(...)):
                       "composition": comp, "caption": caption,
                       "hashtags": ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"],
                       "source": {"asset_id": asset_id, "confirmations_at_upload": conf},
-                      "review": {"status": "needs_review", "label": "Check no old contact details remain",
-                                 "needs_family": {"reason": DEV_FAMILY_NOTE, "at": db.now_iso()}}})
+                      "review": {"status": "needs_review", "label": "Check no old contact details remain"}})
     return _post_out(p)
-
-
-DEV_FAMILY_NOTE = ("New developer deal: the family checks it first. The app cannot read the flyer, so someone "
-                   "must check for agent names, phone numbers or QR codes, broker-only lines, and the offer dates "
-                   "and permission.")
 
 
 @app.get("/api/developer/deals")
 def dev_deals():
-    """Developer deals for the Developer deals tab: waiting for the family, verified and ready to
-    use, and earlier (posted) deals. Newest first."""
+    """Developer deals for the Developer deals tab: still to finish, checked and ready to use,
+    and earlier (posted) deals. Newest first."""
     out = {"held": [], "verified": [], "earlier": []}
     for p in posts.list_posts():
-        if p.get("kind") != "developer":
+        if not claims.is_developer(p):
             continue
-        r = p.get("review") or {}
         row = {"id": p["id"], "title": p.get("title"), "status": p["status"], "thumb_v": posts.thumb_key(p),
-               "updated_at": p.get("updated_at"), "reason": (r.get("needs_family") or {}).get("reason")}
+               "updated_at": p.get("updated_at"), "reason": None, "action": None,
+               "offer_ends": offers.label((p.get("review") or {}).get("offer_end")) or None}
+        hold = today.hold(p)
         if p["status"] == "posted":
             out["earlier"].append(row)
-        elif today.family_hold(p):
-            row["reason"] = row["reason"] or DEV_FAMILY_NOTE
+        elif hold:
+            row.update(reason=hold["reason"], action=hold["action"])
             out["held"].append(row)
         else:
             out["verified"].append(row)

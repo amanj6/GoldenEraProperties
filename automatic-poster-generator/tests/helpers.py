@@ -105,6 +105,27 @@ def qr_matrix(data: str) -> list[list[bool]]:
     return [list(row) for row in q.get_matrix()]
 
 
+def check_deal(client, pid, **extra):
+    """What one person does on the finish screen: every tick, for the version shown, and when the offer ends."""
+    from app import db, posts
+    from app.content.checks import checklist_for
+    p = posts.get(pid)
+    body = {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"],
+            "offer_end": {"choice": "none"}} | extra
+    return client.post(f"/api/family/confirm/{pid}", json=body)
+
+
+def opened(client, item_id):
+    """The identity of what the review screen shows when this post is opened now; a Keep must carry it."""
+    return client.post(f"/api/today/items/{item_id}/open").json()["review_token"]
+
+
+def contacts_seen():
+    """The contact details a check screen opened now shows; an individual approval must carry them."""
+    from app import posts
+    return posts.contacts_token()
+
+
 # ------------------------------------------------------------- Today demo batch (synthetic)
 HASHTAGS = ["#DubaiRealEstate", "#GoldenEraProperties"]
 
@@ -178,10 +199,10 @@ def azizi_style_flyer(size: int = 1080) -> bytes:
     return buf.getvalue()
 
 
-def approve_shown(client):
+def approve_shown(client, state=None):
     """Press Approve the way the approval page does: tick the box and send exactly the kept posts
-    it shows, with the version tokens it shows."""
-    b = client.get("/api/today").json()["batch"]
+    it shows, with the version tokens it shows. Give state for a page that was opened earlier."""
+    b = (state or client.get("/api/today").json())["batch"]
     shown = []
     for it in b["items"]:
         p = it.get("post") or {}

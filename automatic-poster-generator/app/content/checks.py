@@ -3,6 +3,20 @@ does not, and cannot, verify real-world accuracy or regulatory compliance."""
 from __future__ import annotations
 
 from ..render import engine
+from . import claims
+
+
+# What a person compares with the developer's original. A deal is cleared only when all of them were done.
+DEVELOPER_CHECKS = {"old_contact", "project_details", "current_offer", "broker_lines", "permission", "permit"}
+
+
+def to_compare(post: dict) -> str:
+    """The post's own specific claims, for the tick that compares them with the source or original."""
+    found = claims.find(post)["compare"]
+    if not found:
+        return ""
+    return (" Compare these words with it, including limits such as “from” or “up to”, gross or net, and the period: "
+            + "; ".join(f"{c['where']}: “{c['text']}”" for c in found) + ".")
 
 
 def checklist_for(post: dict, settings: dict) -> list[dict]:
@@ -51,15 +65,16 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
         items.append({"id": "market_period", "text": "Every figure shows its period and source, and matches the source exactly."})
     if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and engine.whatsapp_url(settings):
         items.append({"id": "whatsapp", "text": "The WhatsApp QR code opens a chat with our number (scan it with a phone)."})
-    kind = post.get("kind")
     src = post.get("source") or {}
-    if src.get("url") or post.get("category") in ("news", "market"):
-        items.append({"id": "source", "text": "I opened the source link and the headline, figures, dates and period match it."})
+    compare = to_compare(post)
+    if src.get("url") or post.get("category") in ("news", "market") or (compare and not claims.is_offer(post)):
+        items.append({"id": "source", "text": "I opened the source link and the headline, figures, dates and period match it." + compare})
         items.append({"id": "not_current", "text": "Older figures are described as history, not as today's market."})
-    if kind == "developer" or post.get("category") == "developer":
+    if claims.is_offer(post):
         items += [
             {"id": "old_contact", "text": "No old salesperson names, phone numbers or emails remain anywhere on the image."},
-            {"id": "project_details", "text": "The developer name, project details, prices and offer text are unchanged and still clear."},
+            {"id": "project_details", "text": "The developer name, project details, prices and offer text are unchanged and still clear."
+             + compare.replace("with it,", "with the developer’s original,")},
             {"id": "current_offer", "text": "This promotion is still current."},
             {"id": "broker_lines", "text": "No broker-only lines remain (for example “Push your clients now” or agent commission), and any “last day” or deadline wording has a real date that has not passed."},
             {"id": "permission", "text": "We have permission to adapt and share this developer material."},

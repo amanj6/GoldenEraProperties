@@ -8,7 +8,7 @@ import pytest
 
 from app import config, db, posts
 from app.render import video
-from tests.helpers import carousel_comp, comp_for
+from tests.helpers import carousel_comp, comp_for, contacts_seen
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +34,7 @@ def make(client, comp=None) -> dict:
 
 def approve(client, pid) -> dict:
     items = [i["id"] for i in client.get(f"/api/posts/{pid}/checklist").json()["items"]]
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": items})
+    r = client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
     assert r.status_code == 200, r.text
     return r.json()
 
