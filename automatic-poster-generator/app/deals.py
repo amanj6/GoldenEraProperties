@@ -10,6 +10,9 @@ In plain words:
   moment, with the identity of exactly that. ``approve`` goes ahead only for the same identity, and does the
   check and the approval in one transaction: all of it, or nothing.
 * The app never says it read the picture. A person compares; the app keeps the material and the answers.
+* Its details (price, payment plan, conditions) are typed by a person, or suggested by a reading of the picture
+  (app/flyer_reading.py; there is no reader in this version). A suggestion never replaces what a person typed and
+  never answers a check.
 * A deal this screen cannot approve (ended, or changed into something else) can be moved to the usual steps
   with ``use_usual_steps``. Nothing is ticked by moving it.
 """
@@ -20,9 +23,10 @@ import hashlib
 import io
 import json
 import re
+import uuid
 
-from . import config, db, posts, storage, today
-from .content import checks, claims, offers
+from . import config, db, flyer_reading, posts, storage, today
+from .content import checks, claims, deal_facts, offers
 from .render import developer, engine
 
 HASHTAGS = ["#DubaiProperty", "#GoldenEraProperties"]      # nothing about the deal itself (e.g. off-plan) is assumed
@@ -72,8 +76,11 @@ def _name(v) -> str:
 
 
 def neutral_caption(project: str, dev: str) -> str:
-    return (f"{project or '[Project name]'} by {dev or '[developer]'} – ask us for the official details, current offer terms "
-            "and payment plan.\n\nMessage us for more information.")
+    return deal_facts.caption(project, dev)
+
+
+def _app_words(d: dict) -> str:
+    return deal_facts.caption(d.get("project") or "", d.get("developer") or "", d.get("facts"))
 
 
 # ------------------------------------------------------------------ starting a deal
@@ -84,16 +91,17 @@ def create(data: bytes, label: str) -> dict:
     a = storage.save_flyer(data, label)
     mark = {"sha256": hashlib.sha256(data).hexdigest(), "shown_sha256": posts._hash_file(storage.asset_path(a))}
     db.update("assets", "id", a["id"], {"meta": {"single_flyer": mark}})
+    seen = _noticed(mark["sha256"])
     return posts.create({"kind": "developer", "title": TITLE, "category": "developer",
                          "composition": developer.flyer_comp(a["id"]), "caption": neutral_caption("", ""),
                          "hashtags": HASHTAGS, "source": {"asset_id": a["id"]},
-                         "review": {"status": "needs_review", "deal": {"asset_id": a["id"], **mark}}})
+                         "review": {"status": "needs_review", "deal": {"asset_id": a["id"], **mark} | ({"attention": seen} if seen else {})}})
 
 
 # ------------------------------------------------------------------ what this screen may approve
 
 def _unmapped(p: dict, s: dict) -> set[str]:
-    known = {i for ids in TICKS.values() for i in ids} | set(STATEMENT) | {"permit"}
+    known = {i for ids in TICKS.values() for i in ids} | set(STATEMENT) | {"permit", posts.FINDINGS}
     return {i["id"] for i in checks.checklist_for(p, s)} - known
 
 
@@ -134,14 +142,15 @@ def use_usual_steps(pid: str, version) -> dict:
             raise posts.Conflict(CHANGED)
         if posts.deal_route(p) == "standard":
             return p
-        why = blocked(p)
+        why = blocked(p) or (posts.deal_attention(p, d) and {"usual": True})
         if not why:
             raise DealError("This deal can be approved on its own screen.")
         if not why["usual"]:
             raise DealError(why["reason"])
         if not (d.get("project") and d.get("developer")):
             raise DealError(posts.DEAL_NAMES)
-        return _write(p, dict(d, route="standard"))
+        # the usual steps compare the caption itself with the original, so the separate details end here
+        return _write(p, {k: v for k, v in d.items() if k not in ("facts", "suggested")} | {"route": "standard"})
 
 
 def _write(p: dict, d: dict, **fields) -> dict:
@@ -181,19 +190,24 @@ def save(pid: str, body: dict) -> dict:
         for k in ("project", "developer"):
             if k in body:
                 new[k] = _name(body[k])
+        if "facts" in body:
+            new["facts"] = _facts(d, body["facts"])
+        new["suggested"] = [k for k in d.get("suggested") or [] if _value(new, k) == _value(d, k)]     # edited: now a person's own
+        if (d.get("reading") or {}).get("state") == "asked":       # someone took over; a late answer is not used
+            new["reading"] = {"state": "manual", "at": db.now_iso()}
         old_words, words = posts._own_words(p), None
         if "caption" in body:
             words = str(body["caption"] or "").strip()
             if not words:
                 raise DealError("The caption cannot be empty.")
-        if words in (None, old_words) and old_words == neutral_caption(d.get("project") or "", d.get("developer") or ""):
-            words = neutral_caption(new.get("project") or "", new.get("developer") or "")   # still the app's own words
+        if body.get("app_words") is True or (words in (None, old_words) and old_words == _app_words(d)):
+            words = _app_words(new)                                        # still, or again, the app's own words
         if isinstance(body.get("offer_end"), dict):
             new["tentative"] = _dates(body["offer_end"]) or d.get("tentative")     # an earlier date is never lost
         unsure = _unsure(body)
         if unsure:
             new["unsure"] = dict(d.get("unsure") or {}, **unsure)      # stays until someone answers and approves
-        new = {k: v for k, v in new.items() if v not in (None, "", {})}
+        new = {k: v for k, v in new.items() if v not in (None, "", {}, [])}
         fields = {}
         if words is not None and words != old_words:
             fields["caption"] = words
@@ -204,6 +218,156 @@ def save(pid: str, body: dict) -> dict:
         if p["status"] == "ready" and not unsure and not today.hold(p, verify=True):
             raise posts.Conflict(ALREADY)
         return _write(p, new, **fields)
+
+
+def _value(d: dict, k: str):
+    return (d.get(k) if k in flyer_reading.NAMES else (d.get("facts") or {}).get(k)) or ""
+
+
+def _facts(d: dict, raw) -> dict:
+    """The details as typed. A field that is not sent stays as it was."""
+    if not (flyer_reading.on() or d.get("facts")):
+        raise DealError("The deal’s details are switched off at the moment.")
+    if not isinstance(raw, dict):
+        raise DealError("The deal’s details could not be read. Please try again.")
+    try:
+        return {k: v for k, v in ((d.get("facts") or {}) | {k: deal_facts.clean(k, v) for k, v in raw.items()}).items() if v}
+    except deal_facts.FactError as e:
+        raise DealError(str(e)) from e
+
+
+# ------------------------------------------------------------------ suggestions from the picture (no reader exists yet)
+
+NO_READER = "Reading a flyer is not available. Fill in the details yourself."
+READ_ONCE = "This flyer was already read once, so it is not read again. Fill in the details yourself."
+READ_FAILED = "The flyer could not be read. Nothing was changed. Fill in the details yourself."
+_running: set[str] = set()           # readings this copy of the app is waiting for; empty again after a restart
+
+
+def _tried(d: dict) -> bool:
+    """Was this exact upload read before, on any deal, deleted ones and copies included?"""
+    rows = db.query("SELECT meta FROM assets WHERE kind='developer_original' AND meta LIKE '%flyer_read%'")
+    return any((r["meta"].get("single_flyer") or {}).get("sha256") == d.get("sha256") for r in rows if isinstance(r["meta"], dict))
+
+
+def _noticed(sha: str) -> dict | None:
+    """What an earlier reading of this very file noticed: uploading it again must not lose the warning."""
+    for r in db.query("SELECT meta FROM assets WHERE kind='developer_original' AND meta LIKE '%flyer_read%'"):
+        m = r["meta"] if isinstance(r["meta"], dict) else {}
+        if (m.get("single_flyer") or {}).get("sha256") == sha and (m.get("flyer_read") or {}).get("noticed"):
+            return m["flyer_read"]["noticed"] | {"artwork": posts.artwork({})}
+    return None
+
+
+def _may_read(p: dict, d: dict) -> str | None:
+    """Why this deal's picture may not be read now, or None."""
+    if not flyer_reading.available():
+        return NO_READER
+    if p["status"] != "draft" or posts.deal_route(p) != "direct" or (blocked(p) or {}):
+        return "This deal cannot be read now. Fill in the details yourself."
+    return READ_ONCE if d.get("reading") or _tried(d) else None
+
+
+def _reading_view(p: dict, d: dict) -> dict:
+    r = d.get("reading") or {}
+    return {"available": _may_read(p, d) is None, "state": r.get("state"), "running": r.get("ask") in _running, "label": r.get("label") or flyer_reading.TEST_LABEL,
+            "notes": r.get("notes") or [], "permit": r.get("permit"), "suggested": d.get("suggested") or [],
+            "attention": posts.deal_attention(p, d), "end_read": bool((d.get("tentative") or {}).get("read"))}
+
+
+def reading_picture(pid: str) -> dict:
+    """Exactly the picture a reading would use, for a person to look at first. Looking sends nothing."""
+    with db._lock:
+        p, d = _deal(pid)
+        why = _may_read(p, d)
+        if why:
+            raise DealError(why)
+        pic = flyer_reading.picture(p["composition"])
+        if not pic:
+            raise DealError(posts.DEAL_ORIGINAL)
+        return {"version": p["version"], "picture": pic["sha256"], "width": pic["width"], "height": pic["height"], "label": flyer_reading.TEST_LABEL,
+                "image": "data:image/jpeg;base64," + base64.b64encode(pic["data"]).decode()}
+
+
+def read(pid: str, body: dict) -> dict:
+    """One reading of one picture: recorded before it starts, never repeated, and used only if nothing about the
+    deal changed meanwhile. Whatever goes wrong, the deal stays a draft that a person can fill in."""
+    with db._lock:
+        p, d = _deal(pid)
+        if not posts.same_version(p, body.get("version")):
+            raise posts.Conflict(CHANGED)
+        why = _may_read(p, d)
+        if why:
+            raise DealError(why)
+        pic = flyer_reading.picture(p["composition"])
+        if not pic or body.get("picture") != pic["sha256"]:
+            raise posts.Conflict("The picture changed after you looked at it. Nothing was read. Please look again.")
+        reader, req, ask = flyer_reading.READER, flyer_reading.request(pic), uuid.uuid4().hex
+        a = db.one("SELECT meta FROM assets WHERE id=?", (d["asset_id"],))
+        with db.tx():
+            db.update("assets", "id", d["asset_id"], {"meta": dict(a["meta"], flyer_read={"digest": req["digest"], "at": db.now_iso()})})
+            p = _write(p, dict(d, reading={"state": "asked", "ask": ask, "digest": req["digest"], "at": db.now_iso(), "label": flyer_reading.TEST_LABEL}))
+        _running.add(ask)
+    try:
+        try:
+            found = flyer_reading.understand(reader(req), _name)       # nothing is locked while waiting
+        except Exception:                                  # its text may hold anything, so it is neither shown nor kept
+            found = None
+        return _apply(pid, ask, int(p["version"]), found)
+    finally:
+        _running.discard(ask)
+
+
+def _apply(pid: str, ask: str, version: int, found: dict | None) -> dict:
+    with db._lock:
+        p, d = _deal(pid)                                  # deleted meanwhile: not found, and nothing is written
+        r = d.get("reading") or {}
+        if r.get("state") != "asked" or r.get("ask") != ask or int(p["version"]) != version or p["status"] != "draft":
+            raise posts.Conflict("The deal was changed while the picture was being read, so the reading was not used.")
+        done = {k: r[k] for k in ("digest", "at", "label")}
+        if not found or not posts.deal_original(d):
+            return _write(p, dict(d, reading=done | {"state": "failed", "notes": [READ_FAILED]}))
+        new, notes, suggested, facts = dict(d), list(found["notes"]), [], dict(d.get("facts") or {})
+        for k, v in found["facts"].items():
+            mine = _value(d, k)
+            if not mine:
+                suggested.append(k)
+                if k in flyer_reading.NAMES:
+                    new[k] = v
+                else:
+                    facts[k] = v
+            elif mine.lower() != v.lower():
+                notes.append(f"You typed the {flyer_reading._names(k)} “{mine[:80]}”. The flyer seems to say “{v[:80]}”. Yours was kept.")
+        if found["end_date"]:
+            typed = (d.get("tentative") or {}).get("date")
+            if not typed:
+                new["tentative"] = {"date": found["end_date"], "time": None, "read": True}
+            elif typed != found["end_date"]:
+                notes.append(f"You entered another end date. The flyer seems to say {offers.label({'date': found['end_date']})}. Yours was kept.")
+        if found["attention"]:
+            noticed = {"kind": found["attention"], "look_for": found["look_for"]} | ({"why": found["why"]} if found.get("why") else {})
+            new["attention"] = noticed | {"artwork": posts.artwork(p["composition"])}
+        new |= {"facts": facts, "suggested": suggested, "reading": done | {"state": "done", "notes": notes, "permit": found["permit"]}}
+        new = {k: v for k, v in new.items() if v not in (None, "", {}, [])}
+        fields = {"title": new["project"]} if new.get("project") and new["project"] != d.get("project") else {}
+        if posts._own_words(p) == _app_words(d):
+            fields["caption"] = _app_words(new)
+        with db.tx():
+            if found["attention"]:
+                _remember(d, noticed)
+            return _write(p, new, **fields)
+
+
+def _remember(d: dict, noticed: dict) -> None:
+    """The finding belongs to the file: later uploads of it start with it, and its other unposted deals (copies and
+    deleted ones too) get it now, so none of them can be used while this one is held."""
+    meta = db.one("SELECT meta FROM assets WHERE id=?", (d["asset_id"],))["meta"]
+    db.update("assets", "id", d["asset_id"], {"meta": dict(meta, flyer_read=dict(meta.get("flyer_read") or {}, noticed=noticed))})
+    for row in db.query("SELECT id FROM posts WHERE status IN ('draft','ready') AND review LIKE ?", (f'%{d["sha256"]}%',)):
+        q = posts.get(row["id"])
+        other = claims.deal_of(q) or {}
+        if other.get("sha256") == d["sha256"] and not other.get("attention"):
+            _write(q, dict(other, attention=noticed | {"artwork": posts.artwork({})}))
 
 
 # ------------------------------------------------------------------ the screen
@@ -255,6 +419,11 @@ def view(pid: str) -> dict:
         out["claims"] = claims.find(p)["compare"]
         out["contacts"] = {k: s.get(k) or "" for k in ("phone", "email", "website")} | {"whatsapp": engine.whatsapp_number(s)}
         out["permit_qr"] = bool((p["composition"].get("qr") or {}).get("asset_id"))
+        out["facts"], out["details"] = d.get("facts") or {}, flyer_reading.on() or bool(d.get("facts"))
+        out["own_words"], out["reading"] = out["words"] != _app_words(d), _reading_view(p, d)
+        out["attention_reason"], out["attention_open"] = posts.attention_reason(p, d), posts.attention_open(p, d)
+        a = d.get("attention") or {}
+        out["findings"], out["noticed"] = (checks.findings(d) if a else None), [t for t in (a.get("why"), *(a.get("look_for") or [])) if t]
         out["review_token"], out["contacts_token"] = _identity(p, s), posts.contacts_token(s)
         return out
 
@@ -278,6 +447,8 @@ def _covered(p: dict, s: dict, body: dict) -> list[str]:
     given = body.get("confirmed") if isinstance(body.get("confirmed"), list) else []
     if set(TICKS) - {x for x in given if isinstance(x, str)}:
         raise DealError("Please tick each check once you have done it. Not sure? Press “Finish later”.")
+    if (claims.deal_of(p) or {}).get("attention") and posts.FINDINGS not in given:
+        raise DealError("Please look for what was noticed on the picture, and tick that it is not on our advert. Not sure? Press “Finish later”.")
     if body.get("permit") != "checked":
         raise DealError("Please answer the advert permit question. Not sure? Press “Finish later”.")
     if body.get("statement") is not True:
@@ -315,6 +486,9 @@ def approve(pid: str, body: dict) -> dict:
             raise DealError(why["reason"])
         if not (d.get("project") and d.get("developer")):
             raise DealError(posts.DEAL_NAMES)
+        h = posts.deal_hold(p, deal=True)
+        if h and (h["code"] == "differs" or (h["code"] in posts.ATTENTION and not posts.attention_open(p, d))):
+            raise DealError(h["reason"])         # an open finding is answered by its own tick below, or refused there
         ids = _covered(p, s, body)
         if not isinstance(body.get("offer_end"), dict):
             raise DealError(f"Please answer: {offers.QUESTION}")
