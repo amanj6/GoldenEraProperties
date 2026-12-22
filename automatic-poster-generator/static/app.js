@@ -1163,8 +1163,9 @@ async function viewPost(id) {
     } catch (e) { toast(e.message, 5000); }
   };
   const held = unfinished(p);
-  const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note && !held;
-  const canCheck = p.status !== 'posted' && !ready && !held;
+  const gone = p.deleted && p.status !== 'posted';      // the server refuses it: only Restore is offered
+  const ready = (p.status === 'ready' || p.status === 'posted') && !p.ready_note && !held && !gone;
+  const canCheck = p.status !== 'posted' && !ready && !held && !gone;
   // an offer that has ended can still be recorded as posted, for a day when it was open
   const endedOffer = p.status === 'ready' && held && p.hold.code === 'expired';
   if (endedOffer) postedDate.value = postedDate.max = p.review.offer_end.date;
@@ -1175,7 +1176,8 @@ async function viewPost(id) {
       h('div', {},
         h('div', { class: 'post-status' },
         h('p', {}, h('span', { class: 'badge ' + statusClass(p) }, statusLabel(p)), ' ', p.posted_date ? 'Posted on ' + fmtDate(p.posted_date) : ''),
-        p.ready_note && !held ? h('div', { class: 'notice warn', role: 'status' }, p.ready_note,
+        gone ? h('div', { class: 'notice warn', role: 'status' }, 'This post is in Deleted posts. To use it again, press Restore first.') : null,
+        p.ready_note && !held && !gone ? h('div', { class: 'notice warn', role: 'status' }, p.ready_note,
           p.status === 'ready' ? h('div', { class: 'row', style: { marginTop: '8px' } },
             h('button', { class: 'btn small', onclick: async () => { try { await POST('/api/today/add/' + id); toast('Added to Today ✓'); location.hash = '#/'; } catch (e) { toast(e.message, 5000); } } }, 'Look at it again in Today')) : null) : null,
         held ? h('div', { class: 'notice warn', role: 'status' }, h('strong', {}, 'Not finished yet. '), p.hold.reason,
@@ -1184,11 +1186,11 @@ async function viewPost(id) {
         p.composition && p.composition.slides ? h('p', { class: 'small' }, `🖐 Swipe post: cover shown, ${p.composition.slides.length} slides in total.`) : null),
       h('div', {},
         ready ? postActions(p, { video: !p.developer })
-          : (p.ready_note || held ? null : h('p', { class: 'small post-main-actions' }, 'Download becomes available after “Check before posting”.')),
+          : (p.ready_note || held || gone ? null : h('p', { class: 'small post-main-actions' }, 'Download becomes available after “Check before posting”.')),
         h('div', { class: 'row' },
           h('a', { class: ready ? 'btn small' : (held ? 'btn' : 'btn primary'), href: editHref }, '✏️ Edit'),
           canCheck ? h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting') : null,
-          ready || readyHeld(p) || held ? null : copyCaptionBtn(p, '📋 Copy draft caption', 'btn', true)),
+          ready || readyHeld(p) || held || gone ? null : copyCaptionBtn(p, '📋 Copy draft caption', 'btn', true)),
         h('h2', {}, 'Caption'),
         h('div', { class: 'card', style: { whiteSpace: 'pre-wrap' } }, p.caption || '(no caption)', '\n\n', p.hashtags || ''),
         p.source && p.source.url ? sourceBox(p.source, null) : null,
@@ -1462,7 +1464,8 @@ async function viewDealCheck(pid, at) {
   const removeDeal = h('button', { type: 'button', class: 'btn small danger', onclick: async () => {
     try { await DEL('/api/posts/' + pid); toast('Moved to Deleted posts.'); location.hash = '#/developer'; } catch (e) { out.replaceChildren(errorBox(e)); }
   } }, 'Remove this deal');
-  const save = (extra) => POST(`/api/deals/${pid}/save`, Object.assign({ version: v.version, project: project.value, developer: dev.value, caption: words.value }, extra));
+  // a permit doubt goes with every save, a yes never
+  const save = (extra) => POST(`/api/deals/${pid}/save`, Object.assign({ version: v.version, project: project.value, developer: dev.value, caption: words.value, permit: permitValue() === 'unsure' ? 'unsure' : null }, extra));
   const failed = (e) => { if (e.status === 409) { reload(e.message); return; } out.replaceChildren(errorBox(e)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   const top = [backLink('#/developer', 'Developer deals'), h('h1', {}, v.project || 'Check this deal'), flashLine()];
 
@@ -1509,17 +1512,17 @@ async function viewDealCheck(pid, at) {
   [project, dev, words].forEach((i) => i.addEventListener('input', touched));
   const later = h('button', { type: 'button', class: 'btn', onclick: async () => {
     later.disabled = true;
-    try { await save({ offer_end: offer.value(), permit: permitValue() === 'unsure' ? 'unsure' : null }); toast('Saved. It waits under “To finish”.', 4000); location.hash = '#/developer'; }
+    try { await save({ offer_end: offer.value() }); toast('Saved. It waits under “To finish”.', 4000); location.hash = '#/developer'; }
     catch (e) { later.disabled = false; failed(e); }
   } }, 'Finish later');
   const seen = (i) => i && i.complete && i.naturalWidth > 0;
   const approve = h('button', { type: 'button', class: 'btn primary big-btn', onclick: async () => {
+    const end = offer.value();
+    if ((end && end.choice === 'unsure') || permitValue() === 'unsure') { later.click(); return; }      // first, so a doubt is never dropped
     if (!project.value.trim() || !dev.value.trim()) { say('Add the project and developer names from the original. If a name is not there, press “Finish later”.', project.value.trim() ? dev : project); return; }
     if (changed()) { await saveWords(); return; }
     if (!seen(ours.img) || !seen(theirs.img)) { say('Both pictures must be showing before you can approve. Open the deal again.'); return; }
     if (v.problems.length) { say('Fix this first: ' + v.problems[0]); return; }
-    const end = offer.value();
-    if ((end && end.choice === 'unsure') || permitValue() === 'unsure') { later.click(); return; }
     if (!end) { say('Please answer: When does this offer end?', offer.el.querySelector('input')); return; }
     if (end.choice === 'date' && !end.date) { say('Enter the last day of the offer.', offer.el.querySelector('input[type=date]')); return; }
     const open = ticks.map((l) => l.querySelector('input')).find((i) => !i.checked);

@@ -189,7 +189,7 @@ def save(pid: str, body: dict) -> dict:
         if words in (None, old_words) and old_words == neutral_caption(d.get("project") or "", d.get("developer") or ""):
             words = neutral_caption(new.get("project") or "", new.get("developer") or "")   # still the app's own words
         if isinstance(body.get("offer_end"), dict):
-            new["tentative"] = _dates(body["offer_end"])
+            new["tentative"] = _dates(body["offer_end"]) or d.get("tentative")     # an earlier date is never lost
         unsure = _unsure(body)
         if unsure:
             new["unsure"] = dict(d.get("unsure") or {}, **unsure)      # stays until someone answers and approves
@@ -268,6 +268,11 @@ def _request_id(pid: str, body: dict) -> str:
     return hashlib.sha256(json.dumps([pid, keep], sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
+def _request(asked: str, p: dict) -> list:
+    """What makes a second press the same press: the answers, the approved result, and no deletion in between."""
+    return [asked, posts.release_token(p), *today._restored(p).values()]
+
+
 def _covered(p: dict, s: dict, body: dict) -> list[str]:
     """The checks this person's answers cover. Everything the post needs must be among them."""
     given = body.get("confirmed") if isinstance(body.get("confirmed"), list) else []
@@ -291,7 +296,7 @@ def approve(pid: str, body: dict) -> dict:
         p, d = _deal(pid)
         if p["status"] == "posted":
             raise DealError("This deal was already posted, so it is kept exactly as it was.")
-        if p["status"] == "ready" and (p.get("review") or {}).get("deal_request") == [asked, posts.release_token(p)]:
+        if p["status"] == "ready" and (p.get("review") or {}).get("deal_request") == _request(asked, p):
             _usable(p)                       # the same press again: the same result, while it may still be used
             return p
         if posts.same_version(p, body.get("version")) and _unsure(body):
@@ -325,7 +330,7 @@ def approve(pid: str, body: dict) -> dict:
                         or not posts.deal_original(d):
                     raise posts.Conflict(CHANGED)
                 _usable(q)                   # also when the offer ended while the picture was being made
-                db.update("posts", "id", pid, {"review": dict(q["review"], approved_via="deal", deal_request=[asked, posts.release_token(q)])})
+                db.update("posts", "id", pid, {"review": dict(q["review"], approved_via="deal", deal_request=_request(asked, q))})
         except BaseException:
             posts.drop_export(made)
             raise

@@ -54,8 +54,14 @@ def today_str(now: datetime | None = None) -> str:
     return (now or datetime.now(DUBAI)).astimezone(DUBAI).date().isoformat()
 
 
+def _restored(p: dict) -> dict:
+    """Set once a post came back from Deleted: what was seen or kept before that no longer counts."""
+    n = (p.get("review") or {}).get("restored")
+    return {"restored": n} if n else {}
+
+
 def fingerprint(p: dict) -> str:
-    blob = json.dumps({k: p.get(k) for k in PUBLIC_FIELDS}, sort_keys=True, default=str)
+    blob = json.dumps({k: p.get(k) for k in PUBLIC_FIELDS} | _restored(p), sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
@@ -83,8 +89,8 @@ def review_token(p: dict) -> str:
     details drawn on it. A Keep counts only for this; planning a day, writing a note or writing the same
     contact details in another way does not change it."""
     s = db.get_settings()
-    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p, s | posts.contact_fingerprint(s)), fresh_review(p)],
-                      default=str)
+    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p, s | posts.contact_fingerprint(s)), fresh_review(p),
+                       *_restored(p).values()], default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
@@ -446,6 +452,8 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             p = _draft_for(it)
             if not p:
                 raise TodayError("Open the post first.")
+            if p.get("deleted"):
+                raise TodayError(posts.DELETED)
             h = hold(p)
             if h and h["code"] != "tick":
                 raise TodayError(f"This post is not finished yet. {h['reason']}")

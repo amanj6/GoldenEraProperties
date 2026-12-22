@@ -2,7 +2,12 @@
 deal. Synthetic flyers only; every rule is asked of the server, never of the page."""
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import threading
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -797,3 +802,274 @@ def test_a_teaser_needs_the_deals_original_too(client):
     t = teaser(client, pid)
     (config.DATA_DIR / "originals" / f"upload_{posts.get(pid)['source']['asset_id']}.bin").write_bytes(flyer(1080, 8))
     assert check_deal(client, t).status_code == 400 and approve_usual(client, t).status_code == 400
+
+
+# ------------------------------------------------------------------ deleted posts, and coming back
+
+def ordinary(client):
+    return client.post("/api/posts", json={"title": "Plain", "category": "education", "composition": comp_for("editorial"),
+                                           "caption": "Plain words. Ask us."}).json()["id"]
+
+
+def on_usual_steps(client):
+    """A deal begun on the new screen and finished with the usual checks while the switch is off."""
+    config.SINGLE_FLYER_DEALS = True
+    pid = named(client)
+    config.SINGLE_FLYER_DEALS = False
+    assert client.post(f"/api/deals/{pid}/usual-steps", json={"version": posts.get(pid)["version"]}).status_code == 200
+    assert check_deal(client, pid).status_code == 200
+    return pid
+
+
+def older_checked(client):
+    pid = older_deal(client, approved=False)
+    assert check_deal(client, pid).status_code == 200
+    return pid
+
+
+KINDS = pytest.mark.parametrize("make", [ordinary, older_checked, on_usual_steps])
+
+
+def usual_body(pid):
+    """What an individual approval page opened now would send."""
+    p = posts.get(pid)
+    return {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"], "contacts_token": contacts_seen()}
+
+
+def delete(client, pid):
+    assert client.delete(f"/api/posts/{pid}").status_code == 200
+
+
+def restore(client, pid):
+    assert client.post(f"/api/posts/{pid}/restore").status_code == 200
+
+
+@KINDS
+def test_a_deleted_post_cannot_be_approved_from_an_open_page(client, make):
+    pid = make(client)
+    page = usual_body(pid)
+    delete(client, pid)
+    before = posts.get(pid)
+    for sent in (page, usual_body(pid)):
+        r = client.post(f"/api/posts/{pid}/approve", json=sent)
+        assert r.status_code == 400 and "Deleted" in r.json()["detail"]
+    assert posts.get(pid) == before and before["deleted"] == 1 and before["status"] == "draft" and not exports()
+
+
+@KINDS
+def test_restoring_needs_a_new_look_and_then_works_normally(client, make):
+    pid = make(client)
+    page = usual_body(pid)
+    delete(client, pid)
+    restore(client, pid)
+    assert client.post(f"/api/posts/{pid}/approve", json=page).status_code == 409 and not exports()
+    assert client.post(f"/api/posts/{pid}/approve", json=usual_body(pid)).status_code == 200
+    assert handed_over(client, pid) == {200}
+
+
+@KINDS
+def test_a_deleted_ready_post_is_not_handed_over_or_marked_posted(client, make, tmp_path):
+    pid = make(client)
+    assert client.post(f"/api/posts/{pid}/approve", json=usual_body(pid)).status_code == 200
+    token, files = client.get(f"/api/posts/{pid}").json()["release_token"], exports()
+    delete(client, pid)
+    before = posts.get(pid)
+    answers = [client.get(f"/api/posts/{pid}/download", params={"token": token}), client.get(f"/api/posts/{pid}/slides/1", params={"token": token}),
+               client.get(f"/api/posts/{pid}/caption", params={"token": token}), client.get(f"/api/posts/{pid}/video", params={"token": token}),
+               client.post(f"/api/posts/{pid}/video", json={"token": token}), client.post(f"/api/posts/{pid}/save-to-downloads", json={"token": token}),
+               client.post(f"/api/posts/{pid}/posted", json={"token": token})]
+    assert [r.status_code for r in answers] == [400] * 7 and all("Deleted" in r.json()["detail"] for r in answers)
+    assert posts.get(pid) == before and exports() == files and not (tmp_path / "Downloads").exists()
+    restore(client, pid)                                          # a rightful return: the same approved files, no new approval
+    assert handed_over(client, pid) == {200} and exports() == files
+    assert client.post(f"/api/posts/{pid}/posted", json={}).status_code == 200
+
+
+def test_a_deleted_drafts_caption_is_not_copied(client):
+    pid = ordinary(client)
+    ask = lambda: client.get(f"/api/posts/{pid}/caption", params={"draft": True}).status_code
+    assert ask() == 200
+    delete(client, pid)
+    assert ask() == 400
+    restore(client, pid)
+    assert ask() == 200
+
+
+def test_deleting_and_restoring_leaves_posted_history_as_it_was(client):
+    pid = ready(client)
+    assert client.post(f"/api/posts/{pid}/posted", json={"date": "2026-12-20"}).status_code == 200
+    was = posts.get(pid)
+    same = lambda: {k: v for k, v in posts.get(pid).items() if k not in ("deleted", "updated_at")} == \
+        {k: v for k, v in was.items() if k not in ("deleted", "updated_at")}
+    delete(client, pid)
+    assert same() and handed_over(client, pid) == {200}
+    restore(client, pid)
+    assert same() and handed_over(client, pid) == {200}
+
+
+def test_the_deal_and_check_screens_opened_before_a_deletion_are_stale(client):
+    pid = named(client)
+    v = view(client, pid)
+    delete(client, pid)
+    assert press(client, pid, v).status_code == 404
+    restore(client, pid)
+    assert press(client, pid, v).status_code == 409 and not exports()
+    assert press(client, pid).status_code == 200
+    old = older_deal(client, approved=False)
+    p = posts.get(old)
+    page = {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"], "offer_end": {"choice": "none"}}
+    delete(client, old)
+    restore(client, old)
+    assert client.post(f"/api/family/confirm/{old}", json=page).status_code == 409
+    assert check_deal(client, old).status_code == 200
+
+
+@pytest.mark.parametrize("make", [ordinary, older_checked])
+def test_today_asks_for_a_new_look_after_a_restore(client, make):
+    pid = make(client)
+    assert client.post(f"/api/today/add/{pid}").status_code == 200
+    item = lambda: next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
+    seen = opened(client, item()["id"])                           # a review screen left open
+    keep = lambda token: client.post(f"/api/today/items/{item()['id']}/decide", json={"decision": "keep", "review_token": token})
+    delete(client, pid)
+    assert keep(seen).status_code == 400
+    restore(client, pid)
+    assert keep(seen).status_code == 409
+    page = keep_in_today(client, pid)                             # an approval page left open
+    delete(client, pid)
+    approve_shown(client, page)
+    assert posts.get(pid)["status"] == "draft" and not exports()
+    restore(client, pid)
+    approve_shown(client, page)
+    assert posts.get(pid)["status"] == "draft" and not exports()
+    approve_shown(client, keep_in_today(client, pid))
+    assert posts.get(pid)["status"] == "ready"
+
+
+def test_a_failed_today_approval_is_not_retried_after_a_restore(client, monkeypatch):
+    pid = ordinary(client)
+    page = keep_in_today(client, pid)
+    with monkeypatch.context() as m:
+        m.setattr(posts, "render_export", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+        approve_shown(client, page)
+    it = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == pid)
+    assert it["outcome"] == "failed"
+    delete(client, pid)
+    restore(client, pid)
+    client.post("/api/today/approve", json={"retry": [it["id"]]})
+    assert posts.get(pid)["status"] == "draft" and not exports()
+
+
+@pytest.mark.parametrize("then", ["deleted", "deleted and restored"])
+def test_a_deletion_while_a_video_is_made_is_not_undone(client, monkeypatch, then):
+    from app.render import video
+    pid = ordinary(client)
+    assert client.post(f"/api/posts/{pid}/approve", json=usual_body(pid)).status_code == 200
+    if then == "deleted and restored":
+        delete(client, pid)
+        restore(client, pid)
+    n = posts.get(pid)["review"].get("restored")
+
+    def slow(comp, settings, out):
+        posts.soft_delete(pid)
+        if then != "deleted":
+            posts.soft_delete(pid, False)
+        Path(out).write_bytes(b"VIDEO")
+    monkeypatch.setattr(video, "make_video", slow)
+    r = client.post(f"/api/posts/{pid}/video", json={"token": client.get(f"/api/posts/{pid}").json()["release_token"]})
+    if then == "deleted":
+        assert r.status_code == 400 and "video" not in posts.get(pid)["review"] and not list((config.DATA_DIR / "exports").glob("*.mp4"))
+    else:
+        assert r.status_code == 200 and posts.get(pid)["review"]["restored"] == n + 1      # the rightful files, but old pages stay old
+
+
+def test_the_same_press_from_before_a_deletion_is_not_accepted_again(client):
+    pid = named(client)
+    v = view(client, pid)
+    assert press(client, pid, v).status_code == 200 and press(client, pid, v).status_code == 200
+    files = exports()
+    delete(client, pid)
+    restore(client, pid)
+    assert press(client, pid, v).status_code == 409 and exports() == files and handed_over(client, pid) == {200}
+
+
+def test_restoring_something_that_was_not_deleted_changes_nothing(client):
+    pid = ordinary(client)
+    before = posts.get(pid)
+    restore(client, pid)
+    assert posts.get(pid) == before
+    assert client.post("/api/posts", json={"title": "x", "category": "education", "composition": comp_for("editorial"), "caption": "x",
+                                           "review": {"restored": 5}}).json()["review"].get("restored") is None
+
+
+def test_a_deletion_waits_for_an_approval_in_progress(client, monkeypatch):
+    """Whichever comes first, a deleted post never ends up usable."""
+    pid, real, t = ordinary(client), posts.render_export, []
+
+    def draw(*a, **k):
+        t.append(threading.Thread(target=posts.soft_delete, args=(pid,)))
+        t[0].start()
+        t[0].join(0.3)
+        return real(*a, **k)
+    monkeypatch.setattr(posts, "render_export", draw)
+    client.post(f"/api/posts/{pid}/approve", json=usual_body(pid))
+    t[0].join(10)
+    assert posts.get(pid)["deleted"] == 1 and 200 not in handed_over(client, pid)
+
+
+# ------------------------------------------------------------------ a doubt goes with every save
+
+def deal_screen_requests(steps):
+    """Run the deal screen's own save code (static/app.js) and return what it would send."""
+    if not shutil.which("node"):
+        pytest.skip("needs node")
+    src = (Path(__file__).parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+    src = src[src.index("async function viewDealCheck"):src.index("async function viewWeek")]
+    lines, parts = src.split("\n"), []
+    for name in ("save", "permitValue", "saveWords", "later", "approve"):
+        i = next(k for k, ln in enumerate(lines) if ln.startswith(f"  const {name} = "))
+        j = i if lines[i].endswith(";") else next(k for k in range(i + 1, len(lines)) if lines[k].startswith("  }") and lines[k].endswith(";"))
+        parts += lines[i:j + 1]
+    code = "\n".join(parts)
+    stub = """
+    let dirty = true, choice = null, end = null; const sent = [], pid = 'P', v = { version: 3, problems: [], project: 'A', developer: 'B' };
+    const project = { value: 'A2' }, dev = { value: 'B' }, words = { value: 'W' }, ours = {}, theirs = {}, ticks = [], out = {};
+    const permit = { querySelector: () => (choice ? { value: choice } : null) }, offer = { value: () => end };
+    const POST = async (u, b) => { sent.push([u, b]); return {}; }, reload = async () => {}, failed = (e) => { throw e; }, toast = () => {}, say = () => {};
+    const location = {}, changed = () => dirty, seen = () => true;
+    const h = (t, a) => ({ disabled: false, click: a.onclick });
+    """
+    run = f"(async () => {{ {stub}\n{code}\n{steps}\nconsole.log(JSON.stringify(sent)); }})();"
+    r = subprocess.run(["node", "-e", run], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.parametrize("button,choice", [(b, c) for b in ("saveWords()", "approve.click()", "later.click()") for c in ("unsure", "checked", None)]
+                         + [("(dirty = false, approve.click())", "unsure")])
+def test_every_save_on_the_deal_screen_carries_a_permit_doubt_and_never_a_yes(button, choice):
+    sent = deal_screen_requests(f"choice = {json.dumps(choice)}; await {button};")
+    assert len(sent) == 1 and sent[0][0] == "/api/deals/P/save"
+    assert sent[0][1].get("permit") == ("unsure" if choice == "unsure" else None)
+    assert sent[0][1]["project"] == "A2" and "confirmed" not in sent[0][1] and "statement" not in sent[0][1]
+
+
+def test_approve_keeps_a_doubt_even_when_a_name_is_missing():
+    sent = deal_screen_requests("choice = 'unsure'; project.value = ''; await approve.click();")
+    assert len(sent) == 1 and sent[0][1]["permit"] == "unsure"
+    assert deal_screen_requests("choice = 'checked'; project.value = ''; await approve.click();") == []
+
+
+def test_a_doubt_saved_with_new_words_lasts_until_a_person_answers(client):
+    pid = named(client)
+    save(client, pid, offer_end={"choice": "date", "date": "2099-05-01"})
+    stale = posts.get(pid)["version"]
+    r = save(client, pid, developer="Sample Two", caption="Demo Tower by Sample Two. Ask us.", offer_end={"choice": "unsure"}, permit="unsure")
+    assert r.status_code == 200 and posts.clearance_hold(posts.get(pid))["code"] == "unsure"
+    assert view(client, pid)["offer"]["end"]["date"] == "2099-05-01"            # the date typed earlier is still offered
+    copy = client.post(f"/api/posts/{pid}/duplicate").json()["id"]
+    assert posts.clearance_hold(posts.get(copy))["code"] == "unsure"
+    assert client.post(f"/api/deals/{pid}/save", json={"version": stale, "project": "Old page"}).status_code == 409
+    assert save(client, pid, project="Demo Tower 2", permit="checked").status_code == 200      # a yes is never saved
+    assert posts.get(pid)["review"]["deal"]["unsure"] == {"expiry": True, "permit": True}
+    assert press(client, pid).status_code == 200 and "unsure" not in posts.get(pid)["review"]["deal"]

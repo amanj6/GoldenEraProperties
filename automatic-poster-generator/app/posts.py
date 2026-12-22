@@ -37,7 +37,8 @@ class Refused(ValueError):
 # What the app records about checks, approval and saved files. Never accepted from a request.
 _APP_REVIEW_KEYS = {"needs_family", "checked", "checked_at", "statement", "export_files", "export_origin",
                     "render_version", "render_inputs", "contacts", "previous_exports", "video", "approved_via",
-                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item", "deal", "deal_request", "from_deal"}
+                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item", "deal", "deal_request", "from_deal",
+                    "restored"}
 _PATCHABLE_REVIEW = {"confirmed_date"}
 
 
@@ -138,7 +139,26 @@ def update(pid: str, data: dict, version: int | None) -> dict:
 
 
 def soft_delete(pid: str, deleted: bool = True) -> None:
-    db.update("posts", "id", pid, {"deleted": 1 if deleted else 0, "updated_at": db.now_iso()})
+    """Move a post to Deleted, or bring it back. Coming back counts as a change for anything not posted yet:
+    a check or approval page opened before the deletion no longer fits it (Posted history stays as it was)."""
+    with db._lock:                       # never in the middle of an approval
+        p = get(pid)
+        if not p or bool(p.get("deleted")) == deleted:
+            return
+        fields = {"deleted": 1 if deleted else 0, "updated_at": db.now_iso()}
+        if not deleted and p["status"] != "posted":
+            review = p.get("review") or {}
+            fields |= {"version": int(p["version"]) + 1, "review": dict(review, restored=int(review.get("restored") or 0) + 1)}
+        db.update("posts", "id", pid, fields)
+
+
+DELETED = "This post is in Deleted posts, so it cannot be used. To use it again, restore it there first (Saved posts → Deleted)."
+
+
+def refuse_deleted(p: dict | None) -> None:
+    """Nothing in Deleted is approved, copied, saved or newly marked as posted. Posted history is kept."""
+    if p and p.get("deleted") and p.get("status") != "posted":
+        raise NotReady(DELETED)
 
 
 # What a copy keeps from the original's review: where the content came from and what the user
@@ -1008,6 +1028,7 @@ def release_token(p: dict) -> str:
 
 def check_release(p: dict | None, token: str | None = None, ended_ok: bool = False) -> None:
     """Raise unless this exact approved content may be given to a customer at this moment."""
+    refuse_deleted(p)
     if not p or p["status"] not in ("ready", "posted"):
         raise NotReady("This post is not approved. Finish its checks and approve it first.")
     if token is not None and token != release_token(p):
@@ -1020,6 +1041,7 @@ def check_release(p: dict | None, token: str | None = None, ended_ok: bool = Fal
 def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str:
     """The caption to paste, checked at the moment of copying."""
     p = get(pid)
+    refuse_deleted(p)
     if draft and p and p["status"] == "draft":
         h = clearance_hold(p)
         if h:
@@ -1055,6 +1077,7 @@ def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: 
     p = get(pid)
     if not p:
         raise KeyError(pid)
+    refuse_deleted(p)
     if version is not None and not same_version(p, version):
         raise Conflict(STALE_PAGE)
     if not deal and p["status"] != "posted" and deal_route(p) == "direct":
@@ -1399,12 +1422,16 @@ def make_video(pid: str, token: str | None = None) -> Path:
     tmp = config.data_path("exports", f".tmp-{db.new_id()}.mp4")
     try:
         video.make_video(p["composition"], db.get_settings(), tmp)
-        os.replace(tmp, out)
+        with db._lock:                   # drawing takes a while: the post may have been deleted or changed since
+            _ready_export(pid, token)
+            p = get(pid)
+            if export_key(p) != key:
+                raise NotReady(VIDEO_CHANGED_NOTE)
+            os.replace(tmp, out)
+            made = {"name": out.name, "export_key": key, "sha256": _hash_file(out), "size": out.stat().st_size, "made_at": db.now_iso()}
+            db.update("posts", "id", pid, {"review": dict(p.get("review") or {}, video=made)})
     finally:
         tmp.unlink(missing_ok=True)
-    review["video"] = {"name": out.name, "export_key": key, "sha256": _hash_file(out), "size": out.stat().st_size,
-                       "made_at": db.now_iso()}
-    db.update("posts", "id", pid, {"review": review})
     return out
 
 
