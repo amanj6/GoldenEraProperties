@@ -13,13 +13,13 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   was squash-merged into `main` at `fea9480`.
 - **Milestone 1B (marketing safeguards) is on local branch `poster-1b-safeguards`** (from
   `fea9480`): exact-content approval, claims and sources, offer expiry, a simpler Today, and a
-  focused closeout, in **draft** [PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15) at
-  `974b59d`. One further **local** commit corrects four defects found by the independent review
-  (section 14); it is not pushed. Nothing is merged.
+  focused closeout, in **draft** [PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15).
+  `1a8fec0` corrects four defects found by the independent review; the final correction after it binds
+  approval to the contact details that were seen (section 14). Nothing is merged.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the owner's review of the corrective commit, then separate decisions on (a)
-  pushing it to PR #15, marking that ready and merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
+- **Next permission needed:** independent review of PR #15, then separate decisions on (a)
+  marking it ready and merging, (b) the family trial, (c) B2 (blocked: section 9; needs its own
   explicit approval), (d) any live spend.
 
 ## 2. Original product vision
@@ -92,7 +92,7 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 0C (same PR) | [Lovable feasibility desk note](0C-feasibility.md); no account, migration or deployment. | Desk study, prices unverified |
 | 1A Stage A mocks ([PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13), squash `7345401`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
 | 1A Stage B1 readiness ([PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), squash `fea9480`) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
-| 1B marketing safeguards (branch `poster-1b-safeguards`, from `fea9480`, draft PR #15 plus one local corrective commit, not merged) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections **669 passed, 0 failed** (158 new in `tests/test_1b_*.py`; 41 of the 55 correction cases fail on `974b59d`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
+| 1B marketing safeguards (branch `poster-1b-safeguards`, from `fea9480`, draft PR #15, not merged) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections 669 passed; with the final contact correction 748 tests, 0 failed (237 new in `tests/test_1b_*.py`; 41 of 55 correction cases fail on `974b59d` and 68 of 79 contact cases on `1a8fec0`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -137,8 +137,9 @@ the phone, a real Meta draft paste and family usability. Away mode has automated
 4. Take one real developer deal through family correction and approval.
 
 **1B limitations:** a claim split over the fields of one picture is read together, but not one split
-over two slides or between caption and picture. Company details changed after Keep but before approval
-do not ask for a new look (a change before Keep does). The same flyer is recognised only as the
+over two slides or between caption and picture. Phone, email, website and confirmed WhatsApp are bound to
+what was seen through Keep, approval and Try again; the ORN, company name or logo changed after Keep are not
+(a change before Keep asks for a new look). The same flyer is recognised only as the
 identical file, so a re-saved or cropped copy counts as new. Wording checks read typed text only (caption, hashtags, poster, slides), not
 words inside a picture, and use narrow English patterns, so an unusual phrasing can be missed or
 an innocent one asked about. The app cannot open a source or judge a claim: a person compares, and a
@@ -370,7 +371,7 @@ old caption and flyer: renewal now needs a person to confirm that both match the
 direct ways to cover old wording or use the new flyer. It also restored test assertions and made the
 CLAUDE.md rule say that Granddad, Uncle or the owner can check and approve alone.
 
-The independent review of `974b59d` then found four defects, corrected in one local commit with tests
+The independent review of `974b59d` then found four defects, corrected in `1a8fec0` with tests
 written first: (1) a Keep must carry the identity of the exact material opened (`review_token`), and
 old ticks and seen slides never carry over; (2) one classification (`claims.is_developer`/`is_offer`)
 recognises developer files in any layout, slide or background, and generic ticks never clear a deal;
@@ -378,8 +379,13 @@ recognises developer files in any layout, slide or background, and generic ticks
 ended flyer keeps that history through renewal, copies and re-uploads, copies reuse the current terms
 already recorded, and "no end stated" is refused when the same material has a recorded date.
 
-Next decision for the owner: independent review of the corrective commit, then whether to push it to
-PR #15 and merge.
+The final correction closes the contact-details gap: a post kept, or a check screen opened, before the public
+phone, email, website or confirmed WhatsApp changed could still be approved with details nobody had seen. One
+normalised identity (`posts.contacts_token`, from the existing `contact_fingerprint`) is now part of Keep, slides
+seen, the approval page, Try again and the individual check screen (ordinary posts and deals), enforced by the
+server. The same details written another way, other settings and Posted history are unaffected.
+
+Next decision for the owner: independent review of PR #15, then whether to mark it ready and merge.
 The family trial (section 9) and B2 remain separate decisions.
 Sessions in this folder are read-only unless the owner says otherwise.
 

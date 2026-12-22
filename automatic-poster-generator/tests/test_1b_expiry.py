@@ -9,7 +9,7 @@ import pytest
 from app import ai_budget, config, db, posts, today
 from app.content import offers
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, check_deal, comp_for, flyer, opened, six_ideas
+from tests.helpers import approve_shown, check_deal, comp_for, contacts_seen, flyer, opened, six_ideas
 
 DAY = (offers.now() + timedelta(days=10)).date()          # a Dubai date well ahead of today
 
@@ -41,7 +41,7 @@ def ends(day=DAY, time=None, **kw):
 def approve(client, pid):
     p = posts.get(pid)
     ids = [i["id"] for i in checklist_for(p, db.get_settings())]
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": ids, "version": p["version"]})
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": ids, "version": p["version"]})
 
 
 def ready_deal(client, **end):

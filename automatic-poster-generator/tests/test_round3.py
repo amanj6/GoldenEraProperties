@@ -8,6 +8,7 @@ from app import db, enquiries, listings, posts, suggest
 from app.content import pillars
 from app.news import drafts
 from app.render import engine
+from tests.helpers import contacts_seen
 
 from .conftest import jpeg_bytes
 
@@ -135,7 +136,7 @@ def test_listing_ideas_and_permit_qr_blocks_approval(client):
     p = client.put(f"/api/posts/{p['id']}", json={"composition": comp, "caption": cap, "version": p["version"]}).json()
     cl = client.get(f"/api/posts/{p['id']}/checklist").json()
     assert cl["problems"] == []
-    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
+    r = client.post(f"/api/posts/{p['id']}/approve", json={"contacts_token": contacts_seen(), "checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
     assert r.status_code == 200 and "Message us “MARINA”" in r.json()["caption"]
 
 

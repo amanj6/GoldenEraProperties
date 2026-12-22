@@ -61,19 +61,30 @@ def fingerprint(p: dict) -> str:
 
 def seen_key(p: dict) -> str:
     """What 'every slide was seen' refers to: this content, in this state (a Ready post that needs a
-    fresh look must have its slides looked at again)."""
-    return fingerprint(p) + ":" + (fresh_review(p) or "")
+    fresh look must have its slides looked at again), with these contact details in the footer."""
+    return ":".join((fingerprint(p), fresh_review(p) or "", posts.contacts_token()))
 
 
 def _kept_same(it: dict, p: dict) -> bool:
-    """Is this still the post that was kept (what the public sees, and its source)?"""
-    return it.get("kept_fp") == fingerprint(p) and it.get("kept_cfp") in (None, posts.clearance_fp(p))
+    """Is this still the post that was kept (what the public sees, its source, and our contact details)?"""
+    return it.get("kept_fp") == fingerprint(p) and it.get("kept_cfp") in (None, posts.clearance_fp(p)) and _same_contacts(it)
+
+
+def _same_contacts(it: dict) -> bool:
+    return it.get("kept_contacts") == posts.contacts_token()
+
+
+def _changed_note(it: dict) -> str:
+    return CHANGED_SINCE_KEEP if _same_contacts(it) else posts.CONTACTS_CHANGED
 
 
 def review_token(p: dict) -> str:
     """What the review screen showed: the words, slides, source and offer of this post, and the company
-    details drawn on it. A Keep counts only for this; planning a day or writing a note does not change it."""
-    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p), fresh_review(p)], default=str)
+    details drawn on it. A Keep counts only for this; planning a day, writing a note or writing the same
+    contact details in another way does not change it."""
+    s = db.get_settings()
+    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p, s | posts.contact_fingerprint(s)), fresh_review(p)],
+                      default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
@@ -85,9 +96,10 @@ def _confirmed(it: dict, p: dict | None) -> list[str]:
 
 
 def ack_token(p: dict) -> str:
-    """The exact version shown on the approval screen. Approval goes ahead only for this version."""
-    blob = json.dumps([fingerprint(p), p.get("version"), p.get("status"), p.get("export_file"), fresh_review(p)],
-                      default=str)
+    """The exact version shown on the approval screen, with the contact details it will carry. Approval
+    (and Try again) goes ahead only for this version."""
+    blob = json.dumps([fingerprint(p), p.get("version"), p.get("status"), p.get("export_file"), fresh_review(p),
+                       posts.contacts_token()], default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
@@ -211,7 +223,7 @@ def _view(b: dict) -> dict:
         active = p and v["decision"] == "keep" and (p["status"] == "draft" or v["fresh"])
         if active and not _kept_same(it, p):
             v["changed"] = True          # changed after Keep: shown as "look again", never sent for approval
-            v["decision"], v["note"] = None, "This post was changed after you kept it. Please look at it again."
+            v["decision"], v["note"] = None, _changed_note(it)
         v["held"] = family_hold(p, verify=True) if p else None
         v["seen_all"], v["confirmed"] = _seen(it, p), _confirmed(it, p)
         if active:
@@ -443,6 +455,7 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
                 raise TodayError(f"Please look at all {slides} slides first (use Next).")
             it["post_id"] = p["id"]
             it["kept_fp"], it["kept_cfp"] = fingerprint(p), posts.clearance_fp(p)
+            it["kept_contacts"] = posts.contacts_token()
             it["seen_key"] = seen_key(p)
             it["kept_fresh"] = fresh_review(p)      # a Keep for an out-of-date Ready post counts only if given now
             it["seen_all"] = bool(seen_all or seen_before)
@@ -450,7 +463,7 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             it["confirmed"] = sorted({c for c in (_confirmed(it, p) if confirmed is None else confirmed) if c in allowed})
             it["confirmed_key"] = posts.clearance_fp(p)
         if decision is None:
-            it["kept_fp"], it["kept_cfp"], it["kept_fresh"] = None, None, None
+            it["kept_fp"], it["kept_cfp"], it["kept_fresh"], it["kept_contacts"] = None, None, None, None
         it["decision"] = decision
         it["outcome"], it["note"] = None, None
         idx = b["items"].index(it)
@@ -502,6 +515,7 @@ def _eligibility(it: dict, p: dict) -> tuple[list[str] | None, str | None]:
 
 
 CHANGED_SINCE_OPEN = "This post was changed after you opened it. Please look at it again."
+CHANGED_SINCE_KEEP = "This post was changed after you kept it. Please look at it again."
 LOOK_AGAIN = "This post changed after you looked at the approval page. Please look at it again."
 
 
@@ -553,7 +567,7 @@ def approve(acknowledged: bool, items: list | None = None, retry: list | None = 
                 continue                 # approved earlier; its files went out of date since: it needs a fresh look and Keep
             if not _kept_same(it, p):
                 it["decision"], it["kept_fp"], it["outcome"] = None, None, "changed"
-                it["note"] = "This post was changed after you kept it. Please look at it again."
+                it["note"] = _changed_note(it)
                 res["changed"].append(it["id"])
                 continue
             v = shown.get(it["id"]) or {}

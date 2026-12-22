@@ -120,6 +120,12 @@ def opened(client, item_id):
     return client.post(f"/api/today/items/{item_id}/open").json()["review_token"]
 
 
+def contacts_seen():
+    """The contact details a check screen opened now shows; an individual approval must carry them."""
+    from app import posts
+    return posts.contacts_token()
+
+
 # ------------------------------------------------------------- Today demo batch (synthetic)
 HASHTAGS = ["#DubaiRealEstate", "#GoldenEraProperties"]
 

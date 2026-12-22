@@ -157,7 +157,7 @@ def main() -> None:
     def approve_and_download(client, kind, title, comp, caption="Our words."):
         p = client.post("/api/posts", json={"kind": kind, "title": title, "composition": comp, "caption": caption}).json()
         cl = client.get(f"/api/posts/{p['id']}/checklist").json()
-        r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
+        r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in cl["items"]], "contacts_token": cl["contacts_token"], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
         if r.status_code != 200:
             raise SystemExit(f"approval failed for {title}: {r.text}")
         d = client.get(f"/api/posts/{p['id']}/download")

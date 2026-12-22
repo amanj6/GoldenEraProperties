@@ -984,16 +984,20 @@ async function viewCheck(id) {
     msg.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner', style: { width: '28px', height: '28px', borderWidth: '4px', margin: 0 } }),
       car ? ` Making the final ${post.composition.slides.length} pictures… this takes a few seconds.` : ' Making the final picture…'));
     try {
-      const p = await POST(`/api/posts/${id}/approve`, { checked, confirmed_date: dateInp ? dateInp.value : null, version: post.version });
+      const p = await POST(`/api/posts/${id}/approve`, { checked, confirmed_date: dateInp ? dateInp.value : null, version: post.version, contacts_token: cl.contacts_token });
       msg.replaceChildren();
       after.replaceChildren(readyActions(p));
       after.scrollIntoView({ behavior: 'smooth' });
-    } catch (e) { msg.replaceChildren(errorBox(e)); }
+    } catch (e) {
+      if (e.status === 409) { sessionStorage.setItem('gep_flash', e.message); route(); return; }   // changed meanwhile: show it afresh
+      msg.replaceChildren(errorBox(e));
+    }
     if (btn && btn.tagName === 'BUTTON') btn.disabled = false;
   };
   setView(
     backLink('#/edit/' + id, 'Back to editing'),
     h('h1', {}, 'Check before posting'),
+    flashLine(),
     h('p', { class: 'lead' }, 'Look at the final picture and tick each check. These are your checks: the app does not verify facts, prices or legal rules.'),
     h('div', { class: 'grid2' },
       h('div', {},

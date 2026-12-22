@@ -10,7 +10,7 @@ from PIL import Image
 
 from app import db, posts, storage
 from app.render import developer, engine, palettes
-from tests.helpers import (CONTACTS, EMAIL, PHONE, SINGLE_LAYOUTS, WEBSITE, band, band_differs, carousel_comp,
+from tests.helpers import (CONTACTS, EMAIL, PHONE, SINGLE_LAYOUTS, WEBSITE, band, band_differs, carousel_comp, contacts_seen,
                            comp_for, drawn_text, flyer, qr_matrix, qr_modules)
 
 WA_COMPANY = "+971 50 111 2222"        # stands in for the verified company WhatsApp number
@@ -213,7 +213,7 @@ def _approve(client, comp, caption="Our words."):
     p = client.post("/api/posts", json={"kind": "create", "title": "Footer check", "composition": comp,
                                         "caption": caption}).json()
     items = client.get(f"/api/posts/{p['id']}/checklist").json()["items"]
-    r = client.post(f"/api/posts/{p['id']}/approve", json={"checked": [i["id"] for i in items], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
+    r = client.post(f"/api/posts/{p['id']}/approve", json={"contacts_token": contacts_seen(), "checked": [i["id"] for i in items], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
     assert r.status_code == 200, r.text
     return p["id"]
 

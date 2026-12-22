@@ -615,7 +615,7 @@ def approve_post(pid: str, body: dict = Body(...)):
     if not posts.same_version(p, body.get("version")):
         err(409, posts.STALE_PAGE)
     return _post_out(_release(posts.approve, pid, body.get("checked") or [], body.get("confirmed_date"),
-                              version=body["version"]))
+                              version=body["version"], contacts=body.get("contacts_token") or ""))
 
 
 def _release(fn, *a, **k):

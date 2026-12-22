@@ -7,7 +7,7 @@ import pytest
 from app import db, posts, suggest, today
 from app.content import carousels, claims, library
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, carousel_comp, check_deal, comp_for, flyer, opened, six_ideas
+from tests.helpers import approve_shown, carousel_comp, check_deal, comp_for, contacts_seen, flyer, opened, six_ideas
 
 SRC = {"publisher": "Example News", "url": "https://example.test/report", "published": "2026-04-09"}
 
@@ -24,7 +24,7 @@ def make(client, caption="A plain guide for buyers.", comp=None, **extra):
 def approve(client, pid, without=()):
     p = posts.get(pid)
     ids = [i["id"] for i in checklist_for(p, db.get_settings()) if i["id"] not in without]
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": ids, "version": p["version"]})
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": ids, "version": p["version"]})
 
 
 def deal(client, caption, seed=1):

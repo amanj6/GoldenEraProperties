@@ -11,7 +11,7 @@ import pytest
 from app import db, posts, today
 from app.content import claims
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, carousel_comp, check_deal, comp_for
+from tests.helpers import approve_shown, carousel_comp, check_deal, comp_for, contacts_seen
 from tests.test_1b_expiry import DAY, approve, at, clock, deal, ends, releases, upload   # noqa: F401  (clock is a fixture)
 
 SOURCE = {"publisher": "Example News", "url": "https://example.test/report"}
@@ -157,7 +157,7 @@ def test_developer_material_saved_as_an_ordinary_post_gets_the_developer_checks(
     assert DEV <= ids and "permit_needed" not in ids
     r = check_deal(client, pid, checked=generic, **ends())
     assert r.status_code == 400 and "tick every check" in r.json()["detail"]
-    assert client.post(f"/api/posts/{pid}/approve", json={"checked": generic, "version": posts.get(pid)["version"]}).status_code == 400
+    assert client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": generic, "version": posts.get(pid)["version"]}).status_code == 400
     assert pid in [d["id"] for d in client.get("/api/developer/deals").json()["held"]]
     assert client.get(f"/api/posts/{pid}").json()["support"]["kind"] == "original"
     # the real checks still finish it
@@ -269,7 +269,7 @@ def test_teaching_warnings_costs_and_ordinary_attribution_stay_free(p):
 
 def test_the_reviewed_examples_go_out_only_after_the_source_check(client):
     pid = make(client, comp_for("bigword", text={"figure": "9%", "headline": "Net rental yield"}), source=SOURCE)
-    r = client.post(f"/api/posts/{pid}/approve", json={"checked": ["contacts", "spelling", "logo", "images", "permit_needed"], "version": 1})
+    r = client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": ["contacts", "spelling", "logo", "images", "permit_needed"], "version": 1})
     assert r.status_code == 400
     r = approve(client, pid)
     assert r.status_code == 200 and client.get(f"/api/posts/{pid}/download?token={r.json()['release_token']}").status_code == 200

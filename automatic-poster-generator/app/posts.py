@@ -332,6 +332,7 @@ def checklist(pid: str) -> dict:
     return {"items": items, "problems": problems, "warnings": info["warnings"], "review": review,
             "slides": len((p.get("composition") or {}).get("slides") or []),
             "needs_date": bool(review.get("needs_date") and not review.get("confirmed_date")),
+            "contacts_token": contacts_token(s),
             "blockers": v["blockers"], "advice": v["advice"], "evidence": v["evidence"]}
 
 
@@ -632,6 +633,8 @@ def final_caption(post: dict, settings: dict | None = None) -> str:
 # and is asked again each time, so an old page, a retry or a copied address cannot get round it.
 
 STALE_PAGE = "This post has changed since this page was opened. Open it again and look at the latest version."
+CONTACTS_CHANGED = ("The company contact details were changed after you looked at this post. "
+                    "Please look at it again.")
 
 
 def _own_words(p: dict) -> str:
@@ -897,9 +900,13 @@ def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str
     return (p.get("caption") or "") + (f"\n\n{p['hashtags']}" if p.get("hashtags") else "")
 
 
-def approve(pid: str, checked: list[str], confirmed_date: str | None = None, version: int | None = None) -> dict:
-    """Approve one post. With version, only if the post is still the one that was on the screen."""
+def approve(pid: str, checked: list[str], confirmed_date: str | None = None, version: int | None = None,
+            contacts: str | None = None) -> dict:
+    """Approve one post. With version, only if the post is still the one that was on the screen; with
+    contacts (a contacts_token), only if the company contact details are still the ones shown there."""
     with db._lock:
+        if contacts is not None and contacts != contacts_token():
+            raise Conflict(CONTACTS_CHANGED)
         return _approve(pid, checked, confirmed_date, version)
 
 
@@ -1059,6 +1066,12 @@ def contact_fingerprint(settings: dict) -> dict:
     writing the same number or address is not a change."""
     return {"phone": _norm_phone(settings.get("phone")), "email": str(settings.get("email") or "").strip().lower(),
             "website": _norm_site(settings.get("website")), "whatsapp": engine.whatsapp_number(settings)}
+
+
+def contacts_token(settings: dict | None = None) -> str:
+    """Which public contact details a person was shown. A Keep or an approval counts only for these."""
+    blob = json.dumps(contact_fingerprint(settings or db.get_settings()), sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
 def contacts_stale(p: dict, settings: dict | None = None) -> bool:

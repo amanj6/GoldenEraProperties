@@ -11,7 +11,7 @@ from PIL import Image
 
 from app import config, db, posts
 from app.render import engine
-from tests.helpers import carousel_comp, check_deal, comp_for, flyer
+from tests.helpers import carousel_comp, check_deal, comp_for, contacts_seen, flyer
 
 
 def make(client, comp, caption="Clear words for the caption.", kind="create", title="R3A", **extra) -> dict:
@@ -28,7 +28,7 @@ def checklist(client, pid) -> dict:
 
 def approve(client, pid):
     items = [i["id"] for i in checklist(client, pid)["items"]]
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
 
 
 def exports() -> set:

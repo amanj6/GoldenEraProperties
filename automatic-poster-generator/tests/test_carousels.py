@@ -10,6 +10,7 @@ from PIL import Image
 from app import db, posts
 from app.content.carousels import CAROUSELS
 from app.render import engine, palettes
+from tests.helpers import contacts_seen
 
 BAD = {"truncated", "small_text", "missing_background"}
 
@@ -46,7 +47,7 @@ def test_slide_comp_shares_the_look_and_numbers_slides():
 
 def _approve(client, pid):
     items = [i["id"] for i in client.get(f"/api/posts/{pid}/checklist").json()["items"]]
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"]})
 
 
 def test_swipe_post_check_and_download_all_slides(client):

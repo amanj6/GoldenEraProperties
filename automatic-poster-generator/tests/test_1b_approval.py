@@ -10,7 +10,7 @@ import pytest
 
 from app import config, db, posts, sync, today
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, carousel_comp, comp_for, flyer, opened, six_ideas
+from tests.helpers import approve_shown, carousel_comp, comp_for, contacts_seen, flyer, opened, six_ideas
 
 WORDS = "Demo Tower by Sample Developers – ask us for the official details."
 
@@ -31,7 +31,7 @@ def confirm(client, pid, **extra):
 
 
 def approve(client, pid, **extra):
-    return client.post(f"/api/posts/{pid}/approve", json={"checked": ticks(pid), "version": posts.get(pid)["version"]} | extra)
+    return client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": ticks(pid), "version": posts.get(pid)["version"]} | extra)
 
 
 def ready_deal(client, seed=1):
