@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import zipfile
+from functools import lru_cache
 from datetime import date, datetime
 from pathlib import Path
 
@@ -36,7 +37,8 @@ class Refused(ValueError):
 # What the app records about checks, approval and saved files. Never accepted from a request.
 _APP_REVIEW_KEYS = {"needs_family", "checked", "checked_at", "statement", "export_files", "export_origin",
                     "render_version", "render_inputs", "contacts", "previous_exports", "video", "approved_via",
-                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item"}
+                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item", "deal", "deal_request", "from_deal",
+                    "restored"}
 _PATCHABLE_REVIEW = {"confirmed_date"}
 
 
@@ -73,6 +75,8 @@ def create(data: dict) -> dict:
         "source": data.get("source") or {}, "created_at": now, "updated_at": now, "version": 1,
     }
     row["review"] = dict(row["review"])
+    if claims.made_from(row):
+        row["review"]["from_deal"] = claims.made_from(row)[0]
     with db._lock:                       # the reply word is chosen and saved in one step
         row["review"].setdefault("cta_code", new_cta_code(row))
         db.insert("posts", row)
@@ -117,6 +121,9 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             review.pop("checked", None)
             review.pop("checked_at", None)
             fields["review"] = review
+        link = claims.made_from(p) or claims.made_from(p | fields)
+        if link and not (p["review"] or {}).get("from_deal"):        # an edit never cuts a post loose from its deal
+            fields["review"] = dict(fields.get("review") or p["review"] or {}, from_deal=link[0])
         if "review_patch" in data:
             if set(data["review_patch"] or {}) - _PATCHABLE_REVIEW:
                 raise Refused("That can only be recorded by doing the check in the app.")
@@ -132,7 +139,26 @@ def update(pid: str, data: dict, version: int | None) -> dict:
 
 
 def soft_delete(pid: str, deleted: bool = True) -> None:
-    db.update("posts", "id", pid, {"deleted": 1 if deleted else 0, "updated_at": db.now_iso()})
+    """Move a post to Deleted, or bring it back. Coming back counts as a change for anything not posted yet:
+    a check or approval page opened before the deletion no longer fits it (Posted history stays as it was)."""
+    with db._lock:                       # never in the middle of an approval
+        p = get(pid)
+        if not p or bool(p.get("deleted")) == deleted:
+            return
+        fields = {"deleted": 1 if deleted else 0, "updated_at": db.now_iso()}
+        if not deleted and p["status"] != "posted":
+            review = p.get("review") or {}
+            fields |= {"version": int(p["version"]) + 1, "review": dict(review, restored=int(review.get("restored") or 0) + 1)}
+        db.update("posts", "id", pid, fields)
+
+
+DELETED = "This post is in Deleted posts, so it cannot be used. To use it again, restore it there first (Saved posts → Deleted)."
+
+
+def refuse_deleted(p: dict | None) -> None:
+    """Nothing in Deleted is approved, copied, saved or newly marked as posted. Posted history is kept."""
+    if p and p.get("deleted") and p.get("status") != "posted":
+        raise NotReady(DELETED)
 
 
 # What a copy keeps from the original's review: where the content came from and what the user
@@ -161,6 +187,11 @@ def duplicate(pid: str) -> dict:
     review = {k: v for k, v in (p.get("review") or {}).items() if k in _COPY_REVIEW_KEYS}
     if (p.get("review") or {}).get("status") in ("needs_review", "reviewed_by_user"):
         review["status"] = "needs_review"
+    deal = claims.deal_of(p)
+    if deal:                  # a copy keeps what must still be established, never the approval
+        review["deal"] = {k: deal[k] for k in ("asset_id", "sha256", "shown_sha256", "project", "developer", "route", "unsure") if k in deal}
+    if (p.get("review") or {}).get("from_deal"):
+        review["from_deal"] = p["review"]["from_deal"]
     caption = _strip_old_code_lines(p.get("caption") or "", (p.get("review") or {}).get("cta_code") or "",
                                     db.get_settings())
     return create({k: p[k] for k in ("kind", "category", "topic_id", "news_id", "composition", "hashtags", "source")}
@@ -655,6 +686,12 @@ def clearance_fp(p: dict) -> str:
     end = (p.get("review") or {}).get("offer_end")
     if end:
         parts.append({k: v for k, v in end.items() if k != "at"})
+    deal = claims.deal_of(p)
+    if deal:
+        parts.append({"deal": {k: deal.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}})
+    for i in claims.made_from(p):       # which check of its deal this post relied on
+        d = (get(i) or {}).get("review") or {}
+        parts.append({"from_deal": [i, d.get("family_cfp"), d.get("family_checked_at")]})
     blob = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 
@@ -746,7 +783,7 @@ def offer_lapse(p: dict) -> datetime | None:
     """When this offer last ended, on this post or on another one that used the same developer file. A
     renewal, a copy, a second upload or "not sure" in between does not make an old flyer current again."""
     mine, found = _offer_files(p), []
-    kin = (p.get("id"), (p.get("source") or {}).get("from_post"))
+    kin = (p.get("id"), (p.get("source") or {}).get("from_post"), (p.get("review") or {}).get("from_deal"))
     for q in db.query("SELECT * FROM posts WHERE json_extract(review,'$.offer_end.terms_asset') IS NOT NULL OR "
                       "json_extract(review,'$.offer_end.lapsed') IS NOT NULL OR json_extract(review,'$.offer_end.date') <= ?",
                       (offers.now().date().isoformat(),)):
@@ -824,7 +861,112 @@ def wording_hold(p: dict) -> dict | None:
     return None
 
 
-def clearance_hold(p: dict | None, ended_ok: bool = False) -> dict | None:
+DEAL_ACTION = "Check this deal"
+DEAL_NAMES = "Add the project and developer names, as they appear on the developer’s original."
+DEAL_ORIGINAL = "The developer’s original for this deal is missing or is not the one it was started with."
+DEAL_COMPARE = "Compare our advert with the developer’s original, then approve it."
+DEAL_ROUTE = "Finish this deal on its own screen, under Developer deals."
+UNSURE_WORDS = {"expiry": "when the offer ends", "permit": "the advert permit"}
+
+
+def deal_route(p: dict) -> str | None:
+    """How a one-picture deal is approved: "direct" (its own screen), "standard" (moved to the usual steps),
+    or None for every other post."""
+    d = claims.deal_of(p)
+    return (d.get("route") or "direct") if d else None
+
+
+def deal_original(d: dict, full: bool = True) -> bool:
+    """Is the uploaded original still there and (full) exactly the file this deal was started with?"""
+    a = db.one("SELECT * FROM assets WHERE id=? AND kind='developer_original'", (d.get("asset_id") or "",))
+    if not a:
+        return False
+    raw, shown = config.DATA_DIR / "originals" / f"upload_{a['id']}.bin", storage.asset_path(a)
+    if not raw.is_file() or not shown.is_file():
+        return False
+    return not full or (_hash_file(raw) == d.get("sha256") and _hash_file(shown) == d.get("shown_sha256"))
+
+
+PARENT_COMPARE = "Compare this post with the deal it was made from, then tick the checks."
+PARENT_OPEN = ("The deal this post was made from is not finished, was changed, or someone was not sure about it. "
+               "Finish that deal first, then check this post.")
+PARENT_GONE = "The deal this post was made from was removed, so this post cannot be used. Remove it too."
+PARENT_ENDED = "The offer behind this post has ended. Finish that deal with the current terms, or start a new one, first."
+MATERIAL = "The developer’s original is missing or has changed since it was checked. Compare it again."
+
+
+def parent_hold(p: dict, ended_ok: bool = False, seen: tuple = ()) -> dict | None:
+    """A post that promotes a deal may be used only while that deal itself is checked, unchanged and current."""
+    for i in claims.made_from(p):
+        q = get(i)
+        if not q or q.get("deleted") or i in seen:
+            return _hold("parent", PARENT_GONE, "See why")
+        if not claims.is_offer(q):
+            continue
+        if offers.ended(_end(q)):
+            if ended_ok:
+                continue
+            return _hold("parent", PARENT_ENDED, "See why") | {"deal": i}
+        if q["status"] != "posted" and (clearance_hold(q, ended_ok, seen=(*seen, p.get("id"))) or
+                                        (claims.is_developer(q) and not cleared(q))):
+            return _hold("parent", PARENT_OPEN, "See why") | {"deal": i}
+    return None
+
+
+@lru_cache(maxsize=256)
+def _known_hash(path: str, size: int, mtime: int) -> str:
+    return _hash_file(Path(path))
+
+
+def _own_material(p: dict, fresh: bool = False) -> dict:
+    """The developer files behind this post, as exact fingerprints: {asset: [uploaded file, picture shown]}, None
+    for a file that is not there. fresh reads every byte again instead of trusting an unchanged size and time."""
+    out = {}
+    for i in dict.fromkeys([*claims.flyers(p), _end(p).get("terms_asset")]):
+        a = db.one("SELECT * FROM assets WHERE id=?", (i,)) if i else None
+        if i:
+            files = [config.DATA_DIR / "originals" / f"upload_{i}.bin", storage.asset_path(a) if a else None]
+            out[i] = [None if not f or not f.is_file() else _hash_file(f) if fresh else
+                      _known_hash(str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in files]
+    return out
+
+
+def material(p: dict, fresh: bool = False) -> dict:
+    """The same, with the files of the deals this post was made from: what a person compares it with."""
+    out = {}
+    for q in [get(i) for i in claims.made_from(p)] + [p]:
+        out |= _own_material(q, fresh) if q else {}
+    return out
+
+
+def material_ok(p: dict) -> bool:
+    """Is everything here to compare with, and are the deals behind this post still on the files checked there?"""
+    for q in filter(None, (get(i) for i in claims.made_from(p))):
+        was = (q.get("review") or {}).get("family_files")
+        if was and was != _own_material(q, fresh=True):
+            return False
+    return all(None not in files for files in material(p, fresh=True).values())
+
+
+def deal_hold(p: dict, deal: bool = False) -> dict | None:
+    """What a one-picture deal still needs, on every route and whether or not the new screen is switched on.
+    deal is True only inside that screen's own approval."""
+    d = claims.deal_of(p)
+    if not d:
+        return None
+    if d.get("asset_id") not in claims.flyers(p) or (p.get("status") == "draft" and not deal_original(d, full=False)):
+        return _hold("original", DEAL_ORIGINAL, DEAL_ACTION)
+    if not (d.get("project") and d.get("developer")):
+        return _hold("names", DEAL_NAMES, DEAL_ACTION)
+    unsure = [UNSURE_WORDS[k] for k in UNSURE_WORDS if (d.get("unsure") or {}).get(k)]
+    if unsure:
+        return _hold("unsure", f"Someone was not sure about {' and '.join(unsure)}. Find out, then check the deal.", DEAL_ACTION)
+    if p.get("status") == "draft" and deal_route(p) == "direct" and not deal:
+        return _hold("deal", DEAL_COMPARE, DEAL_ACTION)
+    return None
+
+
+def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False, seen: tuple = ()) -> dict | None:
     """Why this unposted post may not be approved or released now ({code, reason, action}), or None.
     ended_ok is only for recording that it was posted while the offer was still open."""
     if not p or p.get("status") not in ("draft", "ready"):
@@ -839,8 +981,19 @@ def clearance_hold(p: dict | None, ended_ok: bool = False) -> dict | None:
         if not ended_ok:
             return h or offer
         offer = None
+    own = deal_hold(p, deal)
+    if own:
+        return h or own
+    parent = parent_hold(p, ended_ok, seen)
+    if parent:                     # its own problem is named first, but the deal has to be finished before it
+        return parent | (h or offer or {}) | {"parent": parent["reason"]}
     if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
         return h or _hold("deal", DEV_REASON, "Check price and contacts")
+    if claims.made_from(p) and not cleared(p):            # also after that deal was checked again
+        return h or offer or _hold("deal", PARENT_COMPARE, "Check this post")
+    if p["status"] == "draft" and (claims.is_developer(p) or claims.made_from(p)) and \
+            (p.get("review") or {}).get("family_files") != material(p):
+        return h or offer or _hold("original", MATERIAL, "Check the original again")
     if h or offer:
         return h or offer
     if p["status"] == "ready" and not claims.is_developer(p):
@@ -875,6 +1028,7 @@ def release_token(p: dict) -> str:
 
 def check_release(p: dict | None, token: str | None = None, ended_ok: bool = False) -> None:
     """Raise unless this exact approved content may be given to a customer at this moment."""
+    refuse_deleted(p)
     if not p or p["status"] not in ("ready", "posted"):
         raise NotReady("This post is not approved. Finish its checks and approve it first.")
     if token is not None and token != release_token(p):
@@ -887,6 +1041,7 @@ def check_release(p: dict | None, token: str | None = None, ended_ok: bool = Fal
 def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str:
     """The caption to paste, checked at the moment of copying."""
     p = get(pid)
+    refuse_deleted(p)
     if draft and p and p["status"] == "draft":
         h = clearance_hold(p)
         if h:
@@ -901,13 +1056,14 @@ def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str
 
 
 def approve(pid: str, checked: list[str], confirmed_date: str | None = None, version: int | None = None,
-            contacts: str | None = None) -> dict:
+            contacts: str | None = None, deal: bool = False) -> dict:
     """Approve one post. With version, only if the post is still the one that was on the screen; with
-    contacts (a contacts_token), only if the company contact details are still the ones shown there."""
+    contacts (a contacts_token), only if the company contact details are still the ones shown there.
+    deal is set only by a one-picture deal's own screen (app/deals.py); no other route approves those."""
     with db._lock:
         if contacts is not None and contacts != contacts_token():
             raise Conflict(CONTACTS_CHANGED)
-        return _approve(pid, checked, confirmed_date, version)
+        return _approve(pid, checked, confirmed_date, version, deal)
 
 
 def same_version(p: dict, version) -> bool:
@@ -917,18 +1073,23 @@ def same_version(p: dict, version) -> bool:
         return False
 
 
-def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: int | None) -> dict:
+def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: int | None, deal: bool = False) -> dict:
     p = get(pid)
     if not p:
         raise KeyError(pid)
+    refuse_deleted(p)
     if version is not None and not same_version(p, version):
         raise Conflict(STALE_PAGE)
-    h = clearance_hold(p)
+    if not deal and p["status"] != "posted" and deal_route(p) == "direct":
+        raise NotReady((clearance_hold(p) or {}).get("reason") or DEAL_ROUTE)
+    h = clearance_hold(p, deal=deal)
     if h:
         raise NotReady(h["reason"])
     if p["status"] == "posted":
         raise NotReady("This post was already posted, so its picture is kept exactly as it was. "
                        "To change it, make a copy (Saved posts → Duplicate).")
+    if (claims.is_developer(p) or claims.made_from(p)) and (p.get("review") or {}).get("family_files") != material(p, fresh=True):
+        raise NotReady(MATERIAL)
     review = dict(p.get("review") or {})
     if confirmed_date:
         review["confirmed_date"] = confirmed_date
@@ -947,24 +1108,40 @@ def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: 
     if review.get("status") == "needs_review":
         review["status"] = "reviewed_by_user"
     export_file = render_export(pid)
-    if p.get("export_file") and p["export_file"] != export_file:
-        # the earlier file (for example one made before the contact footer) is kept, not replaced
-        review["previous_exports"] = (review.get("previous_exports") or []) + [
-            {"file": p["export_file"], "render_version": review.get("render_version"),
-             "checked_at": review.get("checked_at") if p["status"] == "ready" else None}]
-    review["render_version"] = engine.RENDER_VERSION
-    review["export_files"] = _file_hashes(export_file)
-    review["render_inputs"] = render_inputs_key(p)
-    review["contacts"] = contact_fingerprint(db.get_settings())
-    if claims.find(p)["compare"]:
-        review["claims_cfp"] = clearance_fp(p)    # a person compared these claims with their source just now
-    review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
-    review.pop("video", None)                     # a video belongs to one approved export
-    db.update("posts", "id", pid, {"review": review, "status": "ready",
-                                   "export_file": export_file, "updated_at": db.now_iso(),
-                                   "caption": final_caption({**p, "review": review}),
-                                   "version": int(p["version"]) + 1})
+    try:
+        if p.get("export_file") and p["export_file"] != export_file:
+            # the earlier file (for example one made before the contact footer) is kept, not replaced
+            review["previous_exports"] = (review.get("previous_exports") or []) + [
+                {"file": p["export_file"], "render_version": review.get("render_version"),
+                 "checked_at": review.get("checked_at") if p["status"] == "ready" else None}]
+        review["render_version"] = engine.RENDER_VERSION
+        review["export_files"] = _file_hashes(export_file)
+        review["render_inputs"] = render_inputs_key(p)
+        review["contacts"] = contact_fingerprint(db.get_settings())
+        if claims.find(p)["compare"]:
+            review["claims_cfp"] = clearance_fp(p)    # a person compared these claims with their source just now
+        review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
+        review.pop("video", None)                     # a video belongs to one approved export
+        db.update("posts", "id", pid, {"review": review, "status": "ready",
+                                       "export_file": export_file, "updated_at": db.now_iso(),
+                                       "caption": final_caption({**p, "review": review}),
+                                       "version": int(p["version"]) + 1})
+    except BaseException:
+        drop_export(export_file)          # never leave a finished picture that no approval owns
+        raise
     return get(pid)
+
+
+def drop_export(export_file: str | None) -> None:
+    """Remove the picture of an approval that did not finish. Saved names are never reused, so this can
+    only be that attempt's own new file."""
+    path = (config.DATA_DIR / (export_file or "-")).resolve()
+    if (config.DATA_DIR / "exports").resolve() not in path.parents:
+        return
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _save_image(im: Image.Image, path: Path, ext: str) -> None:
@@ -1245,12 +1422,16 @@ def make_video(pid: str, token: str | None = None) -> Path:
     tmp = config.data_path("exports", f".tmp-{db.new_id()}.mp4")
     try:
         video.make_video(p["composition"], db.get_settings(), tmp)
-        os.replace(tmp, out)
+        with db._lock:                   # drawing takes a while: the post may have been deleted or changed since
+            _ready_export(pid, token)
+            p = get(pid)
+            if export_key(p) != key:
+                raise NotReady(VIDEO_CHANGED_NOTE)
+            os.replace(tmp, out)
+            made = {"name": out.name, "export_key": key, "sha256": _hash_file(out), "size": out.stat().st_size, "made_at": db.now_iso()}
+            db.update("posts", "id", pid, {"review": dict(p.get("review") or {}, video=made)})
     finally:
         tmp.unlink(missing_ok=True)
-    review["video"] = {"name": out.name, "export_key": key, "sha256": _hash_file(out), "size": out.stat().st_size,
-                       "made_at": db.now_iso()}
-    db.update("posts", "id", pid, {"review": review})
     return out
 
 

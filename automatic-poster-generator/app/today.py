@@ -54,8 +54,14 @@ def today_str(now: datetime | None = None) -> str:
     return (now or datetime.now(DUBAI)).astimezone(DUBAI).date().isoformat()
 
 
+def _restored(p: dict) -> dict:
+    """Set once a post came back from Deleted: what was seen or kept before that no longer counts."""
+    n = (p.get("review") or {}).get("restored")
+    return {"restored": n} if n else {}
+
+
 def fingerprint(p: dict) -> str:
-    blob = json.dumps({k: p.get(k) for k in PUBLIC_FIELDS}, sort_keys=True, default=str)
+    blob = json.dumps({k: p.get(k) for k in PUBLIC_FIELDS} | _restored(p), sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
@@ -83,8 +89,8 @@ def review_token(p: dict) -> str:
     details drawn on it. A Keep counts only for this; planning a day, writing a note or writing the same
     contact details in another way does not change it."""
     s = db.get_settings()
-    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p, s | posts.contact_fingerprint(s)), fresh_review(p)],
-                      default=str)
+    blob = json.dumps([posts.clearance_fp(p), posts.render_inputs_key(p, s | posts.contact_fingerprint(s)), fresh_review(p),
+                       *_restored(p).values()], default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
 
@@ -446,6 +452,8 @@ def decide(item_id: str, decision: str | None, seen_all: bool = False, confirmed
             p = _draft_for(it)
             if not p:
                 raise TodayError("Open the post first.")
+            if p.get("deleted"):
+                raise TodayError(posts.DELETED)
             h = hold(p)
             if h and h["code"] != "tick":
                 raise TodayError(f"This post is not finished yet. {h['reason']}")
@@ -638,9 +646,10 @@ def _offer_answer(p: dict, offer_end) -> dict:
 
 
 def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_date: str | None = None,
-                   offer_end: dict | None = None) -> dict:
+                   offer_end: dict | None = None, deal: bool = False) -> dict:
     """One person records the specific checks they have done, for exactly the version on their screen.
-    The post can then be reviewed in Today. Checking never approves anything."""
+    The post can then be reviewed in Today. Checking never approves anything. deal is set only by a
+    one-picture deal's own screen, which approves in the same step (app/deals.py)."""
     with db._lock:
         p = posts.get(pid)
         if not p or p.get("deleted"):
@@ -649,13 +658,31 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
             raise TodayError("That post was already posted, so it is kept exactly as it was.")
         if not posts.same_version(p, version):
             raise posts.Conflict(posts.STALE_PAGE)
+        route = posts.deal_route(p)
+        if route == "direct" and not deal:
+            raise TodayError(posts.DEAL_ROUTE)
+        parent = posts.parent_hold(p)
+        if parent:
+            raise TodayError(parent["reason"])
         if p["status"] == "ready" and not hold(p, verify=True):
             raise TodayError("This post is already approved. There is nothing to check.")
         r = dict(p.get("review") or {})
         if claims.is_offer(p) and isinstance(offer_end, dict) and offer_end.get("choice") == "unsure":
             r["offer_end"] = _offer_answer(p, offer_end)        # kept for later; nothing is cleared
+            if route:                                           # a one-picture deal's doubt also travels with its copies
+                d = claims.deal_of(p)
+                r["deal"] = dict(d, unsure=dict(d.get("unsure") or {}, expiry=True))
             db.update("posts", "id", pid, {"review": r, "version": int(p["version"]) + 1, "updated_at": db.now_iso()})
             return posts.get(pid)
+        if route:
+            d = dict(claims.deal_of(p))
+            if d.get("asset_id") not in claims.flyers(p) or not posts.deal_original(d):
+                raise TodayError(posts.DEAL_ORIGINAL)
+            if not (d.get("project") and d.get("developer")):
+                raise TodayError(posts.DEAL_NAMES)
+            if (d.get("unsure") or {}).get("expiry") and not isinstance(offer_end, dict):
+                raise TodayError(f"Please answer: {offers.QUESTION}")
+            r["deal"] = {k: v for k, v in d.items() if k not in ("unsure", "tentative")}      # both are answered now
         items = {i["id"] for i in checks.checklist_for(p, db.get_settings())}
         chosen = sorted({c for c in checked or [] if c in items})
         needed = items - GENERAL_CHECKS - {"all_slides"}
@@ -676,6 +703,11 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
         blockers = posts.validate(pid)["blockers"]
         if blockers:             # ticks never clear a problem the app can see (e.g. a [placeholder])
             raise TodayError("Fix this first, then tick again: " + blockers[0]["message"])
+        if claims.is_developer(p) or claims.made_from(p):       # exactly which files were compared
+            if not posts.material_ok(p):
+                raise TodayError("The developer’s original is missing or was replaced, so there is nothing to compare with. "
+                                 "Start again with the developer’s flyer.")
+            r["family_files"] = posts.material(dict(p, review=r), fresh=True)
         r["family_checked"] = chosen
         r["family_checked_at"] = db.now_iso()
         r["family_cfp"] = posts.clearance_fp(dict(p, review=r))

@@ -18,6 +18,11 @@ DATA_DIR = Path(os.environ.get("GEP_DATA_DIR", APP_ROOT / "data")).resolve()
 # phone's browser while the laptop is off). See app/phone.py.
 PHONE_MODE = os.environ.get("GEP_PHONE") == "1"
 
+# Milestone 2A, first increment: one screen to check and approve a one-picture developer deal.
+# Off unless this is set before the app starts; it is not a setting, so it never travels with a
+# backup or to the phone. It stays off for daily use until Milestone 2B is accepted.
+SINGLE_FLYER_DEALS = os.environ.get("GEP_SINGLE_FLYER_DEALS") == "1"
+
 
 def secrets_dir() -> Path:
     """Private, per-Windows-user folder for the optional Cloudflare token."""

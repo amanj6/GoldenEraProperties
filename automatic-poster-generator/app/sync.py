@@ -284,6 +284,8 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
                         copy["title"] = ((copy.get("title") or "Untitled") + " (phone copy)")[:200]
                         copy["thumb_file"] = None
                         copy["version"] = 1
+                        if copy["status"] == "ready" and (current["deleted"] or _restored(current) != _restored(phone_n)):
+                            copy["status"] = "draft"     # deleted here meanwhile (even if restored): the words are kept, the approval is not
                         touched_posts.add(copy[kname])
                     _upsert(c, table, copy, cols)
                     report["copies"].append(_describe(table, current))
@@ -320,6 +322,13 @@ def apply_push(push_id: str, items: list[dict], files: dict[str, bytes]) -> dict
         except Exception as e:  # the row is safe; the post shows "the saved picture is missing"
             print("Could not draw a post after sync:", type(e).__name__)
     return report
+
+
+def _restored(row: dict) -> int:
+    """How many times this post has come back from Deleted (see posts.soft_delete)."""
+    review = row.get("review")
+    review = json.loads(review or "{}") if isinstance(review, (str, type(None))) else review
+    return int(review.get("restored") or 0)
 
 
 # ------------------------------------------------------------ snapshot

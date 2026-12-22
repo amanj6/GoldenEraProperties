@@ -80,6 +80,15 @@ def save_asset(im: Image.Image, kind: str, *, source: str = "", license: str = "
     return db.one("SELECT * FROM assets WHERE id=?", (asset_id,))
 
 
+def save_flyer(data: bytes, label: str) -> dict:
+    """Keep a developer's flyer: the exact bytes, untouched, and a working copy to show and draw from."""
+    work = read_upload(data).convert("RGB")
+    if max(work.size) > config.MAX_STORED_EDGE:
+        work.thumbnail((config.MAX_STORED_EDGE, config.MAX_STORED_EDGE))
+    return save_asset(work, "developer_original", original_bytes=data, label=(label or "developer")[:80],
+                      source="Developer material uploaded by user", permission=False)
+
+
 def asset_path(asset: dict) -> Path:
     p = (config.DATA_DIR / asset["filename"]).resolve()
     if config.DATA_DIR not in p.parents:

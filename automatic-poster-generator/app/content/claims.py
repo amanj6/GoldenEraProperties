@@ -76,6 +76,28 @@ def flyers(p: dict) -> list[str]:
     return list(dict.fromkeys(a for a in found if a))
 
 
+def deal_of(p: dict) -> dict | None:
+    """What the app recorded for a one-picture deal (Milestone 2A), or None for every other post. The record is
+    in the app-only part of the review; the uploaded flyer carries the mark too, so replacing a post's source,
+    copying it or using the flyer in another post does not lose the rule."""
+    d = (p.get("review") or {}).get("deal")
+    if isinstance(d, dict) and d:
+        return d
+    for i in flyers(p):
+        a = db.one("SELECT meta FROM assets WHERE id=?", (i,))
+        mark = ((a or {}).get("meta") or {}).get("single_flyer") if isinstance((a or {}).get("meta"), dict) else None
+        if mark:
+            return {"asset_id": i, **mark}
+    return None
+
+
+def made_from(p: dict) -> list[str]:
+    """The posts this one promotes (a teaser made from a deal, or a copy of one). The app keeps the link in its
+    own part of the review, so changing the source does not lose it. Educational posts have no such link."""
+    ids = (p.get("review") or {}).get("from_deal"), (p.get("source") or {}).get("from_post")
+    return [i for i in dict.fromkeys(ids) if isinstance(i, str) and i and i != p.get("id")]
+
+
 def is_developer(p: dict) -> bool:
     """Developer material, whatever the post calls itself."""
     return p.get("kind") == "developer" or any(x.get("layout") == "developer" for x in _parts(p)) or bool(flyers(p))
@@ -83,7 +105,8 @@ def is_developer(p: dict) -> bool:
 
 def is_offer(p: dict) -> bool:
     """Developer material, or a post that promotes it (a teaser made from a deal)."""
-    return p.get("category") == "developer" or bool((p.get("source") or {}).get("from_post")) or is_developer(p)
+    return p.get("category") == "developer" or bool((p.get("source") or {}).get("from_post")) \
+        or bool((p.get("review") or {}).get("from_deal")) or is_developer(p)
 
 
 def _blocks(p: dict) -> list[tuple[str, str]]:

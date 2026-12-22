@@ -159,6 +159,41 @@ def test_phone_soft_delete_and_settings(dev, client):
     assert db.get_settings()["company_name"] == "GE Phone Test"
 
 
+@pytest.mark.parametrize("then", ["deleted", "deleted and restored", "only edited"])
+def test_a_phone_approval_does_not_bring_a_deleted_post_back_ready(dev, client, then):
+    """Deleted on the laptop while the phone, away, approved or posted it: the words are kept as a draft, never Ready;
+    something really posted stays history."""
+    from app import posts
+    from app.content.checks import checklist_for
+
+    def body(pid):
+        p = posts.get(pid)
+        return {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"], "contacts_token": contacts_seen()}
+    a, b = a_post(client)["id"], a_post(client)["id"]
+    assert client.post(f"/api/posts/{b}/approve", json=body(b)).status_code == 200
+    sync_now(dev, client)
+    dev.as_phone()
+    assert phone_call("POST", f"/api/posts/{a}/approve", body(a))[0] == 200
+    assert phone_call("POST", f"/api/posts/{b}/posted", {})[0] == 200
+    dev.as_laptop()
+    for i in (a, b):
+        if then == "only edited":
+            client.put(f"/api/posts/{i}", json={"title": "Changed here", "version": posts.get(i)["version"]})
+        else:
+            client.delete(f"/api/posts/{i}")
+        if then == "deleted and restored":
+            client.post(f"/api/posts/{i}/restore")
+    sync_now(dev, client)
+    copies = {p["status"]: p for p in posts.list_posts() if p["title"].endswith("(phone copy)")}
+    if then == "only edited":                # the ordinary rule for two changes is as before
+        assert set(copies) == {"ready", "posted"}
+        return
+    assert set(copies) == {"draft", "posted"}
+    draft = copies["draft"]
+    assert client.get(f"/api/posts/{draft['id']}/download").status_code == 400
+    assert client.post(f"/api/posts/{draft['id']}/approve", json=body(draft["id"])).status_code == 200
+
+
 def test_push_refuses_private_settings_and_bad_file_names(dev, client):
     pin = client.get("/api/admin/network").json()["pin"]
 
