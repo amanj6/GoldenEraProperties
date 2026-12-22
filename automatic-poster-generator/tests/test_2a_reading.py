@@ -170,7 +170,9 @@ def test_the_picture_is_exactly_what_was_shown_covered_and_without_hidden_data(c
     assert bar.getextrema()[1] < 40                                          # the covered strip is gone, not hidden
     words = json.dumps({k: v for k, v in asked[0].items() if k != "image"})
     assert set(asked[0]) == {"version", "instructions", "schema", "image", "digest"} and pid not in words and "PRIVATE" not in words
-    assert max(fr.picture({"source_asset": posts.get(client.post("/api/deals", files={"file": ("b.jpg", flyer(3000, 6), "image/jpeg")}).json()["id"])["source"]["asset_id"]})[k] for k in ("width", "height")) == fr.MAX_EDGE
+    big = fr.picture({"source_asset": posts.get(client.post("/api/deals", files={"file": ("b.jpg", flyer(3000, 6), "image/jpeg")}).json()["id"])["source"]["asset_id"]})
+    assert big["shrunk"] and 3_600 < -(-big["width"] // 32) * -(-big["height"] // 32) <= fr.MAX_PATCHES
+    assert sent.format == "PNG" and not seen["shrunk"] and sent.size == (seen["width"], seen["height"]) == im.size          # small print loses nothing
 
 
 def test_only_the_picture_that_was_looked_at_is_read(client, reader):

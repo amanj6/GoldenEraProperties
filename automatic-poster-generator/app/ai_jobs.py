@@ -35,6 +35,7 @@ import contextvars
 import hashlib
 import json
 import uuid
+from datetime import datetime
 
 from . import ai_budget, ai_trial, config, db
 from .ai_budget import BudgetRefused, NoSafeBound
@@ -48,6 +49,10 @@ SIZE = "1024x1280"
 ALLOWED_IMAGE_FIELDS = {"model", "prompt", "size", "quality", "n", "images"}   # nothing else is ever sent
 TERMINAL_BATCH = ("completed", "expired", "cancelled", "failed")
 ITEM_DONE = ("imported", "unusable", "released", "unresolved", "lost")
+
+
+PRIVATE = ("count", "read")      # a flyer: the ledger keeps a record of fingerprints, never the request (flyer_openai.py)
+WAIT_SECONDS = 15 * 60           # longer than the longest wait for an answer
 
 
 class Duplicate(Exception):
@@ -92,6 +97,33 @@ def attempt_key(mode: str, endpoint: str, body: dict) -> str:
     return hashlib.sha256(f"{mode}|{endpoint}|{payload_digest(body)}".encode()).hexdigest()
 
 
+def record_key(mode: str, endpoint: str, rec: dict) -> str:
+    """attempt_key from the ledger's record, so it still works after the private request file is deleted."""
+    return hashlib.sha256(f"{mode}|{endpoint}|{rec['payload_sha256']}".encode()).hexdigest()
+
+
+def _stored_key(mode: str, endpoint: str, stored: dict) -> str:
+    return record_key(mode, endpoint, stored) if stored.get("private") else attempt_key(mode, endpoint, stored)
+
+
+def _outgoing(stored: dict) -> dict:
+    """What would really be sent. A private request is reloaded and must match its record exactly."""
+    if not stored.get("private"):
+        return stored
+    from . import flyer_openai
+    return flyer_openai.load(stored)
+
+
+def _guard(c, stored: dict, job_id: str | None = None) -> None:
+    if stored.get("private"):
+        from . import flyer_openai
+        flyer_openai.guard(c, stored, job_id)
+
+
+def attempted_key(c, key: str) -> bool:
+    return bool(c.execute("SELECT 1 FROM ai_events WHERE kind='dispatch_attempt' AND detail=?", (key,)).fetchone())
+
+
 def _png_of(body: dict) -> bytes | None:
     try:
         url = (body.get("images") or [{}])[0].get("image_url") or ""
@@ -108,6 +140,8 @@ def _approved_item(kind: str, mode: str, endpoint: str, model: str, purpose: str
         raise LiveRefused("There is no approved pilot request, so nothing may be sent.")
     if envelope != "pilot":
         raise BudgetRefused("pilot_only", "Live work uses only the pilot allowance.")
+    if kind in PRIVATE and ai_budget.READING_APPROVED is not True:
+        raise BudgetRefused("provisional", "The amounts for reading a flyer are provisional and not approved, so nothing may be sent.")
     digest = payload_digest(body)
     item = next((i for i in m["items"] if isinstance(i, dict) and i.get("payload_sha256") == digest
                  and i.get("mode") == mode and i.get("endpoint") == endpoint), None)
@@ -127,8 +161,7 @@ def _approved_item(kind: str, mode: str, endpoint: str, model: str, purpose: str
 
 
 def _attempted(c, mode: str, endpoint: str, body: dict) -> bool:
-    return bool(c.execute("SELECT 1 FROM ai_events WHERE kind='dispatch_attempt' AND detail=?",
-                          (attempt_key(mode, endpoint, body),)).fetchone())
+    return attempted_key(c, attempt_key(mode, endpoint, body))
 
 
 def _pilot_check(c, kind: str, mode: str, endpoint: str, model: str, prepared: list[dict], envelope: str,
@@ -194,6 +227,7 @@ def _open_job(c, kind: str, mode: str, endpoint: str, model: str, prepared: list
     for p in prepared:
         if c.execute("SELECT 1 FROM ai_job_items WHERE request_key=? AND status != 'released'", (p["key"],)).fetchone():
             raise Duplicate("This exact request was already made (or is still open); it is not paid for twice.")
+        _guard(c, p.get("record") or {})
     job_id = uuid.uuid4().hex
     ts = ai_budget._iso()
     c.execute("INSERT INTO ai_jobs(id, kind, mode, endpoint, model, status, created_at, updated_at) "
@@ -206,7 +240,7 @@ def _open_job(c, kind: str, mode: str, endpoint: str, model: str, prepared: list
         c.execute("INSERT INTO ai_job_items(id, job_id, custom_id, request_key, spend_id, target, target_version, "
                   "status, body, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                   (iid, job_id, iid, p["key"], sid, p["spec"]["target"], p["spec"]["target_version"], "reserved",
-                   json.dumps(p["body"], sort_keys=True), ts, ts))
+                   json.dumps(p.get("record") or p["body"], sort_keys=True), ts, ts))
         items.append({"id": iid, "custom_id": iid, "spend_id": sid, "body": p["body"]})
     return job_id, items
 
@@ -265,8 +299,8 @@ def _live_recheck(client, job_id: str | None = None, c=None) -> str | None:
         if not job or len(rows) != 1:
             return "the request is not a single approved pilot request"
         for r in rows:
-            body = json.loads(r["body"])
             try:
+                body = _outgoing(json.loads(r["body"]))
                 _approved_item(job["kind"], job["mode"], job["endpoint"], job["model"], r["purpose"], r["envelope"],
                                body, r["reserved"])
             except (BudgetRefused, LiveRefused) as e:
@@ -320,8 +354,17 @@ def _begin_dispatch(job_id: str, client) -> str | None:
         if stop:
             return stop
         job = c.execute("SELECT mode, endpoint FROM ai_jobs WHERE id=?", (job_id,)).fetchone()
-        for it in c.execute("SELECT body FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall():
-            ai_budget.event(c, "dispatch_attempt", None, attempt_key(job["mode"], job["endpoint"], json.loads(it[0])))
+        items = [json.loads(it[0]) for it in c.execute("SELECT body FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall()]
+        try:
+            for stored in items:
+                _outgoing(stored)
+                _guard(c, stored, job_id)
+        except BudgetRefused as e:
+            return e.message
+        for stored in items:
+            ai_budget.event(c, "dispatch_attempt", None, _stored_key(job["mode"], job["endpoint"], stored))
+            if stored.get("private") == "read":
+                ai_budget.event(c, "flyer_read_attempt", None, stored["original_sha256"])      # one reading per original, ever
     return None
 
 
@@ -509,7 +552,9 @@ def _apply_files(job: dict, out: dict[str, dict], err: dict[str, dict]) -> None:
         if cid in out:
             resp = out[cid].get("response") or {}
             body = resp.get("body") or {}
-            if resp.get("status_code") == 200:
+            if job["kind"] in PRIVATE:
+                _finish_private(job, item, resp.get("body"))
+            elif resp.get("status_code") == 200:
                 _settle_line(job, item, body)
                 _checkpoint("after_settle")
                 _import_picture(job, item, body)
@@ -526,6 +571,49 @@ def _apply_files(job: dict, out: dict[str, dict], err: dict[str, dict]) -> None:
             with ai_budget.tx() as c:
                 ai_budget.mark_unresolved(c, item["spend_id"], "outcome not confirmed; reconcile")
                 _set_item(c, item["id"], "unresolved", "error line" if e else "missing from output and error files")
+
+
+def _finish_private(job: dict, item: dict, body) -> None:
+    from . import flyer_openai
+    flyer_openai.finish(job, item, body)
+
+
+def saved_answer(job_id: str, custom_id: str):
+    """A flyer's saved answer, or None. BudgetRefused if there is one that is not certainly private."""
+    from . import flyer_openai
+    line = _lines(flyer_openai.private_read(flyer_openai.answer_file(job_id))).get(custom_id)
+    return (line.get("response") or {}).get("body") if line else None
+
+
+def _hold_unsafe(jid: str, e: BudgetRefused) -> str:
+    """An answer that is not certainly private is never used: its whole amount stays open for a person."""
+    _unresolve_job(jid, f"{e.message} The saved answer was not used; it may be billed; reconcile")
+    return _job(jid)["status"]
+
+
+def _resume_private(job: dict) -> str | None:
+    """A flyer request whose sending did not finish here. Provably never sent: released. Answer saved: carried on.
+    Perhaps still waiting in another window: left alone. None: carry on with the ordinary steps."""
+    jid = job["id"]
+    try:
+        saved = saved_answer(jid, job["items"][0]["custom_id"])
+    except BudgetRefused as e:
+        return _hold_unsafe(jid, e)
+    if saved is not None:
+        with ai_budget.tx() as c:
+            _mark_submitted(c, jid, "standard")
+        return None
+    with ai_budget.tx() as c:                 # sending checks these same rows in its own transaction, so it cannot slip in between
+        it = c.execute("SELECT id, spend_id, status, body FROM ai_job_items WHERE job_id=?", (jid,)).fetchone()
+        if it["status"] != "reserved":
+            return None
+        if not attempted_key(c, _stored_key(job["mode"], job["endpoint"], json.loads(it["body"]))):
+            ai_budget.release(c, it["spend_id"], "stopped before sending; nothing was sent")
+            _set_item(c, it["id"], "released", "nothing was sent")
+            _set_job(c, jid, status="refused", note="nothing was sent")
+            return "refused"
+    age = (ai_budget.now() - datetime.fromisoformat(job["updated_at"])).total_seconds()
+    return "waiting" if age < WAIT_SECONDS else None
 
 
 def _finish_job(jid: str, note: str) -> None:
@@ -551,12 +639,25 @@ def _resume_one(job: dict, client) -> dict:
     jid = job["id"]
     if job["status"] in ("done", "refused"):
         return {"job_id": jid, "state": job["status"]}
+    if job["kind"] in PRIVATE and job["status"] == "submitting":
+        early = _resume_private(job)
+        if early:
+            return {"job_id": jid, "state": early}
+        job = _job(jid)
     if job["mode"] == "standard":
         if job["status"] == "submitting":     # the laptop stopped while waiting: no way to look it up
             _unresolve_job(jid, "standard request interrupted; reconcile from OpenAI usage", "unknown")
         elif job["status"] == "submitted":    # answered and kept, but not finished before a restart
-            p = ai_trial.jobs_dir() / jid / "output.jsonl"
-            _apply_files(job, _lines(p.read_bytes() if p.exists() else None), {})
+            if job["kind"] in PRIVATE:
+                from . import flyer_openai
+                try:
+                    data = flyer_openai.private_read(flyer_openai.answer_file(jid))
+                except BudgetRefused as e:
+                    return {"job_id": jid, "state": _hold_unsafe(jid, e)}
+            else:
+                p = ai_trial.jobs_dir() / jid / "output.jsonl"
+                data = p.read_bytes() if p.exists() else None
+            _apply_files(job, _lines(data), {})
             _finish_job(jid, "standard")
         return {"job_id": jid, "state": _job(jid)["status"],
                 "items": {i["id"]: i["status"] for i in _job(jid)["items"]}}
@@ -614,43 +715,79 @@ def cancel(job_id: str, *, settings: dict | None = None, transport=None) -> dict
 def run_standard_request(*, kind: str, endpoint: str, model: str, body: dict, spec: dict, authorised: int,
                          estimate: int, purpose: str, envelope: str, settings: dict, transport=None,
                          label: str = "") -> tuple[dict, dict | None]:
-    """Reserve, send once, then settle from usage. Returns (result, response body or None)."""
+    """Reserve, send once, then settle from usage. Returns (result, response body or None).
+    A result with ``"sent": False`` was proven to stop before anything left the laptop."""
+    record = spec.get("record")
     try:
+        if (kind in PRIVATE) != bool(record):
+            raise BudgetRefused("bad_request", "A flyer request needs its private record.")
+        if record and (record["private"] != kind or record["payload_sha256"] != payload_digest(body)):
+            raise BudgetRefused("bad_request", "The flyer request does not match its record.")
         client = openai_api.Client(settings, transport)
         # The reservation is recomputed from the exact payload: a lower amount is never accepted.
-        if endpoint == "/v1/responses":
+        if record:
+            needed = ai_budget.authorise_reading(kind, model, body)
+        elif endpoint == "/v1/responses":
             needed = ai_budget.authorise_text(model, body)
         else:
             needed = ai_budget.authorise_image(model, "standard", endpoint, body, len(body.get("images") or []))
         if not isinstance(authorised, int) or isinstance(authorised, bool) or authorised < needed:
             raise BudgetRefused("understated", "The reservation offered is below what this exact request needs.")
         key = request_key(kind, "standard", endpoint, body, spec)
-        prepared = [{"spec": spec, "body": body, "key": key, "authorised": authorised, "estimate": estimate}]
+        prepared = [{"spec": spec, "body": body, "key": key, "authorised": authorised, "estimate": estimate, "record": record}]
         with ai_budget.tx() as c:
             job_id, items = _open_job(c, kind, "standard", endpoint, model, prepared, envelope, purpose, settings, label,
                                       live=not client.mock)
     except (LiveRefused, NoSafeBound, BudgetRefused, Duplicate) as e:
-        return _fallback(_code(e), getattr(e, "message", str(e))), None
+        return _fallback(_code(e), getattr(e, "message", str(e))) | {"sent": False}, None
     item = items[0]
     _checkpoint("after_reserve")
-    stop = _begin_dispatch(job_id, client)
+    stop = None
+    if record:
+        from . import flyer_openai
+        try:
+            flyer_openai.keep(record, body)
+            flyer_openai.ready_for_answer(job_id)
+        except BudgetRefused as e:
+            stop = e.message
+        except OSError:
+            stop = "The request could not be saved on this laptop."
+    stop = stop or _begin_dispatch(job_id, client)
     if stop:                                                      # never dispatched: safe to release
         _release_job(job_id, stop + "; nothing was sent")
-        return _fallback("stopped", stop) | {"job_id": job_id, "item_id": item["id"]}, None
+        if record:
+            flyer_openai.forget(record)
+        return _fallback("stopped", stop) | {"job_id": job_id, "item_id": item["id"], "sent": False}, None
+    _checkpoint("after_attempt")
     try:
-        if endpoint == "/v1/responses":
+        if record:
+            resp = client.flyer(endpoint, body, item["id"])
+        elif endpoint == "/v1/responses":
             resp = client.response(body)
         else:
             resp = client.image(endpoint, body)
     except ApiError as e:
-        if e.refused:
+        if record:                                                # even a refusal is held until OpenAI's usage page is checked
+            e = openai_api.quiet(e)
+            _freeze_for(e, "a flyer request")
+            _unresolve_job(job_id, f"no usable answer ({e.code}); may be billed; reconcile")
+        elif e.refused:
             _release_job(job_id, f"refused ({e.code}); nothing ran", freeze=e.freeze)
         else:
             _unresolve_job(job_id, f"no answer ({e.code}); may be billed; reconcile")
         return _fallback(e.code, e.message) | {"job_id": job_id, "item_id": item["id"]}, None
     # keep the answer before anything else, so a restart can finish without asking again
-    ai_trial.atomic_write(ai_trial.jobs_dir() / job_id / "output.jsonl", openai_api.jsonl(
-        [{"custom_id": item["custom_id"], "response": {"status_code": 200, "body": resp}}]))
+    line = openai_api.jsonl([{"custom_id": item["custom_id"], "response": {"status_code": 200, "body": resp}}])
+    if record:
+        try:
+            flyer_openai.private_write(flyer_openai.answer_file(job_id), line)
+        except Exception:                                         # sent and perhaps billed: held in full, never asked again
+            why = "The answer could not be stored privately, so it was not used."
+            _unresolve_job(job_id, f"{why} It may be billed; reconcile")
+            return _fallback("not_stored", why) | {"job_id": job_id, "item_id": item["id"]}, None
+    else:
+        ai_trial.atomic_write(ai_trial.jobs_dir() / job_id / "output.jsonl", line)
+    _checkpoint("after_answer")
     with ai_budget.tx() as c:
         _mark_submitted(c, job_id, "standard")
     return {"ok": True, "job_id": job_id, "item_id": item["id"]}, resp
@@ -675,9 +812,12 @@ def submit_standard(kind: str, spec: dict, *, envelope: str, settings: dict, tra
 def _complete_standard(res: dict, body: dict) -> dict:
     job = _job(res["job_id"])
     item = job["items"][0]
-    _settle_line(job, item, body)
-    _checkpoint("after_settle")
-    _import_picture(job, item, body)
+    if job["kind"] in PRIVATE:
+        _finish_private(job, item, body)
+    else:
+        _settle_line(job, item, body)
+        _checkpoint("after_settle")
+        _import_picture(job, item, body)
     _finish_job(job["id"], "standard")
     res["status"] = _job(job["id"])["items"][0]["status"]
     return res

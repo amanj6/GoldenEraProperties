@@ -37,12 +37,14 @@ spent or is still open: only OpenAI's own records, reviewed by the owner, can sh
 """
 from __future__ import annotations
 
+import base64
 import calendar
 import hashlib
 import json
 import math
 import os
 import sqlite3
+import struct
 import uuid
 from urllib.parse import quote
 from contextlib import contextmanager
@@ -83,6 +85,17 @@ TEXT_MODELS = {
 IMAGE_OUTPUT_ALLOWANCE = 12_000          # output tokens per image request
 IMAGE_INPUT_ALLOWANCE = 3_000            # input tokens per reference image (edits)
 ESTIMATE_OUTPUT_TOKENS = 4_000           # typical scenario, for information only
+# Reading one developer flyer (2A). PROVISIONAL, NOT APPROVED and NOT a guaranteed maximum: OpenAI publishes no
+# image-token rule for this model. Its Help Centre says that counting is free (accepted by the owner, 23 Dec 2026); the
+# count is held all the same until a person settles it. While READING_APPROVED is False every live count or
+# reading is refused, whatever else is switched on. Change it only with the owner's written approval of the amounts.
+READING_APPROVED = False
+READING_TEXT_BYTES = 8_000               # instructions, schema and settings (a token is never shorter than a byte)
+READING_PATCHES = 4_000                  # 32 x 32 px squares of the one picture
+READING_INPUT = 22_000                   # input tokens allowed for; an assumption that only a count can test
+READING_COUNT_PASS = 20_000              # a counted request above this is never read
+READING_OUTPUT = 25_000                  # max_output_tokens, reasoning included
+CACHE_WRITE = {"gpt-6.1-terra": 125}     # the dearer input price, although no cache write is asked for
 
 
 class BudgetRefused(Exception):
@@ -168,6 +181,33 @@ def authorise_text(model: str, body: dict, mode: str = "standard") -> int:
         raise NoSafeBound("A writing request needs max_output_tokens (it includes reasoning).")
     p = m["price"][mode]
     return _cost(text_bytes(body), p["in"]) + _cost(max_out, p["out"])
+
+
+def authorise_reading(kind: str, model: str, body: dict) -> int:
+    """The provisional hold for counting or reading one flyer, only for a request inside every limit above. The text
+    rule would price the encoded picture as words; this one measures the picture itself."""
+    if model not in CACHE_WRITE or body.get("model") != model or kind not in ("count", "read"):
+        raise NoSafeBound(f"{model} ({kind}) has no pinned price.")
+    try:
+        (msg,) = body["input"]
+        words, pic = msg["content"]
+        head, b64 = pic["image_url"].split(",", 1)
+        png = base64.b64decode(b64, validate=True)
+        if head != "data:image/png;base64" or words["type"] != "input_text" or pic["type"] != "input_image" or png[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ValueError
+        w, h = struct.unpack(">II", png[16:24])
+    except (KeyError, TypeError, ValueError, AttributeError, struct.error):
+        raise NoSafeBound("A flyer request carries exactly one PNG picture.")
+    if not w or not h or -(-w // 32) * -(-h // 32) > READING_PATCHES:
+        raise NoSafeBound("The picture is too large for the amount allowed.")
+    if text_bytes(body | {"input": [msg | {"content": [words, pic | {"image_url": ""}]}]}) > READING_TEXT_BYTES:
+        raise NoSafeBound("The instructions are too long for the amount allowed.")
+    if kind == "count":
+        return _cost(READING_INPUT, CACHE_WRITE[model])
+    if body.get("max_output_tokens") != READING_OUTPUT or body.get("service_tier") != "default" or body.get("store") is not False \
+            or body.get("prompt_cache_options") != {"mode": "explicit"}:
+        raise NoSafeBound("The reading does not have the agreed limits and settings.")
+    return _cost(READING_INPUT, CACHE_WRITE[model]) + _cost(READING_OUTPUT, TEXT_MODELS[model]["price"]["standard"]["out"])
 
 
 def _count(v) -> int | None:

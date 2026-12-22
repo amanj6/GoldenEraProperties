@@ -9,7 +9,8 @@ needs all of:
   * the laptop setting ``openai_live`` = true (``openai_trial.py live-on`` / ``live-off``),
   * the environment variable ``GEP_OPENAI_LIVE=1`` (this shell only),
   * the project key stored with ``set-key`` (an environment key is refused for live work),
-  * the trusted live ledger whose identity matches the manifest, and
+  * the trusted live ledger whose identity matches the manifest,
+  * for a flyer (count or reading): approved amounts (``ai_budget.READING_APPROVED``, now False), and
   * not phone mode.
 A ``recover`` client (resume, cancel) may only look up, retrieve or cancel existing jobs; it can
 never upload, create a batch or send a request.
@@ -44,6 +45,7 @@ PILOT_MANIFEST: dict | None = None
 BASE_URL = "https://api.openai.com"
 TRANSPORT: httpx.BaseTransport | None = None     # tests inject a MockTransport
 TIMEOUT = 60.0
+READING_TIMEOUT = httpx.Timeout(60.0, read=600.0)      # one long wait instead of a second paid request
 
 SPEND_LIMIT_CODES = {"api_key_spend_limit_exceeded", "project_spend_limit_exceeded",
                      "organization_spend_limit_exceeded", "insufficient_quota", "billing_hard_limit_reached",
@@ -51,6 +53,13 @@ SPEND_LIMIT_CODES = {"api_key_spend_limit_exceeded", "project_spend_limit_exceed
 
 
 DEFINITE_REJECTIONS = {400, 401, 403, 404, 422}
+OWN_CODES = {"timeout", "network", "server", "bad_response"}
+
+
+def quiet(e: "ApiError") -> "ApiError":
+    """The same outcome in fixed words only: OpenAI's own text could repeat what was sent."""
+    code = e.code if e.code in SPEND_LIMIT_CODES | OWN_CODES else ("spend_limit" if e.freeze else f"http_{e.status}")
+    return ApiError(code, "OpenAI did not give a usable answer.", e.status, refused=e.refused, ambiguous=e.ambiguous, freeze=e.freeze)
 
 
 def is_spend_limit(err) -> bool:
@@ -119,11 +128,12 @@ class Client:
         self.transport = t
         self.key = "mock-key-not-a-secret" if self.mock else secrets.load_openai_key()
 
-    def _call(self, method: str, path: str, *, json_body=None, files=None, data=None, read: bool = False):
+    def _call(self, method: str, path: str, *, json_body=None, files=None, data=None, read: bool = False,
+              timeout=TIMEOUT, request_id: str | None = None):
         try:
-            with httpx.Client(base_url=BASE_URL, timeout=TIMEOUT, transport=self.transport) as c:
+            with httpx.Client(base_url=BASE_URL, timeout=timeout, transport=self.transport) as c:
                 r = c.request(method, path, json=json_body, files=files, data=data,
-                              headers={"Authorization": f"Bearer {self.key}"})
+                              headers={"Authorization": f"Bearer {self.key}"} | ({"X-Client-Request-Id": request_id} if request_id else {}))
         except httpx.TimeoutException:
             raise ApiError("timeout", "OpenAI did not answer in time.", ambiguous=True)
         except httpx.TransportError:
@@ -193,6 +203,13 @@ class Client:
     def response(self, body: dict) -> dict:
         self._sends()
         return self._call("POST", "/v1/responses", json_body=body)
+
+    def flyer(self, endpoint: str, body: dict, request_id: str) -> dict:
+        """One count or one reading of a flyer. The id is the ledger's own random item id, to find it on OpenAI's side."""
+        self._sends()
+        if endpoint not in ("/v1/responses", "/v1/responses/input_tokens"):
+            raise LiveRefused("Not a flyer request.")
+        return self._call("POST", endpoint, json_body=body, timeout=READING_TIMEOUT, request_id=request_id)
 
 
 def jsonl(lines: list[dict]) -> bytes:
