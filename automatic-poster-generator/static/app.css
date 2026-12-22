@@ -416,3 +416,13 @@ ul.plain { list-style: none; padding: 0; } ul.plain li { padding: 6px 0; border-
 .offer-when[hidden] { display: none; }
 .offer-when .field { flex: 1; min-width: 140px; }
 .unfinished-line { margin-top: 14px; }
+
+/* one-picture deal: compare, check, approve */
+[hidden].btn { display: none; }
+.under-tabs { scroll-margin-top: 150px; }   /* clear of the fixed header and tabs */
+.deal-pic { margin: 0 0 16px; }
+.deal-pic figcaption { margin-bottom: 6px; }
+.deal-pic .btn { margin-top: 8px; }
+.zoom-box { overflow: auto; max-height: 72vh; margin-top: 10px; }
+.zoom-box img { width: 1080px; max-width: none; display: block; }
+.deal-statement { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; overflow-wrap: anywhere; }

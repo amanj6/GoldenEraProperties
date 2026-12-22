@@ -36,7 +36,7 @@ class Refused(ValueError):
 # What the app records about checks, approval and saved files. Never accepted from a request.
 _APP_REVIEW_KEYS = {"needs_family", "checked", "checked_at", "statement", "export_files", "export_origin",
                     "render_version", "render_inputs", "contacts", "previous_exports", "video", "approved_via",
-                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item"}
+                    "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item", "deal", "deal_request", "from_deal"}
 _PATCHABLE_REVIEW = {"confirmed_date"}
 
 
@@ -73,6 +73,9 @@ def create(data: dict) -> dict:
         "source": data.get("source") or {}, "created_at": now, "updated_at": now, "version": 1,
     }
     row["review"] = dict(row["review"])
+    parent = claims.parent_deal(row)
+    if parent:
+        row["review"]["from_deal"] = parent["id"]
     with db._lock:                       # the reply word is chosen and saved in one step
         row["review"].setdefault("cta_code", new_cta_code(row))
         db.insert("posts", row)
@@ -161,6 +164,11 @@ def duplicate(pid: str) -> dict:
     review = {k: v for k, v in (p.get("review") or {}).items() if k in _COPY_REVIEW_KEYS}
     if (p.get("review") or {}).get("status") in ("needs_review", "reviewed_by_user"):
         review["status"] = "needs_review"
+    deal = claims.deal_of(p)
+    if deal:                  # a copy keeps what must still be established, never the approval
+        review["deal"] = {k: deal[k] for k in ("asset_id", "sha256", "shown_sha256", "project", "developer", "route", "unsure") if k in deal}
+    if (p.get("review") or {}).get("from_deal"):
+        review["from_deal"] = p["review"]["from_deal"]
     caption = _strip_old_code_lines(p.get("caption") or "", (p.get("review") or {}).get("cta_code") or "",
                                     db.get_settings())
     return create({k: p[k] for k in ("kind", "category", "topic_id", "news_id", "composition", "hashtags", "source")}
@@ -655,6 +663,14 @@ def clearance_fp(p: dict) -> str:
     end = (p.get("review") or {}).get("offer_end")
     if end:
         parts.append({k: v for k, v in end.items() if k != "at"})
+    deal = claims.deal_of(p)
+    if deal:
+        parts.append({"deal": {k: deal.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}})
+    parent = claims.parent_deal(p)
+    if parent:                # made from a one-picture deal: what was established there, and when it was last checked
+        d = claims.deal_of(parent)
+        parts.append({"from_deal": [d.get(k) for k in ("asset_id", "sha256", "project", "developer")]
+                      + [(parent.get("review") or {}).get("family_checked_at")]})
     blob = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 
@@ -746,7 +762,7 @@ def offer_lapse(p: dict) -> datetime | None:
     """When this offer last ended, on this post or on another one that used the same developer file. A
     renewal, a copy, a second upload or "not sure" in between does not make an old flyer current again."""
     mine, found = _offer_files(p), []
-    kin = (p.get("id"), (p.get("source") or {}).get("from_post"))
+    kin = (p.get("id"), (p.get("source") or {}).get("from_post"), (p.get("review") or {}).get("from_deal"))
     for q in db.query("SELECT * FROM posts WHERE json_extract(review,'$.offer_end.terms_asset') IS NOT NULL OR "
                       "json_extract(review,'$.offer_end.lapsed') IS NOT NULL OR json_extract(review,'$.offer_end.date') <= ?",
                       (offers.now().date().isoformat(),)):
@@ -824,7 +840,71 @@ def wording_hold(p: dict) -> dict | None:
     return None
 
 
-def clearance_hold(p: dict | None, ended_ok: bool = False) -> dict | None:
+DEAL_ACTION = "Check this deal"
+DEAL_NAMES = "Add the project and developer names, as they appear on the developer’s original."
+DEAL_ORIGINAL = "The developer’s original for this deal is missing or is not the one it was started with."
+DEAL_COMPARE = "Compare our advert with the developer’s original, then approve it."
+DEAL_ROUTE = "Finish this deal on its own screen, under Developer deals."
+UNSURE_WORDS = {"expiry": "when the offer ends", "permit": "the advert permit"}
+
+
+def deal_route(p: dict) -> str | None:
+    """How a one-picture deal is approved: "direct" (its own screen), "standard" (moved to the usual steps),
+    or None for every other post."""
+    d = claims.deal_of(p)
+    return (d.get("route") or "direct") if d else None
+
+
+def deal_original(d: dict, full: bool = True) -> bool:
+    """Is the uploaded original still there and (full) exactly the file this deal was started with?"""
+    a = db.one("SELECT * FROM assets WHERE id=? AND kind='developer_original'", (d.get("asset_id") or "",))
+    if not a:
+        return False
+    raw, shown = config.DATA_DIR / "originals" / f"upload_{a['id']}.bin", storage.asset_path(a)
+    if not raw.is_file() or not shown.is_file():
+        return False
+    return not full or (_hash_file(raw) == d.get("sha256") and _hash_file(shown) == d.get("shown_sha256"))
+
+
+PARENT_COMPARE = "Compare this post with the deal it was made from, then tick the checks."
+
+
+def parent_hold(p: dict) -> dict | None:
+    """A post made from a one-picture deal waits while that deal is unfinished or in doubt."""
+    q = claims.parent_deal(p)
+    if not q or q.get("status") == "posted" or (not deal_hold(q) and cleared(q)):
+        return None
+    if q.get("deleted"):
+        return _hold("parent", "The deal this post was made from was removed before it was finished. Remove this post too.", "See why")
+    return _hold("parent", "The deal this post was made from is not finished, or someone was not sure about it. "
+                 "Finish that deal first, then check this post.", "See why") | {"deal": q["id"]}
+
+
+def deal_files(p: dict) -> bool:
+    """Is the original behind this post, or behind the deal it was made from, still exactly the one it started with?"""
+    q = claims.parent_deal(p)
+    return all(deal_original(d) for d in (claims.deal_of(p), claims.deal_of(q) if q else None) if d)
+
+
+def deal_hold(p: dict, deal: bool = False) -> dict | None:
+    """What a one-picture deal still needs, on every route and whether or not the new screen is switched on.
+    deal is True only inside that screen's own approval."""
+    d = claims.deal_of(p)
+    if not d:
+        return None
+    if d.get("asset_id") not in claims.flyers(p) or (p.get("status") == "draft" and not deal_original(d, full=False)):
+        return _hold("original", DEAL_ORIGINAL, DEAL_ACTION)
+    if not (d.get("project") and d.get("developer")):
+        return _hold("names", DEAL_NAMES, DEAL_ACTION)
+    unsure = [UNSURE_WORDS[k] for k in UNSURE_WORDS if (d.get("unsure") or {}).get(k)]
+    if unsure:
+        return _hold("unsure", f"Someone was not sure about {' and '.join(unsure)}. Find out, then check the deal.", DEAL_ACTION)
+    if p.get("status") == "draft" and deal_route(p) == "direct" and not deal:
+        return _hold("deal", DEAL_COMPARE, DEAL_ACTION)
+    return None
+
+
+def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False) -> dict | None:
     """Why this unposted post may not be approved or released now ({code, reason, action}), or None.
     ended_ok is only for recording that it was posted while the offer was still open."""
     if not p or p.get("status") not in ("draft", "ready"):
@@ -839,8 +919,13 @@ def clearance_hold(p: dict | None, ended_ok: bool = False) -> dict | None:
         if not ended_ok:
             return h or offer
         offer = None
+    own = deal_hold(p, deal) or parent_hold(p)
+    if own:
+        return h or own
     if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
         return h or _hold("deal", DEV_REASON, "Check price and contacts")
+    if claims.parent_deal(p) and not cleared(p):          # also after that deal was checked again
+        return h or offer or _hold("deal", PARENT_COMPARE, "Check this post")
     if h or offer:
         return h or offer
     if p["status"] == "ready" and not claims.is_developer(p):
@@ -901,13 +986,14 @@ def caption_text(pid: str, token: str | None = None, draft: bool = False) -> str
 
 
 def approve(pid: str, checked: list[str], confirmed_date: str | None = None, version: int | None = None,
-            contacts: str | None = None) -> dict:
+            contacts: str | None = None, deal: bool = False) -> dict:
     """Approve one post. With version, only if the post is still the one that was on the screen; with
-    contacts (a contacts_token), only if the company contact details are still the ones shown there."""
+    contacts (a contacts_token), only if the company contact details are still the ones shown there.
+    deal is set only by a one-picture deal's own screen (app/deals.py); no other route approves those."""
     with db._lock:
         if contacts is not None and contacts != contacts_token():
             raise Conflict(CONTACTS_CHANGED)
-        return _approve(pid, checked, confirmed_date, version)
+        return _approve(pid, checked, confirmed_date, version, deal)
 
 
 def same_version(p: dict, version) -> bool:
@@ -917,18 +1003,22 @@ def same_version(p: dict, version) -> bool:
         return False
 
 
-def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: int | None) -> dict:
+def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: int | None, deal: bool = False) -> dict:
     p = get(pid)
     if not p:
         raise KeyError(pid)
     if version is not None and not same_version(p, version):
         raise Conflict(STALE_PAGE)
-    h = clearance_hold(p)
+    if not deal and p["status"] != "posted" and deal_route(p) == "direct":
+        raise NotReady((clearance_hold(p) or {}).get("reason") or DEAL_ROUTE)
+    h = clearance_hold(p, deal=deal)
     if h:
         raise NotReady(h["reason"])
     if p["status"] == "posted":
         raise NotReady("This post was already posted, so its picture is kept exactly as it was. "
                        "To change it, make a copy (Saved posts → Duplicate).")
+    if not deal_files(p):
+        raise NotReady(DEAL_ORIGINAL)
     review = dict(p.get("review") or {})
     if confirmed_date:
         review["confirmed_date"] = confirmed_date
@@ -947,24 +1037,40 @@ def _approve(pid: str, checked: list[str], confirmed_date: str | None, version: 
     if review.get("status") == "needs_review":
         review["status"] = "reviewed_by_user"
     export_file = render_export(pid)
-    if p.get("export_file") and p["export_file"] != export_file:
-        # the earlier file (for example one made before the contact footer) is kept, not replaced
-        review["previous_exports"] = (review.get("previous_exports") or []) + [
-            {"file": p["export_file"], "render_version": review.get("render_version"),
-             "checked_at": review.get("checked_at") if p["status"] == "ready" else None}]
-    review["render_version"] = engine.RENDER_VERSION
-    review["export_files"] = _file_hashes(export_file)
-    review["render_inputs"] = render_inputs_key(p)
-    review["contacts"] = contact_fingerprint(db.get_settings())
-    if claims.find(p)["compare"]:
-        review["claims_cfp"] = clearance_fp(p)    # a person compared these claims with their source just now
-    review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
-    review.pop("video", None)                     # a video belongs to one approved export
-    db.update("posts", "id", pid, {"review": review, "status": "ready",
-                                   "export_file": export_file, "updated_at": db.now_iso(),
-                                   "caption": final_caption({**p, "review": review}),
-                                   "version": int(p["version"]) + 1})
+    try:
+        if p.get("export_file") and p["export_file"] != export_file:
+            # the earlier file (for example one made before the contact footer) is kept, not replaced
+            review["previous_exports"] = (review.get("previous_exports") or []) + [
+                {"file": p["export_file"], "render_version": review.get("render_version"),
+                 "checked_at": review.get("checked_at") if p["status"] == "ready" else None}]
+        review["render_version"] = engine.RENDER_VERSION
+        review["export_files"] = _file_hashes(export_file)
+        review["render_inputs"] = render_inputs_key(p)
+        review["contacts"] = contact_fingerprint(db.get_settings())
+        if claims.find(p)["compare"]:
+            review["claims_cfp"] = clearance_fp(p)    # a person compared these claims with their source just now
+        review["approved_orn"] = str(db.get_settings().get("orn") or "").strip()
+        review.pop("video", None)                     # a video belongs to one approved export
+        db.update("posts", "id", pid, {"review": review, "status": "ready",
+                                       "export_file": export_file, "updated_at": db.now_iso(),
+                                       "caption": final_caption({**p, "review": review}),
+                                       "version": int(p["version"]) + 1})
+    except BaseException:
+        drop_export(export_file)          # never leave a finished picture that no approval owns
+        raise
     return get(pid)
+
+
+def drop_export(export_file: str | None) -> None:
+    """Remove the picture of an approval that did not finish. Saved names are never reused, so this can
+    only be that attempt's own new file."""
+    path = (config.DATA_DIR / (export_file or "-")).resolve()
+    if (config.DATA_DIR / "exports").resolve() not in path.parents:
+        return
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _save_image(im: Image.Image, path: Path, ext: str) -> None:

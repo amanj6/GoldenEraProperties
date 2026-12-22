@@ -16,10 +16,13 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   focused closeout, in [PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15).
   `1a8fec0` corrects four defects found by the independent review; the final correction after it binds
   approval to the contact details that were seen (section 14). Independent review passed; on 22 Dec 2026 the
-  owner authorised its squash merge into `main` once the final checks passed (confirm with `git log main`).
+  owner authorised its squash merge into `main`; it is merged at `abd5b3a`.
+- **Milestone 2A, first increment only (single-flyer approval, off by default) is built** on
+  `poster-2a-single-flyer` (from `abd5b3a`), not merged and awaiting the owner's independent review. The
+  rest of 2A is not started. It stays off for daily use until 2B is separately accepted.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** separate decisions on (a) the family trial, (b) any further milestone, (c) B2 (blocked: section 9; needs its own
+- **Next permission needed:** the owner's review of the 2A increment, then separate decisions on its merge, (a) the family trial, (b) any further milestone, (c) B2 (blocked: section 9; needs its own
   explicit approval), (d) any live spend.
 
 ## 2. Original product vision
@@ -93,6 +96,7 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 1A Stage A mocks ([PR #13](https://github.com/amanj6/GoldenEraProperties/pull/13), squash `7345401`) | Optional server-side OpenAI client (fail-closed), atomic ledger with USD 13.50 ceiling, protected USD 2 writing, cumulative image pacing and cumulative USD 1 pilot; Batch and standard image jobs (matched pair + one edit), structured copy fixture, persistent recovery, local fallback, isolated trial storage and renders; `scripts/openai_trial.py`. Synthetic mocks only. | Final run: full suite **449 passed, 0 failed, 0 skipped (6 min 25 s)** (377 existing + 72 in `tests/test_ai_1a.py`: 44 from the closeout, 25 review regression cases, 3 final Batch-fix cases); zero live calls |
 | 1A Stage B1 readiness ([PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), squash `fea9480`) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
 | 1B marketing safeguards ([PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15), from `fea9480`) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections 669 passed; with the final contact corrections **751 tests, 0 failed** (240 new in `tests/test_1b_*.py`; 41 of 55 correction cases fail on `974b59d` and 68 of 79 contact cases on `1a8fec0`, all 3 caption preview cases on `e343c53`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
+| 2A first increment: single-flyer approval (**not merged, off by default**, `GEP_SINGLE_FLYER_DEALS=1`) | One screen compares, checks and approves a one-picture deal; four ticks, expiry, permit and a visible statement; app-only mark on post and flyer; doubts saved apart from approval; usual steps kept for older, ended, changed or switched-off deals. | Run 22 Dec 2026, switch off: full suite **799 passed, 0 failed, 0 skipped** (751 existing, unchanged, + 48 in `tests/test_2a_single_flyer.py`, which turn the switch on themselves). Browser checks at laptop and emulated phone width with the largest text, synthetic flyers: 9 presses for a clean deal, not counting two taps into the name fields, typing and choosing the file; downloaded picture, copied caption and `caption.txt` match (line ending aside). One independent correctness check of pasted code: one defect fixed, one possible dead end closed. Closeout probes then found and fixed two more: posts made from a doubted deal, and an original swapped after the usual check. Zero provider traffic |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -107,6 +111,15 @@ portrait plus supported square formats. Code layout and environment variables: R
 - **Missing material cannot be ticked away (1B):** a claim needs a source link or developer original.
 - **Offer end is an answer, never an assumption (1B):** no scheduler; the Dubai clock is read when it
   matters. AI spending dates stay on UTC.
+- **A deal needs its project and developer established against the original (2A, owner's decision):** a
+  typed name alone is not enough and the app never claims to have read the picture; without them it stays in
+  To finish. A missing price is fine.
+- **Four separate confirmations on the deal screen (2A, owner's decision):** facts match, nothing private
+  left, offer current, permission; expiry and permit stay separate questions. No second review in Today.
+- **The deal rule travels with the post and its flyer, not the switch (2A):** so an edit, a copy, an old
+  screen or switching off cannot clear a deal; the switch is an environment flag, never a setting.
+- **A post made from a deal follows that deal (2A):** a teaser or its copy is held while the deal is
+  unfinished or in doubt, and is checked again after the deal is; the original file is compared at approval too.
 - **Manual publishing via Meta Business Suite:** human control until stage 5 safeguards exist.
 - **App code applies branding, contacts and footer:** never trusted to AI or uploaded artwork.
 - **Local operation is always available:** the app works with no provider, account or network.
@@ -151,6 +164,13 @@ permit QR, and whether a QR is the right one, is still a human tick (planned 2B)
 before 1B need one check and an expiry answer; older Ready posts with specific claims need one
 comparison. Approval calls without the shown version are refused. Not tested: the Dell, real phones,
 Safari's clipboard and a real Meta draft.
+
+**2A first increment limitations:** one picture per deal; no PDFs, several files, pasted messages, reading of
+the flyer or new QR choices. The app cannot tell whether a typed name is really on the flyer: a person
+compares, and a wrong tick still passes. The flyer’s own wording (for example “push your clients now”) is not
+detected; it must be covered in the existing editor. The phone away mode never has this screen: a deal waits
+there or is finished with the usual steps. Moving a deal to the usual steps is one-way. The flag is set before the app starts
+and there is no button for it. Not tested on the Dell or a real phone.
 
 **1A limitations (mock-only):** prices, model IDs, Batch support for image edits, the edit input
 format (data URL), usage fields and error codes come from the 20 Dec planning chat and are
@@ -324,6 +344,13 @@ be able to turn original material into accurate, branded posts independently.
   access code; a valid exemption leaves no blank box and triggers no paid regeneration.
 - **Human approval:** final artwork and matching caption shown together; existing family checks
   kept; material changes need fresh review; adding a QR never publishes.
+- **Many formats, one simple action (future requirement, 22 Dec 2026; not implemented):** developer
+  material arrives in many formats, layouts and quality levels. A future OpenAI integration must evaluate
+  what was supplied and recommend whether to preserve, clean, adapt or completely redesign the advert; the
+  user never chooses a processing method. 2A covers understanding the material and structured extraction.
+  2C must include AI creative design and image processing for **both** regular posts and developer adverts.
+  Authentic property imagery, verified facts, company branding, permit requirements, approvals and the
+  existing spending controls are preserved throughout.
 - **Proposed order (recommendation within stages 1B–3 above, not a new roadmap):** 1B verify claims
   against source material and set QR rules from a real authorised example; 2A direct uploads,
   material analysis and branded drafts; 2B QR handling, family review and approval before the deal
@@ -393,7 +420,11 @@ their stored one.
 Known test-only issue: `test_b1_two_different_approved_requests_racing_leave_exactly_one_open` (1A) once
 deadlocked inside the SQLite library (one thread opening, one closing). Rerun it if a suite stalls there.
 
-Milestone 1B is closed. Next decision for the owner: whether and when to run the family trial.
+Milestone 1B is closed and merged (`abd5b3a`).
+
+22 Dec 2026, later: the owner authorised one offline increment of 2A, the single-flyer deal screen, off by
+default (sections 1, 7, 8 and 9). The rules live in `app/deals.py` and `posts.deal_hold`. No AI, spend, packages
+or tables. Next decision for the owner: review this increment, then whether to merge it, and the family trial.
 B2 and any new milestone remain separate decisions.
 Sessions in this folder are read-only unless the owner says otherwise.
 

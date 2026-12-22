@@ -17,6 +17,13 @@ from . import engine
 from .palettes import hex_rgb
 
 
+def flyer_comp(asset_id: str, **choices) -> dict:
+    """The standard design for one developer flyer: our header and contact footer around the untouched artwork."""
+    return {"layout": "developer", "source_asset": asset_id, "format": "portrait", "patches": [], "cut_bottom": None,
+            "palette": "navy_gold", "logo_mode": "bar", "padding_style": "blur", "show_footer": True, "contact": {}, "qr": {},
+            "logo": {"x": 0.04, "y": 0.02, "w": 0.12}} | choices
+
+
 def _ring_colors(im: Image.Image, box, side: str) -> tuple[int, int, int]:
     x0, y0, x1, y1 = box
     w, h = im.size

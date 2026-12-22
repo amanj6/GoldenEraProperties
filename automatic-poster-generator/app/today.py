@@ -638,9 +638,10 @@ def _offer_answer(p: dict, offer_end) -> dict:
 
 
 def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_date: str | None = None,
-                   offer_end: dict | None = None) -> dict:
+                   offer_end: dict | None = None, deal: bool = False) -> dict:
     """One person records the specific checks they have done, for exactly the version on their screen.
-    The post can then be reviewed in Today. Checking never approves anything."""
+    The post can then be reviewed in Today. Checking never approves anything. deal is set only by a
+    one-picture deal's own screen, which approves in the same step (app/deals.py)."""
     with db._lock:
         p = posts.get(pid)
         if not p or p.get("deleted"):
@@ -649,13 +650,33 @@ def family_confirm(pid: str, checked: list[str], version: int | None, confirmed_
             raise TodayError("That post was already posted, so it is kept exactly as it was.")
         if not posts.same_version(p, version):
             raise posts.Conflict(posts.STALE_PAGE)
+        route = posts.deal_route(p)
+        if route == "direct" and not deal:
+            raise TodayError(posts.DEAL_ROUTE)
+        made_from = posts.parent_hold(p)
+        if made_from:
+            raise TodayError(made_from["reason"])
+        if not route and not posts.deal_files(p):
+            raise TodayError(posts.DEAL_ORIGINAL)
         if p["status"] == "ready" and not hold(p, verify=True):
             raise TodayError("This post is already approved. There is nothing to check.")
         r = dict(p.get("review") or {})
         if claims.is_offer(p) and isinstance(offer_end, dict) and offer_end.get("choice") == "unsure":
             r["offer_end"] = _offer_answer(p, offer_end)        # kept for later; nothing is cleared
+            if route:                                           # a one-picture deal's doubt also travels with its copies
+                d = claims.deal_of(p)
+                r["deal"] = dict(d, unsure=dict(d.get("unsure") or {}, expiry=True))
             db.update("posts", "id", pid, {"review": r, "version": int(p["version"]) + 1, "updated_at": db.now_iso()})
             return posts.get(pid)
+        if route:
+            d = dict(claims.deal_of(p))
+            if d.get("asset_id") not in claims.flyers(p) or not posts.deal_original(d):
+                raise TodayError(posts.DEAL_ORIGINAL)
+            if not (d.get("project") and d.get("developer")):
+                raise TodayError(posts.DEAL_NAMES)
+            if (d.get("unsure") or {}).get("expiry") and not isinstance(offer_end, dict):
+                raise TodayError(f"Please answer: {offers.QUESTION}")
+            r["deal"] = {k: v for k, v in d.items() if k not in ("unsure", "tentative")}      # both are answered now
         items = {i["id"] for i in checks.checklist_for(p, db.get_settings())}
         chosen = sorted({c for c in checked or [] if c in items})
         needed = items - GENERAL_CHECKS - {"all_slides"}

@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
+from . import backup, auth, config, db, deals, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
 from .content import claims, offers
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
@@ -429,6 +429,7 @@ def _post_out(p: dict) -> dict:
     p["offer_ends"] = offers.label((p.get("review") or {}).get("offer_end")) or None
     p["release_token"] = posts.release_token(p)
     p["developer"] = claims.is_developer(p)
+    p["deal_route"] = posts.deal_route(p)
     p["claims"], p["support"] = claims.find(p), posts.support(p)
     return p
 
@@ -907,6 +908,8 @@ def derive_post(pid: str, body: dict = Body(default={})):
     group = p.get("group_id") or db.new_id()
     if not p.get("group_id"):
         db.update("posts", "id", pid, {"group_id": group})
+    if claims.deal_of(p) and p["status"] != "posted" and today.hold(p):
+        err(400, "Finish this deal first. Then you can make more posts from it.")
     if p["kind"] == "developer":
         ideas = suggest.derive_from_developer(p, s, body.get("project_name", ""))
     elif p.get("news_id") and news.get_item(p["news_id"]):
@@ -925,14 +928,9 @@ async def dev_upload(file: UploadFile = File(...)):
     if own:
         err(400, posts.OWN_POSTER_NOTE.format(title=own.get("title") or "a saved post"))
     try:
-        im = storage.read_upload(data)
+        a = storage.save_flyer(data, file.filename or "developer")
     except storage.UploadError as e:
         err(400, str(e))
-    work = im.convert("RGB")
-    if max(work.size) > config.MAX_STORED_EDGE:
-        work.thumbnail((config.MAX_STORED_EDGE, config.MAX_STORED_EDGE))
-    a = storage.save_asset(work, "developer_original", original_bytes=data, label=(file.filename or "developer")[:80],
-                           source="Developer material uploaded by user", permission=False)
     return {"asset": a, "suggestion": developer.suggest_bottom_strip(a["id"])}
 
 
@@ -942,10 +940,8 @@ def dev_create(body: dict = Body(...)):
     if not asset_id or not db.one("SELECT id FROM assets WHERE id=? AND kind='developer_original'", (asset_id,)):
         err(400, "Please upload the developer image first.")
     conf = body.get("confirmations") or {}
-    comp = {"layout": "developer", "source_asset": asset_id, "format": body.get("format", "portrait"),
-            "patches": body.get("patches") or [], "cut_bottom": body.get("cut_bottom"), "palette": body.get("palette", "navy_gold"),
-            "logo_mode": "bar", "padding_style": "blur", "show_footer": True, "contact": {}, "qr": {},
-            "logo": {"x": 0.04, "y": 0.02, "w": 0.12}}
+    comp = developer.flyer_comp(asset_id, format=body.get("format", "portrait"), patches=body.get("patches") or [],
+                                cut_bottom=body.get("cut_bottom"), palette=body.get("palette", "navy_gold"))
     project = (body.get("project_name") or "").strip()
     caption = ("[Project name] by [developer] – ask us for the official details, current offer terms and payment plan.\n\n"
                "Message us for more information.") if not project else \
@@ -962,13 +958,13 @@ def dev_create(body: dict = Body(...)):
 def dev_deals():
     """Developer deals for the Developer deals tab: still to finish, checked and ready to use,
     and earlier (posted) deals. Newest first."""
-    out = {"held": [], "verified": [], "earlier": []}
+    out = {"held": [], "verified": [], "earlier": [], "direct": deals.on()}
     for p in posts.list_posts():
         if not claims.is_developer(p):
             continue
         row = {"id": p["id"], "title": p.get("title"), "status": p["status"], "thumb_v": posts.thumb_key(p),
                "updated_at": p.get("updated_at"), "reason": None, "action": None,
-               "offer_ends": offers.label((p.get("review") or {}).get("offer_end")) or None}
+               "offer_ends": offers.label((p.get("review") or {}).get("offer_end")) or None, "deal_route": posts.deal_route(p)}
         hold = today.hold(p)
         if p["status"] == "posted":
             out["earlier"].append(row)
@@ -978,6 +974,48 @@ def dev_deals():
         else:
             out["verified"].append(row)
     return out
+
+
+# ---- one screen for a one-picture deal (Milestone 2A, off by default; the rules are in app/deals.py)
+
+def _direct(fn, *a):
+    try:
+        return fn(*a)
+    except KeyError:
+        err(404, "That deal could not be found.")
+    except (deals.DealError, today.TodayError, posts.NotReady, storage.UploadError) as e:
+        err(400, str(e))
+    except posts.Conflict as e:
+        err(409, str(e))
+
+
+@app.post("/api/deals")
+async def deal_create(file: UploadFile = File(...)):
+    data = await file.read()
+    own = posts.own_export_match(data)
+    if own:
+        err(400, posts.OWN_POSTER_NOTE.format(title=own.get("title") or "a saved post"))
+    return _post_out(_direct(deals.create, data, file.filename or "developer"))
+
+
+@app.get("/api/deals/{pid}")
+def deal_view(pid: str):
+    return _direct(deals.view, pid)
+
+
+@app.post("/api/deals/{pid}/save")
+def deal_save(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.save, pid, body))
+
+
+@app.post("/api/deals/{pid}/approve")
+def deal_approve(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.approve, pid, body))
+
+
+@app.post("/api/deals/{pid}/usual-steps")
+def deal_usual_steps(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.use_usual_steps, pid, body.get("version")))
 
 
 @app.get("/api/developer/{asset_id}/original")

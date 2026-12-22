@@ -53,6 +53,21 @@ Help, Settings and the family's tools are under **Help & settings**.
 4. Press **✓ Checked – put it in Today**, then keep and approve it like any other post. Whoever
    has the information can do all of this; nobody else has to check it again.
 
+**One-screen approval (being tested, normally switched off).** With it on, the button says **＋ Add developer
+deal** and one picture is checked and approved on a single screen:
+
+* The picture is saved at once. Type the project and developer names as printed on the original. If one is not
+  there, press **Finish later**: the deal waits under **To finish** until someone knows it. A missing price is fine.
+* Compare our advert with the original below it, read the caption, answer when the offer ends, tick the four
+  checks, answer the permit question and press **Approve this advert**. It is not reviewed again in Today.
+* **Finish later** keeps names, words and a date, never ticks. **Not sure** stops the deal being used, even if it
+  was approved before, until someone checks it again.
+* If the offer has ended, the deal was changed into something else or this screen is switched off, the page
+  says so and offers **Add current terms** or **Use the usual steps**, starting again, or removing the deal.
+* An extra post made from a deal waits too while that deal is unfinished or in doubt. Finish the deal first,
+  then check the extra post again.
+* Approving does not post anything. Download the picture, copy the caption and post it in Meta as usual.
+
 When an offer ends, the app stops copying and saving it, even on a page that was already open. To
 use it again, press **Add current terms**, add the developer's new flyer or screenshot, enter the
 new date and tick that our poster and caption match the new terms. If the poster still shows an old

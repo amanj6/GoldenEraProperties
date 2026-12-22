@@ -63,7 +63,10 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
         ]
     if "market_notes" in layouts:
         items.append({"id": "market_period", "text": "Every figure shows its period and source, and matches the source exactly."})
-    if (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and engine.whatsapp_url(settings):
+    deal = claims.deal_of(post)
+    # a one-picture flyer never carries our WhatsApp QR code, so nobody can be asked to scan it there
+    no_code = bool(deal) and comp.get("layout") == "developer" and not comp.get("slides")
+    if not no_code and (settings.get("show_whatsapp_qr") or comp.get("whatsapp_qr") or "end" in layouts) and engine.whatsapp_url(settings):
         items.append({"id": "whatsapp", "text": "The WhatsApp QR code opens a chat with our number (scan it with a phone)."})
     src = post.get("source") or {}
     compare = to_compare(post)
@@ -74,6 +77,7 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
         items += [
             {"id": "old_contact", "text": "No old salesperson names, phone numbers or emails remain anywhere on the image."},
             {"id": "project_details", "text": "The developer name, project details, prices and offer text are unchanged and still clear."
+             + (f" The project is “{deal.get('project') or '?'}” by “{deal.get('developer') or '?'}”." if deal else "")
              + compare.replace("with it,", "with the developer’s original,")},
             {"id": "current_offer", "text": "This promotion is still current."},
             {"id": "broker_lines", "text": "No broker-only lines remain (for example “Push your clients now” or agent commission), and any “last day” or deadline wording has a real date that has not passed."},
