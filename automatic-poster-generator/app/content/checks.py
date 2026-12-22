@@ -19,6 +19,14 @@ def to_compare(post: dict) -> str:
             + "; ".join(f"{c['where']}: “{c['text']}”" for c in found) + ".")
 
 
+def findings(deal: dict) -> str:
+    """The question about what a reading noticed on this flyer. True after correcting it, and for a wrong warning."""
+    a = deal["attention"]
+    told = " ".join(a.get("look_for") or []) or ("" if a.get("kind") == "unsuitable" else "Another agent’s details or wording meant for agents.")
+    parts = [f"This advert shows one clear property offer only. ({a.get('why') or 'The picture may not be one clear property offer.'})"] if a.get("kind") == "unsuitable" else []
+    return "I looked at our finished advert for what was noticed on the picture. " + " ".join(parts + ([f"None of this can be seen: {told}"] if told else []))
+
+
 def checklist_for(post: dict, settings: dict) -> list[dict]:
     comp = post.get("composition") or {}
     # the footer always shows the company details from Settings (never per-post values)
@@ -73,6 +81,8 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
     if src.get("url") or post.get("category") in ("news", "market") or (compare and not claims.is_offer(post)):
         items.append({"id": "source", "text": "I opened the source link and the headline, figures, dates and period match it." + compare})
         items.append({"id": "not_current", "text": "Older figures are described as history, not as today's market."})
+    if (deal or {}).get("attention"):          # what a reading noticed is asked by name, never covered by a general tick
+        items.append({"id": "findings", "text": findings(deal)})
     if claims.is_offer(post):
         items += [
             {"id": "old_contact", "text": "No old salesperson names, phone numbers or emails remain anywhere on the image."},

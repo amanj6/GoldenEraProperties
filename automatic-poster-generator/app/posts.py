@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import config, db, storage
-from .content import claims, offers
+from .content import claims, deal_facts, offers
 from .content.checks import DEVELOPER_CHECKS, checklist_for
 from .render import engine
 
@@ -189,7 +189,11 @@ def duplicate(pid: str) -> dict:
         review["status"] = "needs_review"
     deal = claims.deal_of(p)
     if deal:                  # a copy keeps what must still be established, never the approval
-        review["deal"] = {k: deal[k] for k in ("asset_id", "sha256", "shown_sha256", "project", "developer", "route", "unsure") if k in deal}
+        review["deal"] = {k: deal[k] for k in ("asset_id", "sha256", "shown_sha256", "project", "developer", "route", "unsure",
+                                                 "facts", "suggested", "attention") if k in deal}
+        if deal.get("reading"):                 # its notes stay; a copy never waits for an answer
+            review["deal"]["reading"] = {k: v for k, v in deal["reading"].items() if k != "ask"} | (
+                {"state": "manual"} if deal["reading"].get("state") == "asked" else {})
     if (p.get("review") or {}).get("from_deal"):
         review["from_deal"] = p["review"]["from_deal"]
     caption = _strip_old_code_lines(p.get("caption") or "", (p.get("review") or {}).get("cta_code") or "",
@@ -688,7 +692,8 @@ def clearance_fp(p: dict) -> str:
         parts.append({k: v for k, v in end.items() if k != "at"})
     deal = claims.deal_of(p)
     if deal:
-        parts.append({"deal": {k: deal.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}})
+        parts.append({"deal": {k: deal.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}
+                      | {k: deal[k] for k in ("facts", "attention") if deal.get(k)}})      # older deals keep their identity
     for i in claims.made_from(p):       # which check of its deal this post relied on
         d = (get(i) or {}).get("review") or {}
         parts.append({"from_deal": [i, d.get("family_cfp"), d.get("family_checked_at")]})
@@ -948,6 +953,56 @@ def material_ok(p: dict) -> bool:
     return all(None not in files for files in material(p, fresh=True).values())
 
 
+ATTENTION = {"cover": "The picture seems to show another agent’s details or wording meant for agents. Cover or crop that part first.",
+             "unsuitable": "The picture may not be one clear property offer. Crop it to one offer first, or start again with another flyer."}
+CONFIRM = "Something on this picture still needs your answer. Look at our finished advert, then tick what was noticed."
+FINDINGS = "findings"        # the check that names what a reading noticed (content/checks.py)
+
+
+def deal_attention(p: dict, d: dict) -> str | None:
+    """A reading noticed something customers must not see. Only a person ends this, by answering that very finding
+    together with every other check, for exactly this content. A cover or crop alone never does."""
+    a = d.get("attention") or {}
+    if not a or (cleared(p) and FINDINGS in ((p.get("review") or {}).get("family_checked") or [])):
+        return None
+    return a.get("kind") or "cover"
+
+
+def attention_open(p: dict, d: dict) -> bool:
+    """May the finding be answered on the deal's own screen? Only once more of the picture is hidden than when it
+    was read. That is no proof of anything: it only allows the question. The usual steps can always ask it."""
+    a = d.get("attention") or {}
+    return _hides_more(a.get("artwork") or {}, artwork(p.get("composition") or {}))
+
+
+def attention_reason(p: dict, d: dict) -> str | None:
+    look = deal_attention(p, d)
+    return look and (CONFIRM if deal_route(p) == "standard" or attention_open(p, d) else ATTENTION.get(look, ATTENTION["cover"]))
+
+
+def artwork(comp: dict) -> dict:
+    """What is hidden of the flyer: covered boxes [left, top, right, bottom] and where the bottom is cut off."""
+    boxes = []
+    for b in comp.get("patches") or []:
+        try:
+            x, y, w, h = (float(b.get(k) or 0) for k in "xywh")
+        except (AttributeError, TypeError, ValueError):
+            continue                          # a box that cannot be drawn hides nothing
+        boxes.append([round(max(0.0, min(1.0, v)), 4) for v in (x, y, x + w, y + h)])
+    cut = comp.get("cut_bottom")
+    cut = float(cut) if isinstance(cut, (int, float)) and cut else 1.0
+    return {"boxes": boxes, "cut": round(max(0.5, min(1.0, cut)), 4)}
+
+
+def _hides_more(old: dict, new: dict) -> bool:
+    """Is everything that was hidden still hidden, and something more as well? Moving an old cover is not enough."""
+    was, cut_was, cut = old.get("boxes") or [], old.get("cut", 1.0), new["cut"]
+    inside = lambda b, c: c[0] <= b[0] and c[1] <= b[1] and c[2] >= b[2] and c[3] >= b[3]      # noqa: E731
+    kept = cut <= cut_was and all(b[1] >= cut or any(inside(b, c) for c in new["boxes"]) for b in was)
+    added = [c for c in new["boxes"] if c[2] > c[0] and c[3] > c[1] and c[1] < cut and not any(inside(c, b) for b in was)]
+    return kept and (cut < cut_was or bool(added))
+
+
 def deal_hold(p: dict, deal: bool = False) -> dict | None:
     """What a one-picture deal still needs, on every route and whether or not the new screen is switched on.
     deal is True only inside that screen's own approval."""
@@ -961,6 +1016,13 @@ def deal_hold(p: dict, deal: bool = False) -> dict | None:
     unsure = [UNSURE_WORDS[k] for k in UNSURE_WORDS if (d.get("unsure") or {}).get(k)]
     if unsure:
         return _hold("unsure", f"Someone was not sure about {' and '.join(unsure)}. Find out, then check the deal.", DEAL_ACTION)
+    look = deal_attention(p, d)
+    if look:
+        return _hold(look, attention_reason(p, d), DEAL_ACTION)
+    end = _end(p)
+    apart = deal_facts.differs(d["project"], d["developer"], d.get("facts"), _own_words(p), end.get("date") if end.get("choice") == "date" else None)
+    if apart:
+        return _hold("differs", apart, DEAL_ACTION)
     if p.get("status") == "draft" and deal_route(p) == "direct" and not deal:
         return _hold("deal", DEAL_COMPARE, DEAL_ACTION)
     return None

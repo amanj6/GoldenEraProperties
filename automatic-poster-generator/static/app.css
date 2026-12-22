@@ -426,3 +426,6 @@ ul.plain { list-style: none; padding: 0; } ul.plain li { padding: 6px 0; border-
 .zoom-box { overflow: auto; max-height: 72vh; margin-top: 10px; }
 .zoom-box img { width: 1080px; max-width: none; display: block; }
 .deal-statement { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; overflow-wrap: anywhere; }
+.read-flyer { margin-bottom: 14px; }
+.read-flyer .review-img { margin: 8px 0; }
+.read-notes p { margin: 8px 0 0; }

@@ -23,6 +23,10 @@ PHONE_MODE = os.environ.get("GEP_PHONE") == "1"
 # backup or to the phone. It stays off for daily use until Milestone 2B is accepted.
 SINGLE_FLYER_DEALS = os.environ.get("GEP_SINGLE_FLYER_DEALS") == "1"
 
+# Stage 1a of flyer reading: the deal's details (price, payment plan, conditions) and the offline half of reading
+# them from the picture. Needs the switch above as well. It cannot switch on any AI: the app has no reader.
+FLYER_READING = os.environ.get("GEP_FLYER_READING") == "1"
+
 
 def secrets_dir() -> Path:
     """Private, per-Windows-user folder for the optional Cloudflare token."""

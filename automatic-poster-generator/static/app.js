@@ -1297,7 +1297,7 @@ async function viewDeveloper(postId) {
     cutRange.oninput = () => { if (cutOn.checked) { D.cut = parseFloat(cutRange.value); paint(); } };
     wrap.replaceChildren(
       h('p', { class: 'lead' }, 'Step 2 of 3 – Cover the old sales contact'),
-      h('div', { class: 'notice info' }, 'Drag on the picture to draw a box over each salesperson’s name, phone number or email – wherever it is. Do not cover the developer’s name, project details, prices or any QR code. The app does not find contacts by itself.'),
+      h('div', { class: 'notice info' }, 'Drag on the picture to draw a box over each salesperson’s name, phone number or email – wherever it is. Do not cover the developer’s name, project details, prices or a permit QR code. The app does not find contacts by itself.'),
       h('div', { class: 'toolbar' },
         h('button', { class: 'btn small', onclick: () => { pushH(); D.patches.push(Object.assign({}, D.suggestion || { x: 0, y: 0.88, w: 1, h: 0.12, mode: 'smooth', suggested: true })); paint(); } }, '⬇ Suggest bottom strip'),
         h('button', { class: 'btn small', onclick: () => { const s = D.hist.pop(); if (s) { D.patches = s.p; D.cut = s.c; paint(); } } }, '↶ Undo'),
@@ -1458,28 +1458,41 @@ async function viewDealCheck(pid, at) {
   const dev = h('input', { type: 'text', id: 'deal-developer', maxlength: '120', autocomplete: 'off', value: v.developer });
   const words = h('textarea', { id: 'deal-words', rows: 6, class: 'caption-edit' });
   words.value = v.words;
-  const names = h('div', {}, h('label', { class: 'field' }, 'Project name', h('span', { class: 'hint' }, 'As printed on the original.'), project),
-    h('label', { class: 'field' }, 'Developer name', h('span', { class: 'hint' }, 'As printed on the original. Not there? Leave it empty and finish later.'), dev));
-  const changed = () => project.value.trim() !== v.project || dev.value.trim() !== v.developer || words.value.trim() !== v.words.trim();
+  const rd = v.reading;
+  const hint = (k, text) => h('span', { class: 'hint' }, rd.suggested.includes(k) ? h('strong', {}, 'Suggested. Compare it with the original.') : text);
+  const names = h('div', {}, h('label', { class: 'field' }, 'Project name', hint('project', 'As printed on the original.'), project),
+    h('label', { class: 'field' }, 'Developer name', hint('developer', 'As printed on the original. Not there? Leave it empty and finish later.'), dev));
+  // the deal's details, exactly as printed; the caption is made from them
+  const facts = v.details ? [['location', 'Location', 120], ['price', 'Price', 160], ['plan', 'Payment plan', 160], ['offer', 'Offer', 200], ['conditions', 'Conditions and small print', 500]].map(([k, label, max]) => {
+    const el = h(k === 'conditions' ? 'textarea' : 'input', { id: 'deal-' + k, maxlength: String(max), autocomplete: 'off', ...(k === 'conditions' ? { rows: 3 } : { type: 'text' }) });
+    el.value = v.facts[k] || '';
+    return { k, el, row: h('label', { class: 'field' }, label, hint(k, k === 'price' ? 'With the currency and words such as “from”.' : k === 'conditions' ? 'Such as “selected units only”.' : null), el) };
+  }) : [];
+  const details = v.details ? { value: () => Object.fromEntries(facts.map((f) => [f.k, f.el.value])) } : null;
+  const detailBox = v.details ? h('details', { class: 'section', open: rd.state === 'done' || (v.hold && v.hold.code === 'differs') || null }, h('summary', {}, 'Price, payment plan and conditions'),
+    h('div', { class: 'inner' }, h('p', { class: 'small' }, 'Exactly as printed on the original. Not there or not sure? Leave it empty.'), facts.map((f) => f.row))) : null;
+  const changed = () => project.value.trim() !== v.project || dev.value.trim() !== v.developer || words.value.trim() !== v.words.trim() || facts.some((f) => f.el.value.trim() !== (v.facts[f.k] || ''));
   const removeDeal = h('button', { type: 'button', class: 'btn small danger', onclick: async () => {
     try { await DEL('/api/posts/' + pid); toast('Moved to Deleted posts.'); location.hash = '#/developer'; } catch (e) { out.replaceChildren(errorBox(e)); }
   } }, 'Remove this deal');
   // a permit doubt goes with every save, a yes never
-  const save = (extra) => POST(`/api/deals/${pid}/save`, Object.assign({ version: v.version, project: project.value, developer: dev.value, caption: words.value, permit: permitValue() === 'unsure' ? 'unsure' : null }, extra));
+  const save = (extra) => POST(`/api/deals/${pid}/save`, Object.assign({ version: v.version, project: project.value, developer: dev.value, caption: words.value, permit: permitValue() === 'unsure' ? 'unsure' : null }, v.details ? { facts: details.value() } : null, extra));
   const failed = (e) => { if (e.status === 409) { reload(e.message); return; } out.replaceChildren(errorBox(e)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   const top = [backLink('#/developer', 'Developer deals'), h('h1', {}, v.project || 'Check this deal'), flashLine()];
 
+  const useUsual = async (b) => {
+    if (!project.value.trim() || !dev.value.trim()) { say('Add both names from the original first.', project.value.trim() ? dev : project); return; }
+    b.disabled = true;
+    try {
+      const p = await POST(`/api/deals/${pid}/save`, { version: v.version, project: project.value, developer: dev.value });
+      await POST(`/api/deals/${pid}/usual-steps`, { version: p.version });
+      location.hash = '#/finish/' + pid;
+    } catch (err) { b.disabled = false; failed(err); }
+  };
+
   if (v.blocked) {              // ended, changed or switched off: always a way on, never a dead end
     const usual = v.blocked.usual ? h('div', {}, h('p', {}, v.blocked.code === 'ended' ? 'To use it again you need the developer’s current terms. The usual steps ask for them and for every check again.' : 'You can finish it with the usual steps. Every check is asked again.'), names,
-      h('button', { class: 'btn primary big-btn', onclick: async (e) => {
-        if (!project.value.trim() || !dev.value.trim()) { say('Add both names from the original first.', project.value.trim() ? dev : project); return; }
-        const b = e.currentTarget; b.disabled = true;
-        try {
-          const p = await POST(`/api/deals/${pid}/save`, { version: v.version, project: project.value, developer: dev.value });
-          await POST(`/api/deals/${pid}/usual-steps`, { version: p.version });
-          location.hash = '#/finish/' + pid;
-        } catch (err) { b.disabled = false; failed(err); }
-      } }, v.blocked.code === 'ended' ? 'Add current terms →' : 'Use the usual steps →')) : null;
+      h('button', { class: 'btn primary big-btn', onclick: (e) => useUsual(e.currentTarget) }, v.blocked.code === 'ended' ? 'Add current terms →' : 'Use the usual steps →')) : null;
     setView(...top, h('div', { class: 'notice warn', role: 'status' }, v.blocked.reason), h('div', { class: 'grid2 finish' }, pictures,
       h('div', {}, usual, out, h('p', {}, h('a', { class: 'btn', href: '#/developer' }, 'Start again with a new flyer')),
         v.status === 'ready' ? h('p', { class: 'small' }, 'Already posted it? ', h('a', { href: '#/post/' + pid }, 'Record that here'), '.') : null, removeDeal)));
@@ -1492,6 +1505,7 @@ async function viewDealCheck(pid, at) {
   const ticks = [
     tick('facts', 'The facts match.', `The project${v.project ? ` (${v.project})` : ''}, developer${v.developer ? ` (${v.developer})` : ''}, prices, terms, conditions and end date match the original. No condition is missing.`, claims),
     tick('private', 'Nothing private is left.', 'No other agent’s name, photo, phone, email or QR code. No commission or broker-only wording. Any “last day” wording has a real date that has not passed.'),
+    ...(v.findings && v.attention_open ? [tick('findings', 'What was noticed is gone.', v.findings)] : []),
     tick('current', 'The offer is current.', 'I know that this offer is still available now.'),
     tick('permission', 'We have permission.', 'We may adapt and share this material and its pictures.')];
   const permit = h('fieldset', { class: 'offer-end' }, h('legend', {}, 'Advert permit'),
@@ -1509,7 +1523,7 @@ async function viewDealCheck(pid, at) {
     unsaved.hidden = saveBtn.hidden = !c;
     if (c) ticks.forEach((l) => { l.querySelector('input').checked = false; });      // they were for other words
   };
-  [project, dev, words].forEach((i) => i.addEventListener('input', touched));
+  [project, dev, words, ...facts.map((f) => f.el)].forEach((i) => i.addEventListener('input', touched));
   const later = h('button', { type: 'button', class: 'btn', onclick: async () => {
     later.disabled = true;
     try { await save({ offer_end: offer.value() }); toast('Saved. It waits under “To finish”.', 4000); location.hash = '#/developer'; }
@@ -1521,6 +1535,8 @@ async function viewDealCheck(pid, at) {
     if ((end && end.choice === 'unsure') || permitValue() === 'unsure') { later.click(); return; }      // first, so a doubt is never dropped
     if (!project.value.trim() || !dev.value.trim()) { say('Add the project and developer names from the original. If a name is not there, press “Finish later”.', project.value.trim() ? dev : project); return; }
     if (changed()) { await saveWords(); return; }
+    if (rd.attention && !v.attention_open) { say(v.attention_reason); return; }
+    if (v.hold && v.hold.code === 'differs') { say(v.hold.reason); return; }
     if (!seen(ours.img) || !seen(theirs.img)) { say('Both pictures must be showing before you can approve. Open the deal again.'); return; }
     if (v.problems.length) { say('Fix this first: ' + v.problems[0]); return; }
     if (!end) { say('Please answer: When does this offer end?', offer.el.querySelector('input')); return; }
@@ -1536,16 +1552,55 @@ async function viewDealCheck(pid, at) {
       await viewDeal(pid);
     } catch (e) { approve.disabled = later.disabled = false; failed(e); }
   } }, 'Approve this advert');
+  // Reading the picture. This version of the app has no reader, so the button never shows outside tests.
+  const here = () => location.hash === '#/deal/' + pid;
+  const readBox = h('div', { class: 'card read-flyer', hidden: !rd.available || null });
+  const startReading = async (shown) => {
+    let mine = true;
+    readBox.replaceChildren(h('div', { class: 'row', role: 'status' }, h('div', { class: 'spinner small-spin', 'aria-hidden': 'true' }), h('span', {}, `Reading the picture (${shown.label})…`)),
+      h('button', { type: 'button', class: 'btn', onclick: async () => {
+        mine = false;
+        try { const n = await GET('/api/deals/' + pid); if (n.reading.state === 'asked') await POST(`/api/deals/${pid}/save`, { version: n.version }); if (here()) await reload('Fill in the details yourself.'); } catch (e) { failed(e); }
+      } }, 'Fill it in myself'));
+    [project, dev, words, ...facts.map((f) => f.el), approve, later].forEach((el) => { el.disabled = true; });
+    try { await POST(`/api/deals/${pid}/read`, { version: shown.version, picture: shown.picture }); if (mine && here()) await reload(); }
+    catch (e) { if (mine && here()) await reload(e.message); }
+  };
+  if (rd.available) {
+    readBox.append(h('button', { type: 'button', class: 'btn', onclick: async (e) => {
+      if (changed()) { say('Save your words first.', saveBtn); return; }
+      e.currentTarget.disabled = true;
+      try {
+        const s = await GET(`/api/deals/${pid}/reading-picture`);
+        readBox.replaceChildren(h('strong', {}, s.label), h('p', {}, 'Exactly this picture will be read, once. Anything private still on it? Cover it first.'), h('img', { class: 'review-img', src: s.image, alt: 'The picture that will be read' }),
+          h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn primary', onclick: () => startReading(s) }, 'Read this picture'), h('a', { class: 'btn', href: '#/developer/' + pid }, 'Cover or crop first')));
+      } catch (err) { failed(err); }
+    } }, 'Fill in the details from the picture'));
+  }
+  const readNote = rd.state === 'asked' ? h('p', { class: 'notice info' }, rd.running ? 'The picture is being read now. You can also fill in the details yourself.' : 'The reading stopped before it finished. Fill in the details yourself.')
+    : rd.notes.length || rd.state === 'done' ? h('div', { class: 'notice info read-notes' }, rd.state === 'done' ? h('strong', {}, `${rd.label}. Compare every suggestion with the original.`) : null,
+      rd.notes.length ? h('ul', { class: 'claim-notes' }, rd.notes.map((n) => h('li', {}, n))) : null,
+      rd.permit === 'seen' ? h('p', {}, 'There may be an advert permit number or permit QR code on the flyer. Scan every QR code: keep a permit code, cover a code that opens a chat, a contact or an agent’s page.') : null) : null;
+  const notRead = ['manual', 'failed'].includes(rd.state) ? h('p', { class: 'small' }, 'The picture was not read, so nobody has looked for agent details yet. Please look for them yourself.') : null;
+  const coverBox = rd.attention ? h('div', { class: 'notice warn', role: 'status' }, h('p', {}, v.attention_reason), v.noticed.length ? h('ul', { class: 'claim-notes' }, v.noticed.map((t) => h('li', {}, t))) : null,
+    h('p', {}, h('a', { class: v.attention_open ? 'btn' : 'btn primary', href: '#/developer/' + pid }, v.attention_open ? 'Cover or crop more' : 'Cover or crop')),
+    h('p', { class: 'small' }, 'Nothing to cover? ', h('button', { type: 'button', class: 'btn small', onclick: (e) => useUsual(e.currentTarget) }, 'Use the usual steps'), ' Every check is asked there.')) : null;
+  const appWords = v.details && v.own_words && Object.keys(v.facts).length ? h('p', {}, h('button', { type: 'button', class: 'btn small', onclick: async () => {
+    try { await save({ app_words: true, offer_end: offer.value() }); await reload('The caption was made again from the details.', 'caption'); } catch (e) { failed(e); }
+  } }, 'Make the caption from the details again')) : null;
+  const endNote = !v.offer.end.date ? null : rd.end_read ? `The flyer seems to say the offer ${v.offer.end.date < v.offer.today ? 'ended' : 'ends'} on ${fmtDate(v.offer.end.date)}. Check it on the original, then answer.`
+    : `A date was entered earlier (${fmtDate(v.offer.end.date)}). Choose “On a date” again if it is right.`;
   const c = v.contacts;
   const final = h('div', { class: 'caption-box', id: 'deal-caption' }, v.caption + (v.hashtags ? '\n\n' + v.hashtags : ''));
   setView(...top, h('p', { class: 'lead' }, 'Compare our advert with the original, then approve it.'),
-    v.hold && v.hold.code !== 'deal' ? h('div', { class: 'notice warn', role: 'status' }, v.hold.reason) : null,
+    coverBox,
+    v.hold && !['deal', 'cover', 'unsuitable'].includes(v.hold.code) ? h('div', { class: 'notice warn', role: 'status' }, v.hold.reason) : null,
     v.problems.length && v.project && v.developer ? h('div', { class: 'notice bad' }, h('strong', {}, 'Fix this first: '), v.problems[0]) : null,
     h('div', { class: 'grid2 finish' }, pictures,
-      h('div', {}, (v.notes || []).map((n) => h('p', { class: 'notice info' }, n)), names,
+      h('div', {}, (v.notes || []).map((n) => h('p', { class: 'notice info' }, n)), readBox, readNote, notRead, names, detailBox,
         h('h2', { class: 'under-tabs' }, v.project && v.developer ? 'Caption, exactly as it will be posted' : 'Caption (add both names first)'), final,
-        h('details', { class: 'section', open: v.hold && ['promise', 'words'].includes(v.hold.code) || null }, h('summary', {}, 'Change the words'), h('div', { class: 'inner' }, h('label', { class: 'field' }, 'Our words', h('span', { class: 'hint' }, 'The app adds the lines on how to reach us.'), words))),
-        unsaved, saveBtn, offer.el, v.offer.end.date ? h('p', { class: 'small' }, `A date was entered earlier (${fmtDate(v.offer.end.date)}). Choose “On a date” again if it is right.`) : null,
+        h('details', { class: 'section', open: v.hold && ['promise', 'words'].includes(v.hold.code) || null }, h('summary', {}, 'Change the words'), h('div', { class: 'inner' }, h('label', { class: 'field' }, 'Our words', h('span', { class: 'hint' }, 'The app adds the lines on how to reach us.'), words))), appWords,
+        unsaved, saveBtn, offer.el, endNote ? h('p', { class: 'small' }, endNote) : null,
         ticks, permit,
         h('p', { class: 'deal-statement' }, 'By approving, you confirm that you have read every word of the advert and caption, and that our logo and contact details are correct: ',
           h('strong', {}, [c.phone, c.email, c.website].filter(Boolean).join(' · ')), c.whatsapp ? [' and, in the caption, WhatsApp ', h('strong', {}, '+' + c.whatsapp)] : null, '.'),

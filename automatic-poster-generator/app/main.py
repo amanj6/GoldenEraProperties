@@ -1008,6 +1008,16 @@ def deal_save(pid: str, body: dict = Body(...)):
     return _post_out(_direct(deals.save, pid, body))
 
 
+@app.get("/api/deals/{pid}/reading-picture")
+def deal_reading_picture(pid: str):
+    return _direct(deals.reading_picture, pid)
+
+
+@app.post("/api/deals/{pid}/read")
+def deal_read(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.read, pid, body))
+
+
 @app.post("/api/deals/{pid}/approve")
 def deal_approve(pid: str, body: dict = Body(...)):
     return _post_out(_direct(deals.approve, pid, body))
