@@ -1,6 +1,6 @@
 # Golden Era Posters: project context (handover)
 
-Last updated: 22 December 2026. Permanent rules are in [../CLAUDE.md](../CLAUDE.md); this file is
+Last updated: 23 December 2026. Permanent rules are in [../CLAUDE.md](../CLAUDE.md); this file is
 the changing state. Update it at the end of each authorised milestone (see CLAUDE.md).
 
 ## 1. Current status and next permission required
@@ -19,15 +19,23 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   owner authorised its squash merge into `main`; it is merged at `abd5b3a`.
 - **Milestone 2A, first increment (single-flyer approval, off by default) is merged:**
   [PR #16](https://github.com/amanj6/GoldenEraProperties/pull/16), merged into `main` at `ab7b4ce` on 22 Dec 2026.
-- **Milestone 2A, Stage 1a (offline foundation for reading a flyer, off by default) is built and accepted by the independent review**, on
-  `poster-2a-flyer-reading` (from `ab7b4ce`). Two corrections it asked for are made (section 14). It is in a draft
-  PR, not merged. **The app cannot read a flyer:** it has no
-  reader, and only made-up answers were used in tests. Stage 1b (clean adverts) and a live reading are not authorised.
-  Both 2A switches stay off for daily use until 2B is separately accepted.
+- **Milestone 2A, Stage 1a (offline foundation for reading a flyer, off by default) is merged:**
+  [PR #17](https://github.com/amanj6/GoldenEraProperties/pull/17), squash-merged into `main` at `df8d144` on 22 Dec 2026.
+- **Milestone 2A, OpenAI flyer reading, offline half: built and accepted by the independent review (23 Dec 2026)**, including the
+  corrections to private files, recovery of saved answers and cost settlement. It is on `poster-2a-openai-offline` (from
+  `df8d144`) in a draft PR, not merged. Only stand-ins answered in
+tests. **The delivered app still cannot read a flyer:** live work is refused in code, and the amounts for flyers are
+  separately marked unapproved (`READING_APPROVED = False`).
+  Building clean adverts, 2B or 2C and a live reading are not authorised. All 2A switches stay off for daily use.
+- **Milestone 2B planning is accepted in principle (23 Dec 2026)**, subject to technical compatibility and the outstanding
+  compliance requirements. Nothing of it is built, and building or installing anything needs its own authorisation.
+- **Milestone 2C planning (hybrid AI creative design) is accepted in principle (23 Dec 2026).** Nothing of it is built;
+  implementation and any live expenditure each still need separate approval.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the owner's review of the Stage 1a draft PR, then separate decisions on merging it, (a) the family trial, (b) any further milestone, (c) B2 (blocked: section 9; needs its own
-  explicit approval), (d) any live spend.
+- **Next permission needed:** the owner's review of the draft PR, then separate decisions on merging the OpenAI
+  increment, (a) the family trial, (b) any further milestone, 2B and 2C included, (c) resuming the private 1A B2 experiment
+  (paused), (d) any live spend.
 
 ## 2. Original product vision
 
@@ -101,7 +109,8 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 1A Stage B1 readiness ([PR #14](https://github.com/amanj6/GoldenEraProperties/pull/14), squash `fea9480`) | Trusted live ledger and installation identity (no silent creation), approval-list gate bound to that identity, exact-subset checks, one open pilot request, dispatch-attempt record, recovery-only clients, `live-on`/`live-off`, offline `preflight`, two billing codes that freeze. Review corrections: ledger structure check (no repair), checks and attempt record in one transaction, exact approval rechecked before upload and dispatch, one attempt per approved operation, unpriced cache writes stay unresolved, truthful preflight. Mock-only; B2 blocked. | B1 commit: full suite 489 passed. Corrections: **511 passed, 0 failed, 0 skipped** (489 + 22 new cases; 21 of the 22 fail on `16b59fd`); zero live calls |
 | 1B marketing safeguards ([PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15), from `fea9480`) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections 669 passed; with the final contact corrections **751 tests, 0 failed** (240 new in `tests/test_1b_*.py`; 41 of 55 correction cases fail on `974b59d` and 68 of 79 contact cases on `1a8fec0`, all 3 caption preview cases on `e343c53`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
 | 2A first increment: single-flyer approval ([PR #16](https://github.com/amanj6/GoldenEraProperties/pull/16), merge `ab7b4ce`; off by default, `GEP_SINGLE_FLYER_DEALS=1`) | One screen compares, checks and approves a one-picture deal; four ticks, expiry, permit and a visible statement; app-only mark on post and flyer; doubts saved apart from approval; usual steps kept for older, ended, changed or switched-off deals. | Run 22 Dec 2026, switch off: full suite **820 passed, 0 failed, 0 skipped** (751 existing, unchanged, + 69 in `tests/test_2a_single_flyer.py`, which turn the switch on themselves). Browser checks at laptop and emulated phone width with the largest text, synthetic flyers: 9 presses for a clean deal, not counting two taps into the name fields, typing and choosing the file; downloaded picture, copied caption and `caption.txt` match (line ending aside). One independent correctness check of pasted code: one defect fixed, one possible dead end closed. Closeout probes then found two defects already in 1B, both fixed for older deals too: posts made from an unresolved deal, and an original swapped after its check. Zero provider traffic. External-review corrections (22 Dec): deleted posts and lost permit doubts; **855 tests** with 35 new, run offline on the final commit as parallel isolated parts (result in PR #16); both rechecked through the real screens |
-| 2A Stage 1a: offline flyer-reading foundation (**draft PR, not merged, off by default**, needs `GEP_FLYER_READING=1` as well) | Optional details (location, price, payment plan, offer, conditions) kept as printed; caption made from them; caption and details must agree. Provider-neutral request, strict answer check and covered, metadata-free picture (`app/flyer_reading.py`, `app/content/deal_facts.py`). One reading per upload, late answers discarded, what was noticed holds the deal until a person answers it. `READER` is None. | Run 22 Dec 2026: full suite after the review corrections, switches off, isolated parallel parts: **1,165 passed, 0 failed, 0 skipped** (the 855 existing, unchanged, + 310 in `tests/test_2a_facts.py` and `tests/test_2a_reading.py`; before the corrections 1,048); twelve corrected rules removed one at a time in throwaway copies were each noticed. Browser journeys on synthetic flyers at laptop width and emulated phone width with the largest text (26 px). Correctness and safety reviewers saw sanitised excerpts only; their confirmed findings were fixed with tests. Zero provider traffic, ledger untouched |
+| 2A Stage 1a: offline flyer-reading foundation ([PR #17](https://github.com/amanj6/GoldenEraProperties/pull/17), squash `df8d144`; off by default, needs `GEP_FLYER_READING=1` as well) | Optional details (location, price, payment plan, offer, conditions) kept as printed; caption made from them; caption and details must agree. Provider-neutral request, strict answer check and covered, metadata-free picture (`app/flyer_reading.py`, `app/content/deal_facts.py`). One reading per upload, late answers discarded, what was noticed holds the deal until a person answers it. `READER` is None. | Run 22 Dec 2026: full suite after the review corrections, switches off, isolated parallel parts: **1,165 passed, 0 failed, 0 skipped** (the 855 existing, unchanged, + 310 in `tests/test_2a_facts.py` and `tests/test_2a_reading.py`; before the corrections 1,048); twelve corrected rules removed one at a time in throwaway copies were each noticed. Browser journeys on synthetic flyers at laptop width and emulated phone width with the largest text (26 px). Correctness and safety reviewers saw sanitised excerpts only; their confirmed findings were fixed with tests. Zero provider traffic, ledger untouched |
+| 2A OpenAI flyer reading, offline half (**draft PR, independently accepted, not merged**; off by default, live refused) | `app/flyer_openai.py`: count, then one reading, from the command window only; same picture file shown, counted and read; hash-only ledger record, private request and answer files, recovery that never sends, private-file deletion. Suggestions arrive on the normal deal screen. | Run 23 Dec 2026, switches off, isolated parallel parts: after the corrections **1,312 passed, 0 failed, 0 skipped** (1,165 existing, one expectation changed with the picture format, + 80 in `tests/test_2a_openai.py`, 29 in `tests/test_2a_private_files.py` and 38 in `tests/test_2a_recovery.py`); 30 rules broken one at a time in throwaway copies were each noticed. Command window and app run together on synthetic flyers, checked at laptop and emulated phone width with the largest text. Correctness and safety reviewers saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -145,6 +154,21 @@ portrait plus supported square formats. Code layout and environment variables: R
 - **A caption someone wrote repeats the details as printed, or waits (Stage 1a, corrected):** other spellings of an amount and
   leaving details out are fine; in one clause with a price, plan or offer only neutral words may stand. No language engine: the
   app's own caption is one press away.
+- **Golden Era obtains its own Trakheesi permits for developer deals (owner's decision, 23 Dec 2026).**
+- **The private 1A B2 experiment stays paused (23 Dec 2026)** and need not be finished first: only an actual unresolved pilot
+  charge, an incompatible ledger or a spending freeze stops the new flyer pilot.
+- **A successful count is settled at zero by a person (23 Dec 2026):** OpenAI's Help Centre states that counting input tokens is
+  free (research accepted by the owner). On the day, read that statement again, look into any billing that says otherwise, then
+  `reconcile SPEND_ID --actual-usd 0 --note "what was checked, and when"`. The USD 0.0275 hold stays until then. A failed or
+  unclear count is never treated as free and nothing settles itself.
+- **A flyer is counted, reconciled, then read once (22 Dec 2026):** the count must cover exactly the same model, wording, picture and
+  answer format, be at most 20,000 tokens and have its cost settled by a person. Each step sends the picture once.
+- **Only a proven stop before sending gives the reading back:** the ledger's own record is the proof. Anything sent, refused by
+  OpenAI or uncertain is held in full and never repeated, for any crop, wording or copy of the same original.
+- **One picture file for looking, counting and reading:** a lossless PNG of at most 4,000 squares of 32 px.
+- **Flyer requests leave only fingerprints and numbers in the ledger;** the request and answer are private files outside backups.
+- **Private or not at all (23 Dec 2026):** pictures, requests, answers and their temporary files are created readable by this user only, in
+  folders checked first. If that is not certain, nothing is prepared or sent; after sending, the amount is held and nothing is repeated. Mac only.
 - **Manual publishing via Meta Business Suite:** human control until stage 5 safeguards exist.
 - **App code applies branding, contacts and footer:** never trusted to AI or uploaded artwork.
 - **Local operation is always available:** the app works with no provider, account or network.
@@ -209,6 +233,16 @@ A caption someone wrote stays theirs when a detail changes; a button makes it ag
 steps ends its separate details. The one-reading record is in the main database, so restoring an old backup can forget it.
 Broker-heavy flyers are only held and corrected by hand (no clean advert). Not tested on the Dell or a real phone.
 
+**2A OpenAI flyer reading limitations (offline only):** model name, prices, request fields, the counting address, `original` detail,
+picture size limits and cache settings come from public pages read for the plan and are **unverified by any request**. USD 0.0275 (count)
+and USD 0.1525 (reading) are provisional holds, not approved and not guaranteed maximums: 22,000 input tokens is an assumption. That counting is
+free rests on OpenAI's published statement, not on a bill of ours. `store: false` does not prove that OpenAI keeps nothing. The app records that a fingerprint was typed,
+not that someone really looked. Flyer reading is refused on Windows, whose file protection was not built. The check covers owner and
+permission bits, not special Mac access lists (ACLs) or an administrator. If an answer cannot be stored privately it is not used, although it may
+be billed; for a count this blocks reading that exact picture. A saved answer that is no longer this user's
+own private file (changed permissions, a link) is not used and its cost stays open; the reading can be recovered once the file is private again. `read-tidy` deletes the files only when asked. A refusal after sending, even a failed connection, uses up the flyer's one reading. An edit during the reading means the paid
+answer is not used. A re-saved copy of a flyer counts as another flyer.
+
 **Known smaller defects, deferred by the owner (22 Dec 2026):** (1) after the update, a checked but unapproved older deal says its
 original “is missing or has changed” when it only needs a new check; (2) an extra post whose posted deal was deleted says “Remove it
 too” and does not mention Restore; (3) a damaged photo gives only “Something went wrong (500)”, as in 1B. Only on the new
@@ -262,7 +296,7 @@ approved operation (mode, endpoint, payload digest), whatever the local target o
 non-zero or inconsistent cache-write usage stays unresolved (not settled as ordinary input);
 `preflight` reports `dispatch_possible` with its blocking conditions and counts all open pilot rows.
 
-**B2 is blocked (all four requests on hold):** OpenAI publishes no output or reference-image token
+**The private 1A B2 experiment is paused and blocked (all four requests on hold):** OpenAI publishes no output or reference-image token
 count for `gpt-image-2.5-flare` at 1024×1280 medium, so the three image requests have no
 demonstrable maximum; for the copy request the output cap includes reasoning, but the serialised
 byte length does not prove the billable input maximum and cache writes are unaccounted. Also open:
@@ -478,17 +512,20 @@ PR #16 is merged (`ab7b4ce`).
 The independent review then required two corrections, both reproduced first: a changed meaning beside the same figure (“Up to”
 for “From”, another purpose, a second price, another area) passed, and any extra cover cleared a reading's warning. Both are
 corrected (sections 8 and 9); the printed deadline must now also match the end date that was answered.
-**Requirements for the live step, recorded and not built:** (a) a refusal proven to come before anything was sent must not use up
-the flyer's one reading, while an uncertain or sent attempt never becomes repeatable by itself; (b) the picture is prepared here
-as a JPEG of at most 2,048 pixels while the live proposal used PNG: one format must be chosen, and the picture shown, the
-one counted for cost and the one sent must be the same bytes.
-Before one genuine reading, each separately authorised: (1) B2 settled or formally closed, as only one pilot request may be
-open; (2) a reviewed adapter from `flyer_reading.request` to the provider, returning `{status, text}`; (3) an image-aware
-reservation, because `authorise_text` counts picture data as text, and a ledger body without the picture itself; (4) an owner-approved
-maximum (the proposed USD 0.1525 is unapproved and is not a cap); (5) one exact request in the reviewed approval list;
-(6) a “Send this picture once” wording on the screen, as nothing leaves the laptop today.
-Next decision for the owner: review the Stage 1a draft PR, then whether to merge it, and the family trial.
-B2 and any new milestone remain separate decisions.
+
+22 Dec 2026, last: the owner authorised merging PR #17 (`df8d144`) and building the offline half of the OpenAI flyer reading
+(sections 1, 7, 8 and 9). Two requirements recorded earlier are now built: a proven stop before sending does not use up the
+reading, and the picture shown, counted and read is one file. The private ledger, B2, keys and OpenAI were not touched.
+Before one genuine reading, each separately decided by the owner: (1) a check that no pilot charge is open, the ledger is compatible
+and spending is not frozen; (2) written approval of the two amounts, then `READING_APPROVED`; (3) the settlement of the count as
+decided in section 8; (4) which real flyer, the developer's permission to send it to an AI provider, and who inspected the exact picture (name, date,
+fingerprint); (5) both exact requests, count and reading, named separately in the reviewed approval list; (6) when the private files are
+deleted, and on which computer it runs; (7) a reviewed go-live change of `LIVE_AUTHORISED` and `PILOT_MANIFEST`.
+23 Dec 2026: the independent review found that private files were first created readable by others and that a failed permission change was ignored.
+Corrected with tests first and confirmed by the review, which then found that recovery still accepted a saved answer that others could
+read or that had been replaced by a link. That is corrected too, on both recovery routes. The independent review
+accepted the whole increment, and the owner authorised its commit and a draft PR. Next decision for the owner: whether to merge it, and
+the family trial. Every milestone, 2B and 2C included, remains a separate decision.
 Sessions in this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·

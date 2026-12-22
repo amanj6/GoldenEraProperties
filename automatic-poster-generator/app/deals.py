@@ -11,7 +11,7 @@ In plain words:
   check and the approval in one transaction: all of it, or nothing.
 * The app never says it read the picture. A person compares; the app keeps the material and the answers.
 * Its details (price, payment plan, conditions) are typed by a person, or suggested by a reading of the picture
-  (app/flyer_reading.py; there is no reader in this version). A suggestion never replaces what a person typed and
+  (app/flyer_reading.py; the web app has no reader). A suggestion never replaces what a person typed and
   never answers a check.
 * A deal this screen cannot approve (ended, or changed into something else) can be moved to the usual steps
   with ``use_usual_steps``. Nothing is ticked by moving it.
@@ -24,6 +24,7 @@ import io
 import json
 import re
 import uuid
+from datetime import datetime, timezone
 
 from . import config, db, flyer_reading, posts, storage, today
 from .content import checks, claims, deal_facts, offers
@@ -236,11 +237,12 @@ def _facts(d: dict, raw) -> dict:
         raise DealError(str(e)) from e
 
 
-# ------------------------------------------------------------------ suggestions from the picture (no reader exists yet)
+# ------------------------------------------------------------------ suggestions from the picture (the web app has no reader)
 
 NO_READER = "Reading a flyer is not available. Fill in the details yourself."
 READ_ONCE = "This flyer was already read once, so it is not read again. Fill in the details yourself."
 READ_FAILED = "The flyer could not be read. Nothing was changed. Fill in the details yourself."
+WAIT_SECONDS = 15 * 60
 _running: set[str] = set()           # readings this copy of the app is waiting for; empty again after a restart
 
 
@@ -259,74 +261,142 @@ def _noticed(sha: str) -> dict | None:
     return None
 
 
-def _may_read(p: dict, d: dict) -> str | None:
-    """Why this deal's picture may not be read now, or None."""
-    if not flyer_reading.available():
+def _may_read(p: dict, d: dict, outside: bool = False) -> str | None:
+    """Why this deal's picture may not be read now, or None. ``outside``: asked by a caller that brings its own
+    reader (never the web app). The switches and every other rule still hold."""
+    if not (flyer_reading.on() if outside else flyer_reading.available()):
         return NO_READER
     if p["status"] != "draft" or posts.deal_route(p) != "direct" or (blocked(p) or {}):
         return "This deal cannot be read now. Fill in the details yourself."
-    return READ_ONCE if d.get("reading") or _tried(d) else None
+    return READ_ONCE if (d.get("reading") or {}).get("state") in ("asked", "done", "failed") or _tried(d) else None
+
+
+def _is_running(r: dict) -> bool:
+    """Being read by this copy of the app, or started so recently by the command window that it may still be."""
+    if r.get("state") != "asked":
+        return False
+    recent = r.get("outside") and (datetime.now(timezone.utc) - datetime.fromisoformat(r["at"])).total_seconds() < WAIT_SECONDS
+    return bool(r.get("ask") in _running or recent)
 
 
 def _reading_view(p: dict, d: dict) -> dict:
     r = d.get("reading") or {}
-    return {"available": _may_read(p, d) is None, "state": r.get("state"), "running": r.get("ask") in _running, "label": r.get("label") or flyer_reading.TEST_LABEL,
+    return {"available": _may_read(p, d) is None, "state": r.get("state"), "running": _is_running(r), "label": r.get("label") or flyer_reading.TEST_LABEL,
             "notes": r.get("notes") or [], "permit": r.get("permit"), "suggested": d.get("suggested") or [],
             "attention": posts.deal_attention(p, d), "end_read": bool((d.get("tentative") or {}).get("read"))}
 
 
-def reading_picture(pid: str) -> dict:
+def reading_picture(pid: str, outside: bool = False) -> dict:
     """Exactly the picture a reading would use, for a person to look at first. Looking sends nothing."""
     with db._lock:
         p, d = _deal(pid)
-        why = _may_read(p, d)
+        why = _may_read(p, d, outside)
         if why:
             raise DealError(why)
         pic = flyer_reading.picture(p["composition"])
         if not pic:
             raise DealError(posts.DEAL_ORIGINAL)
-        return {"version": p["version"], "picture": pic["sha256"], "width": pic["width"], "height": pic["height"], "label": flyer_reading.TEST_LABEL,
-                "image": "data:image/jpeg;base64," + base64.b64encode(pic["data"]).decode()}
+        return {"version": p["version"], "picture": pic["sha256"], "width": pic["width"], "height": pic["height"], "shrunk": pic["shrunk"],
+                "label": flyer_reading.TEST_LABEL, "image": f"data:{pic['media_type']};base64," + base64.b64encode(pic["data"]).decode()}
 
 
-def read(pid: str, body: dict) -> dict:
-    """One reading of one picture: recorded before it starts, never repeated, and used only if nothing about the
-    deal changed meanwhile. Whatever goes wrong, the deal stays a draft that a person can fill in."""
+def _seen(p: dict, d: dict, picture, outside: bool) -> dict:
+    """The request for exactly the picture that a person looked at, or a refusal."""
+    why = _may_read(p, d, outside)
+    if why:
+        raise DealError(why)
+    pic = flyer_reading.picture(p["composition"])
+    if not pic or picture != pic["sha256"]:
+        raise posts.Conflict("The picture changed after you looked at it. Nothing was read. Please look again.")
+    return flyer_reading.request(pic)
+
+
+def reading_request(pid: str, picture: str) -> tuple[dict, str]:
+    """(request, fingerprint of the original flyer) for the command window. Changes nothing."""
     with db._lock:
+        p, d = _deal(pid)
+        return _seen(p, d, picture, True), d["sha256"]
+
+
+def _alone() -> None:
+    """Take the database's write lock before reading, so that the app and the command window never mix their changes."""
+    db.execute("UPDATE assets SET id=id WHERE id=''")
+
+
+def read(pid: str, body: dict, send=None, label: str = flyer_reading.TEST_LABEL, ledger: str = "") -> dict:
+    """One reading of one picture: recorded before it starts, never repeated, and used only if nothing about the
+    deal changed meanwhile. Whatever goes wrong, the deal stays a draft that a person can fill in.
+
+    ``send(request, ask, original)`` comes only from the command window, never from a web request. If it proves that
+    nothing was sent (flyer_reading.NotSent), the flyer may still be read later. ``ledger`` names the one record that
+    could prove it after a stop."""
+    with db._lock, db.tx():
+        _alone()
         p, d = _deal(pid)
         if not posts.same_version(p, body.get("version")):
             raise posts.Conflict(CHANGED)
-        why = _may_read(p, d)
-        if why:
-            raise DealError(why)
-        pic = flyer_reading.picture(p["composition"])
-        if not pic or body.get("picture") != pic["sha256"]:
-            raise posts.Conflict("The picture changed after you looked at it. Nothing was read. Please look again.")
-        reader, req, ask = flyer_reading.READER, flyer_reading.request(pic), uuid.uuid4().hex
+        req, ask, reader = _seen(p, d, body.get("picture"), bool(send)), uuid.uuid4().hex, flyer_reading.READER
         a = db.one("SELECT meta FROM assets WHERE id=?", (d["asset_id"],))
-        with db.tx():
-            db.update("assets", "id", d["asset_id"], {"meta": dict(a["meta"], flyer_read={"digest": req["digest"], "at": db.now_iso()})})
-            p = _write(p, dict(d, reading={"state": "asked", "ask": ask, "digest": req["digest"], "at": db.now_iso(), "label": flyer_reading.TEST_LABEL}))
+        db.update("assets", "id", d["asset_id"], {"meta": dict(a["meta"], flyer_read={"digest": req["digest"], "at": db.now_iso(), "ask": ask} | ({"deal": pid, "outside": ledger} if send else {}))})
+        p = _write(p, dict(d, reading={"state": "asked", "ask": ask, "digest": req["digest"], "at": db.now_iso(), "label": label,
+                                       "version": int(p["version"]) + 1} | ({"outside": ledger} if send else {})))
         _running.add(ask)
     try:
         try:
-            found = flyer_reading.understand(reader(req), _name)       # nothing is locked while waiting
+            found = flyer_reading.understand(send(req, ask, d["sha256"]) if send else reader(req), _name)      # nothing is locked while waiting
+        except flyer_reading.NotSent as e:
+            give_back(pid, ask)
+            raise DealError(f"{e} Nothing was sent, so this flyer can still be read later.") from e
         except Exception:                                  # its text may hold anything, so it is neither shown nor kept
             found = None
-        return _apply(pid, ask, int(p["version"]), found)
+        return _apply(pid, ask, found)
     finally:
         _running.discard(ask)
 
 
-def _apply(pid: str, ask: str, version: int, found: dict | None) -> dict:
-    with db._lock:
+def give_back(pid: str, ask: str) -> None:
+    """Undo the record of a reading that was proven never to have been sent. Words typed meanwhile are untouched."""
+    with db._lock, db.tx():
+        _alone()
+        p = posts.get(pid)
+        d = claims.deal_of(p) if p else None
+        if not d:
+            return
+        a = db.one("SELECT meta FROM assets WHERE id=?", (d["asset_id"],))
+        if a and (a["meta"].get("flyer_read") or {}).get("ask") == ask:
+            db.update("assets", "id", d["asset_id"], {"meta": {k: v for k, v in a["meta"].items() if k != "flyer_read"}})
+        if p["status"] == "draft" and (d.get("reading") or {}).get("ask") == ask:
+            _write(p, {k: v for k, v in d.items() if k != "reading"})
+
+
+def reading_ask(pid: str) -> tuple[str, str] | None:
+    """(id, ledger) of a reading by the command window that brought this deal no answer yet, also when a person went on
+    by hand meanwhile."""
+    d = _deal(pid)[1]
+    a = db.one("SELECT meta FROM assets WHERE id=?", (d["asset_id"],))
+    r = ((a or {}).get("meta") or {}).get("flyer_read") or {}
+    return (r["ask"], r["outside"]) if r.get("outside") and r.get("deal") == pid and (d.get("reading") or {}).get("state") != "done" else None
+
+
+def finish_reading(pid: str, ask: str, answer: dict | None) -> dict:
+    """After a stop: the same rules as for an answer that came at once."""
+    try:
+        found = flyer_reading.understand(answer, _name)
+    except Exception:
+        found = None
+    return _apply(pid, ask, found)
+
+
+def _apply(pid: str, ask: str, found: dict | None) -> dict:
+    with db._lock, db.tx():
+        _alone()
         p, d = _deal(pid)                                  # deleted meanwhile: not found, and nothing is written
         r = d.get("reading") or {}
-        if r.get("state") != "asked" or r.get("ask") != ask or int(p["version"]) != version or p["status"] != "draft":
+        if r.get("state") not in ("asked", "failed") or r.get("ask") != ask or int(p["version"]) != r.get("version") or p["status"] != "draft":
             raise posts.Conflict("The deal was changed while the picture was being read, so the reading was not used.")
-        done = {k: r[k] for k in ("digest", "at", "label")}
+        done = {k: r[k] for k in ("digest", "at", "label", "ask", "outside") if k in r}
         if not found or not posts.deal_original(d):
-            return _write(p, dict(d, reading=done | {"state": "failed", "notes": [READ_FAILED]}))
+            return p if r["state"] == "failed" else _write(p, dict(d, reading=done | {"state": "failed", "notes": [READ_FAILED], "version": int(p["version"]) + 1}))
         new, notes, suggested, facts = dict(d), list(found["notes"]), [], dict(d.get("facts") or {})
         for k, v in found["facts"].items():
             mine = _value(d, k)
@@ -352,10 +422,9 @@ def _apply(pid: str, ask: str, version: int, found: dict | None) -> dict:
         fields = {"title": new["project"]} if new.get("project") and new["project"] != d.get("project") else {}
         if posts._own_words(p) == _app_words(d):
             fields["caption"] = _app_words(new)
-        with db.tx():
-            if found["attention"]:
-                _remember(d, noticed)
-            return _write(p, new, **fields)
+        if found["attention"]:
+            _remember(d, noticed)
+        return _write(p, new, **fields)
 
 
 def _remember(d: dict, noticed: dict) -> None:

@@ -7,7 +7,7 @@ reservation and the owner's separate approval.
 
 What is prepared here, for any provider:
 
-* ``picture``       the exact JPEG that would be read: covered and cropped as on our advert, no metadata, no name
+* ``picture``       the exact PNG that would be read: covered and cropped as on our advert, no metadata, no name
 * ``request``       instructions + answer format + that picture, with one digest over all of it
 * ``understand``    the answer, checked strictly and turned into suggestions and plain notes
 
@@ -32,8 +32,8 @@ from .render import developer
 READER: Callable[[dict], dict] | None = None
 TEST_LABEL = "Test reading, not AI"
 
-VERSION = "flyer-1"
-MAX_EDGE = 2048
+VERSION = "flyer-2"
+MAX_PATCHES = 4000             # squares of 32 x 32 px; an A4 page at 200 dpi (3,848) keeps its full size
 MAX_ANSWER = 40_000            # characters; a real answer is far shorter
 NAMES = ("project", "developer")
 READ_FIELDS = (*NAMES, "location", "price", "plan", "offer", "end_date")
@@ -76,6 +76,10 @@ SCHEMA = _obj({
 _LIMITS = {"facts": 40, "conditions": 20, "agent_wording": 20, "contacts": 20}
 
 
+class NotSent(Exception):
+    """Raised by a reader only when it is proven that nothing left the laptop. Every other failure counts as a reading."""
+
+
 class Unreadable(ValueError):
     """The answer cannot be used. Its text is never shown or kept."""
 
@@ -92,20 +96,26 @@ def available() -> bool:
 # ------------------------------------------------------------------ what would be read
 
 def picture(comp: dict) -> dict | None:
-    """The covered and cropped flyer as a new JPEG. Only pixels are copied, so nothing hidden in the upload (camera
+    """The covered and cropped flyer as a new PNG, so small print loses nothing. The same bytes are shown to the
+    person, counted and read. It is made smaller only when it is too large (``shrunk``). Only pixels are copied, so nothing hidden in the upload (camera
     data, comments, the file's name) and nothing under a cover goes with it."""
     src = developer.prepared_source(comp)
     if src is None:
         return None
     src = src.convert("RGB")
-    if max(src.size) > MAX_EDGE:
-        src.thumbnail((MAX_EDGE, MAX_EDGE), Image.LANCZOS)
+    w, h = src.size
+    full, scale = (w, h), 1.0
+    while -(-w // 32) * -(-h // 32) > MAX_PATCHES:
+        scale *= 0.99
+        w, h = max(1, int(full[0] * scale)), max(1, int(full[1] * scale))
+    if (w, h) != full:
+        src = src.resize((w, h), Image.LANCZOS)
     clean = Image.new("RGB", src.size)
     clean.paste(src)
     buf = io.BytesIO()
-    clean.save(buf, "JPEG", quality=92)
+    clean.save(buf, "PNG", compress_level=6)
     data = buf.getvalue()
-    return {"media_type": "image/jpeg", "data": data, "sha256": hashlib.sha256(data).hexdigest(), "width": clean.width, "height": clean.height}
+    return {"media_type": "image/png", "data": data, "sha256": hashlib.sha256(data).hexdigest(), "width": w, "height": h, "shrunk": (w, h) != full}
 
 
 def request(pic: dict) -> dict:

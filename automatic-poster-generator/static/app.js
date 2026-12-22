@@ -1552,7 +1552,8 @@ async function viewDealCheck(pid, at) {
       await viewDeal(pid);
     } catch (e) { approve.disabled = later.disabled = false; failed(e); }
   } }, 'Approve this advert');
-  // Reading the picture. This version of the app has no reader, so the button never shows outside tests.
+  // Reading the picture. The web app has no reader, so the button never shows outside tests; a reading made in the
+  // command window (scripts/openai_trial.py) appears here as suggestions.
   const here = () => location.hash === '#/deal/' + pid;
   const readBox = h('div', { class: 'card read-flyer', hidden: !rd.available || null });
   const startReading = async (shown) => {
@@ -1572,7 +1573,8 @@ async function viewDealCheck(pid, at) {
       e.currentTarget.disabled = true;
       try {
         const s = await GET(`/api/deals/${pid}/reading-picture`);
-        readBox.replaceChildren(h('strong', {}, s.label), h('p', {}, 'Exactly this picture will be read, once. Anything private still on it? Cover it first.'), h('img', { class: 'review-img', src: s.image, alt: 'The picture that will be read' }),
+        readBox.replaceChildren(h('strong', {}, s.label), h('p', {}, 'Exactly this picture will be read, once. Anything private still on it? Cover it first.'),
+          s.shrunk ? h('p', { class: 'notice info' }, 'It was made smaller to fit. Check that you can still read the smallest print.') : null, h('img', { class: 'review-img', src: s.image, alt: 'The picture that will be read' }),
           h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn primary', onclick: () => startReading(s) }, 'Read this picture'), h('a', { class: 'btn', href: '#/developer/' + pid }, 'Cover or crop first')));
       } catch (err) { failed(err); }
     } }, 'Fill in the details from the picture'));

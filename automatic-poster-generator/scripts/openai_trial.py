@@ -7,13 +7,21 @@
     python scripts/openai_trial.py render                # newest trial picture -> trial renders folder
     python scripts/openai_trial.py resume [JOB]          # allowed while disabled or frozen
     python scripts/openai_trial.py cancel JOB
-    python scripts/openai_trial.py reconcile SPEND_ID (--actual-usd X | --unbilled)
+    python scripts/openai_trial.py reconcile SPEND_ID (--actual-usd X | --unbilled) [--note "what you checked"]
     python scripts/openai_trial.py clear-freeze
     python scripts/openai_trial.py enable | disable      # new spending switch (openai_enabled)
     python scripts/openai_trial.py set-key | remove-key  # getpass; never in a browser or chat
     python scripts/openai_trial.py live-on | live-off    # the laptop's live setting (openai_live)
     python scripts/openai_trial.py preflight             # every live condition, offline; changes nothing
     python scripts/openai_trial.py init-live-ledger first-time   # deliberate, once per installation
+
+Reading one developer flyer (2A; both deal switches must be set in this window as well):
+    python scripts/openai_trial.py read-prepare DEAL                 # saves the exact picture to look at; sends nothing
+    python scripts/openai_trial.py [--mock] read-count DEAL --picture FINGERPRINT
+    python scripts/openai_trial.py [--mock] read-flyer DEAL --picture FINGERPRINT   # after the count is settled
+    python scripts/openai_trial.py read-recover DEAL                 # after a stop; never sends
+    python scripts/openai_trial.py read-tidy DEAL                    # deletes the private files once all costs are settled
+The suggestions appear on the deal's own screen. Live use is refused in code: the amounts are provisional too.
 
 Live work stays refused in code (LIVE_AUTHORISED = False, PILOT_MANIFEST = None): no switch, key
 or command here can enable it. A missing ledger is reported, never recreated.
@@ -34,7 +42,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app import ai_budget, ai_copy, ai_jobs, ai_trial, config, db  # noqa: E402
+from app import ai_budget, ai_copy, ai_jobs, ai_trial, config, db, deals, flyer_openai, posts  # noqa: E402
 from app.providers import openai_mock, secrets  # noqa: E402
 
 PILOT_PROMPT = ("Golden-hour view across a modern Dubai waterfront skyline, calm water, no text, no logos, "
@@ -51,6 +59,13 @@ MOCK_DRAFT = {"id": "copy-fixture-1", "audience": "First-time buyers",
               "transfer fee, agency fee, mortgage registration, service charges and moving costs.",
               "invitation": "Message us and we will list the costs for the home you have in mind.",
               "hashtags": ["#DubaiProperty", "#FirstHome"], "visual_brief": "Calm waterfront skyline at golden hour"}
+
+
+# A made-up answer for --mock only. It was not read from any picture.
+MOCK_READING = {"kind": "one_offer", "conditions": ["Selected units only"], "small_print_readable": True, "agent_wording": [], "contacts": [],
+                "permit": "seen", "facts": [{"field": f, "text": t, "line": t, "clear": True} for f, t in (
+                    ("project", "Demo Tower"), ("developer", "Sample Developers"), ("location", "Dubai Marina"),
+                    ("price", "From AED 1.2 million"), ("plan", "60/40"), ("end_date", "31 January 2099"))]}
 
 
 def trial_comp() -> dict:
@@ -146,7 +161,8 @@ def cmd_preflight(s: dict) -> dict:
            "ledger": led, "live_setting": bool(s.get("openai_live")),
            "live_env": os.environ.get("GEP_OPENAI_LIVE") == "1",
            "key_stored": bool(secrets.load_openai_key()) if not os.environ.get("GEP_OPENAI_API_KEY") else "environment key (refused)",
-           "spending_enabled": bool(s.get("openai_enabled"))}
+           "spending_enabled": bool(s.get("openai_enabled")),
+           "flyer_reading_amounts_approved": ai_budget.READING_APPROVED}
     blocking = [] if ok else [why]
     if not s.get("openai_enabled"):
         blocking.append("New OpenAI spending is switched off (enable).")
@@ -191,7 +207,9 @@ def main(argv=None) -> int:
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--actual-usd", type=float)
     ap.add_argument("--unbilled", action="store_true")
+    ap.add_argument("--note", help="with reconcile: what you checked and when; kept with the amount (no names or keys)")
     ap.add_argument("--quality", default="medium")
+    ap.add_argument("--picture", help="the fingerprint read-prepare printed for the picture you looked at")
     args = ap.parse_args(argv)
     cmd = args.command
     # Checked before anything is read or changed (settings, ledger, keys or files).
@@ -221,6 +239,28 @@ def main(argv=None) -> int:
     except ai_budget.BudgetRefused as e:
         print(f"Refused: {e.message}", file=sys.stderr)
         return 2
+    except (deals.DealError, posts.Conflict) as e:
+        print(f"Refused: {e}", file=sys.stderr)
+        return 2
+    except KeyError:
+        print("Refused: not found.", file=sys.stderr)
+        return 2
+
+
+def _read_flyer(cmd: str, args, transport) -> int:
+    if not args.arg:
+        print("Refused: name the deal (the last part of its web address).", file=sys.stderr)
+        return 2
+    if cmd == "read-prepare":
+        _print(flyer_openai.prepare(args.arg))
+    elif cmd in ("read-recover", "read-tidy"):
+        _print((flyer_openai.recover if cmd == "read-recover" else flyer_openai.tidy)(args.arg))
+    elif not args.picture:
+        print("Refused: look at the picture from read-prepare first, then give its fingerprint with --picture.", file=sys.stderr)
+        return 2
+    else:
+        _print((flyer_openai.count if cmd == "read-count" else flyer_openai.read_deal)(args.arg, args.picture, transport))
+    return 0
 
 
 def _run(cmd: str, args) -> int:
@@ -255,7 +295,7 @@ def _run(cmd: str, args) -> int:
         _print(ai_budget.clear_freeze("command line"))
     elif cmd == "reconcile":
         actual = None if args.actual_usd is None else int(round(args.actual_usd * ai_budget.USD))
-        _print(ai_budget.reconcile_manually(args.arg, actual, args.unbilled))
+        _print(ai_budget.reconcile_manually(args.arg, actual, args.unbilled, (args.note or "").strip()))
     elif cmd == "set-key":
         import getpass
         secrets.save_openai_key(getpass.getpass("OpenAI project key (not shown): "))
@@ -266,7 +306,9 @@ def _run(cmd: str, args) -> int:
         fake = _transport(args)
         t = fake.transport() if fake else None
         if fake:
-            fake.copy_output = MOCK_DRAFT
+            fake.copy_output = MOCK_READING if cmd == "read-flyer" else MOCK_DRAFT
+        if cmd in ("read-prepare", "read-count", "read-flyer", "read-recover", "read-tidy"):
+            return _read_flyer(cmd, args, t)
         if cmd in ("submit", "edit"):
             _print(ai_jobs.submit_batch("generate" if cmd == "submit" else "edit", specs("generate" if cmd == "submit" else "edit"),
                                         envelope="pilot", settings=s, transport=t, quality=args.quality, label="pilot"))

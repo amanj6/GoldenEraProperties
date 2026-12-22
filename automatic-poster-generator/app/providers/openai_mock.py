@@ -55,6 +55,9 @@ class FakeOpenAI:
         self.text_usage: dict | None = None   # replaces the usage of the copy answer
         self.output_tokens = OUTPUT_TOKENS
         self.copy_output: dict | None = None
+        self.count_tokens: int = 6_000        # what counting a flyer request answers (synthetic)
+        self.response_extra: dict = {}        # replaces fields of a Responses answer (status, model, service_tier...)
+        self.sent: list[dict] = []            # bodies of flyer and copy requests, as they arrived
         self._load()
 
     # ---- persistence (only for the command-line mock demo)
@@ -185,12 +188,23 @@ class FakeOpenAI:
                 self.lose_answer.discard("POST " + path)
                 raise httpx.ReadTimeout("synthetic lost answer", request=request)
             return httpx.Response(200, json=self._image_body(path, j, STANDARD))  # script with STANDARD in a set
+        if method == "POST" and path == "/v1/responses/input_tokens":
+            self.sent.append(json.loads(request.content))
+            if "POST " + path in self.lose_answer:
+                self.lose_answer.discard("POST " + path)
+                raise httpx.ReadTimeout("synthetic lost answer", request=request)
+            return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": self.count_tokens})
         if method == "POST" and path == "/v1/responses":
             j = json.loads(request.content)
+            self.sent.append(j)
+            if "POST " + path in self.lose_answer:
+                self.lose_answer.discard("POST " + path)
+                raise httpx.ReadTimeout("synthetic lost answer", request=request)
             text = json.dumps(self.copy_output or {})
-            return httpx.Response(200, json={"id": "resp_" + uuid.uuid4().hex[:8], "model": j["model"],
+            return httpx.Response(200, json={"id": "resp_" + uuid.uuid4().hex[:8], "model": j["model"], "status": "completed",
+                                             "service_tier": j.get("service_tier", "default"),
                                              "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
                                              "usage": self.text_usage if self.text_usage is not None else
                                              {"input_tokens": 900, "output_tokens": 700,
-                                              "output_tokens_details": {"reasoning_tokens": 300}}})
+                                              "output_tokens_details": {"reasoning_tokens": 300}}} | self.response_extra)
         return httpx.Response(404, json={"error": {"code": "unknown_endpoint", "message": path}})
