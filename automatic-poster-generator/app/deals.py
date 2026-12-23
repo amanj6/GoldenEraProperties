@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 
 from . import config, creative, creative_box, db, flyer_reading, permit_qr, permits, posts, storage, today
 from .content import checks, claims, deal_facts, offers
-from .render import developer, engine
+from .render import developer, engine, proof
 from .render.palettes import PALETTES
 
 HASHTAGS = ["#DubaiProperty", "#GoldenEraProperties"]      # nothing about the deal itself (e.g. off-plan) is assumed
@@ -95,7 +95,7 @@ def create(data: bytes, label: str) -> dict:
 
 def begin(a: dict, data: bytes, project: str = "", **choices) -> dict:
     """Start the deal of a flyer that was just saved. choices: how it is covered or cropped in the flyer editor."""
-    mark = {"sha256": hashlib.sha256(data).hexdigest(), "shown_sha256": posts._hash_file(storage.asset_path(a))} | ({"permit_rule": True} if permits.on() else {})
+    mark = {"sha256": hashlib.sha256(data).hexdigest(), "shown_sha256": posts._hash_file(storage.asset_path(a))} | {"permit_rule": True}
     db.update("assets", "id", a["id"], {"meta": dict(a.get("meta") or {}, single_flyer=mark)})
     seen = _noticed(mark["sha256"])
     d = {"asset_id": a["id"], **mark} | ({"attention": seen} if seen else {}) | ({"project": project} if project else {})
@@ -163,7 +163,7 @@ def use_usual_steps(pid: str, version) -> dict:
 def _write(p: dict, d: dict, **fields) -> dict:
     """Store the deal's record. Anything given earlier for other content no longer counts; saved pictures stay."""
     r = {k: v for k, v in (p.get("review") or {}).items() if k not in ("checked", "checked_at")}
-    if permits.on() and not d.get("permit_rule"):
+    if not d.get("permit_rule"):
         d = d | {"permit_rule": True}
     r["deal"] = d
     if permits.ruled(d):
@@ -484,10 +484,11 @@ def view(pid: str) -> dict:
             out["preview"] = _picture(images[0])
             out["design"] = _design_view(p, d, info)
             if permits.ruled(d) and (d.get("permit") or {}).get("choice"):
-                try:
-                    permits.check_picture(images[0], d)
-                except permit_qr.QrError as e:
-                    out["problems"].append(str(e))
+                for look in (lambda: permits.check_picture(images[0], d), lambda: posts.check_words(p, images[0])):
+                    try:
+                        look()
+                    except (permit_qr.QrError, proof.NotShown) as e:
+                        out["problems"].append(str(e))
         except Exception as e:  # the screen still opens, but nothing can be approved without its picture
             out["problems"].append(f"Our advert could not be drawn ({type(e).__name__}). Please try again.")
         try:
@@ -518,11 +519,10 @@ def view(pid: str) -> dict:
 
 def _permit_view(p: dict, d: dict) -> dict | None:
     """The permit card: what was decided, what is still open, and saved permits that fit this deal."""
-    if not permits.ruled(d):
-        return None
-    words, rec = posts._own_words(p), d.get("permit") or {}
+    own, rec = posts._own_words(p), d.get("permit") or {}
+    words = permits.said(p, own)
     m = permits.get(rec.get("permit_id")) if rec.get("choice") == "qr" else None
-    why = permits.hold(p, d, words)
+    why = permits.hold(p, d, own)
     return {"on": permits.on(), "sample": permits.demo(), "choice": rec.get("choice"), "permit": permits.public(m) if m else None,
             "exempt": {k: rec.get(k) for k in ("reference", "confirmed_by", "number", "ends")} if rec.get("choice") == "exempt" else None,
             "hold": {"code": why[0], "reason": why[1]} if why else None, "suggestions": permits.suggestions(d, words) if d.get("project") and d.get("developer") else [],
@@ -588,7 +588,7 @@ def _change(pid: str, body: dict, make) -> dict:
 def set_permit(pid: str, body: dict) -> dict:
     """Record the decision about the QR code: our own permit, a documented exemption, or not sure."""
     def make(p, d):
-        choice, words = body.get("choice"), posts._own_words(p)
+        choice, words = body.get("choice"), permits.said(p, posts._own_words(p))
         if choice == "unsure":
             return _write(p, {k: v for k, v in d.items() if k != "permit"} | {"unsure": dict(d.get("unsure") or {}, permit=True)})
         if not (d.get("project") and d.get("developer")):
@@ -605,7 +605,42 @@ def set_permit(pid: str, body: dict) -> dict:
         unsure = {k: v for k, v in (d.get("unsure") or {}).items() if k != "permit"}
         new = {k: v for k, v in d.items() if k != "unsure"} | {"permit": rec} | ({"unsure": unsure} if unsure else {})
         return _write(p, new)
-    return _change(pid, body, make)
+    try:
+        return _change(pid, body, make)
+    except DealError:
+        d = claims.deal_of(posts.get(pid)) or {}
+        if body.get("extra") is True and (d.get("permit") or {}).get("extra") is False:       # refused, but the earlier "nothing extra" is no longer true
+            _change(pid, body, lambda p, d: _write(p, {k: v for k, v in d.items() if k != "permit"}))
+        raise
+
+
+OLD_TAGS = ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"]          # put on every older flyer without knowing whether it was off-plan
+
+
+def set_names(pid: str, body: dict) -> dict:
+    """An older flyer post, made before deals had a record of their own: with its project and developer it becomes a deal
+    that can be given a permit. It keeps its picture and words, and is finished with the usual steps."""
+    if not permits.on():
+        raise DealError("Advert permits are switched off at the moment. The deal is kept safely.")
+    with db._lock, db.tx():
+        p = posts.get(pid)
+        if not p or p.get("deleted"):
+            raise KeyError(pid)
+        comp = p.get("composition") or {}
+        if claims.deal_of(p) or p["status"] == "posted" or comp.get("layout") != "developer" or comp.get("slides") or len(claims.flyers(p)) != 1:
+            raise DealError("This post cannot be finished here. Start again with the developer’s flyer.")
+        if not posts.same_version(p, body.get("version")):
+            raise posts.Conflict(CHANGED)
+        names = {k: _name(body.get(k)) for k in ("project", "developer")}
+        if not all(names.values()):
+            raise DealError(posts.DEAL_NAMES)
+        a = db.one("SELECT * FROM assets WHERE id=?", (claims.flyers(p)[0],))
+        raw = config.DATA_DIR / "originals" / f"upload_{(a or {}).get('id')}.bin"
+        if not a or not raw.is_file() or not storage.asset_path(a).is_file():
+            raise DealError("The developer’s original is missing. Start again with the developer’s flyer.")
+        d = {"asset_id": a["id"], "sha256": posts._hash_file(raw), "shown_sha256": posts._hash_file(storage.asset_path(a)), "permit_rule": True, "route": "standard"} | names
+        tags = {"hashtags": posts._hashtags_str(HASHTAGS)} if p.get("hashtags") == posts._hashtags_str(OLD_TAGS) else {}
+        return _write(p, d, title=names["project"], **tags)
 
 
 def set_design(pid: str, body: dict) -> dict:

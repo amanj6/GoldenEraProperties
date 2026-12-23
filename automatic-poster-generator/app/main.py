@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, cleanup, config, creative, creative_box, db, deals, enquiries, listings, netinfo, permit_qr, permits, phone_assets, posts, storage, suggest, sync, today, trust
+from . import backup, auth, cleanup, company, config, creative, creative_box, db, deals, enquiries, listings, netinfo, permit_qr, permits, phone_assets, posts, storage, suggest, sync, today, trust
 from .content import claims, offers
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
@@ -107,7 +107,7 @@ def status(request: Request):
             bbox = logo.getchannel("A").getbbox() or (0, 0, logo.width, logo.height)
             aspect = round((bbox[3] - bbox[1]) / max(1, bbox[2] - bbox[0]), 3)
         data.update({"settings": public_settings(), "logo": {"present": logo is not None, "uploaded": uploaded, "aspect": aspect},
-                     "ai": ai.status(db.get_settings()), "designs": creative.on()})
+                     "ai": ai.status(db.get_settings()), "designs": creative.on(), "permits": permits.on(), "legal_name": company.LEGAL_NAME})
     return data
 
 
@@ -915,9 +915,8 @@ def derive_post(pid: str, body: dict = Body(default={})):
     if claims.deal_of(p) and p["status"] != "posted" and today.hold(p):
         err(400, "Finish this deal first. Then you can make more posts from it.")
     if p["kind"] == "developer":
-        ideas = suggest.derive_from_developer(p, s, body.get("project_name", ""))
-        if permits.ruled(claims.deal_of(p)):           # a project teaser needs its own permit, which cannot be added yet
-            ideas = [i for i in ideas if i["category"] != "developer"]
+        # a project teaser needs its own permit, which cannot be added yet
+        ideas = [i for i in suggest.derive_from_developer(p, s, body.get("project_name", "")) if i["category"] != "developer"]
     elif p.get("news_id") and news.get_item(p["news_id"]):
         ideas = suggest.derive_from_news(news.get_item(p["news_id"]), s)[1:]
     else:
@@ -960,7 +959,7 @@ def dev_create(body: dict = Body(...)):
               (f"{project} – ask us for the official details, current offer terms and payment plan.\n\nMessage us for more information.")
     p = posts.create({"kind": "developer", "title": project or "Developer poster", "category": "developer",
                       "composition": comp, "caption": caption,
-                      "hashtags": ["#DubaiProperty", "#OffPlanDubai", "#GoldenEraProperties"],
+                      "hashtags": deals.HASHTAGS,
                       "source": {"asset_id": asset_id, "confirmations_at_upload": conf},
                       "review": {"status": "needs_review", "label": "Check no old contact details remain"}})
     return _post_out(p)
@@ -1132,6 +1131,23 @@ async def permit_file(kind: str, file: UploadFile = File(...)):
 def permit_stop(permit_id: str):
     _direct(permits.withdraw, permit_id)
     return {"ok": True}
+
+
+@app.post("/api/deals/{pid}/names")
+def deal_names(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.set_names, pid, body))
+
+
+@app.post("/api/posts/{pid}/purpose")
+def post_purpose(pid: str, body: dict = Body(...)):
+    try:
+        return _post_out(posts.set_purpose(pid, body))
+    except KeyError:
+        err(404, "Not found")
+    except posts.Conflict as e:
+        err(409, str(e))
+    except posts.Refused as e:
+        err(400, str(e))
 
 
 @app.post("/api/deals/{pid}/usual-steps")

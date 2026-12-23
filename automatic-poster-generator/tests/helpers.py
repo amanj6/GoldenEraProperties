@@ -34,6 +34,8 @@ def comp_for(layout: str, brand_level: str | None = "light", **extra) -> dict:
          "background": {"kind": "generated", "gen": "skyline_dusk", "seed": 7}, "text": dict(TEXT),
          "logo": {"x": 0.06, "y": 0.03, "w": 0.13}, "show_wordmark": True, "show_footer": True,
          "contact": {}, "qr": {}, "illustrative_tag": True}
+    if not layout.startswith("listing"):
+        del c["text"]["price"]                 # only our own listings show one; anywhere else it makes the post an advert
     if brand_level:
         c["brand_level"] = brand_level
     c.update(extra)
@@ -105,14 +107,63 @@ def qr_matrix(data: str) -> list[list[bool]]:
     return [list(row) for row in q.get_matrix()]
 
 
-def check_deal(client, pid, **extra):
-    """What one person does on the finish screen: every tick, for the version shown, and when the offer ends."""
+def check_deal(client, pid, settle=True, **extra):
+    """What one person does on the finish screen: the permit, every tick, for the version shown, and when the offer ends."""
     from app import db, posts
     from app.content.checks import checklist_for
-    p = posts.get(pid)
+    p = settle_permit(client, pid) if settle else posts.get(pid)
     body = {"checked": [i["id"] for i in checklist_for(p, db.get_settings())], "version": p["version"],
             "offer_end": {"choice": "none"}} | extra
     return client.post(f"/api/family/confirm/{pid}", json=body)
+
+
+def give_permit(client, pid, project="Demo Tower", developer="Sample Developers", **new):
+    """A realistic synthetic permit of our own for this deal, through the app's normal screens' requests. Older flyers get
+    their project and developer first. The permit screens are switched on only while the requests run: with them off, the
+    rule itself still applies. Returns the post."""
+    import hashlib
+    from unittest import mock
+    from app import config, permit_qr, permits, posts
+    from app.content import claims
+    from tests import qr_reader
+    permit_qr.READER = qr_reader.reader                       # put back after each test (conftest)
+
+    def ok(r):
+        assert r.status_code == 200, r.text
+        return r.json()
+    with mock.patch.object(config, "SINGLE_FLYER_DEALS", True), mock.patch.object(config, "DEAL_PERMITS", True):
+        d = claims.deal_of(posts.get(pid))
+        if not d:
+            ok(client.post(f"/api/deals/{pid}/names", json={"version": posts.get(pid)["version"], "project": project, "developer": developer}))
+            d = claims.deal_of(posts.get(pid))
+        v = ok(client.get(f"/api/deals/{pid}"))
+        if permits.promoted(d, permits.said(posts.get(pid), posts._own_words(posts.get(pid)))):
+            new = {"promotion": True} | new
+        body = {"version": posts.get(pid)["version"], "choice": "qr", "covers": True, "extra": bool(new.get("promotion"))}
+        saved = v["permit"]["suggestions"]
+        if saved and not set(new) - {"promotion"}:
+            body |= {"permit_id": saved[0]["id"], "extra": saved[0]["promotion"]}
+        else:
+            number = "71" + str(int(hashlib.sha256(f"{d['project']}|{d['developer']}|{new}".encode()).hexdigest(), 16))[:8]
+            address = f"https://permit.example.test/advert?id={number}"
+            code = ok(client.post("/api/permits/files/code", files={"file": ("c.png", qr_reader.png(qr_reader.code(address)), "image/png")}))
+            doc = ok(client.post("/api/permits/files/document", files={"file": ("d.jpg", flyer(900, 5), "image/jpeg")}))
+            body["new"] = {"qr_asset": code["id"], "doc_asset": doc["id"], "number": number, "starts": "2020-01-01", "ends": "2031-12-31", "promotion": False, "off_plan": False,
+                           "ours": True, "compared": True, "location": (d.get("facts") or {}).get("location") or "Dubai Marina", "scope": "project"} | new
+        ok(client.post(f"/api/deals/{pid}/permit", json=body))
+    return posts.get(pid)
+
+
+def settle_permit(client, pid):
+    """The permit step a person does before the other checks: only for a deal whose permit is still open."""
+    from app import permits, posts
+    from app.content import claims
+    p = posts.get(pid)
+    d = claims.deal_of(p)
+    comp = p["composition"] or {}
+    if p["status"] in ("draft", "ready") and comp.get("layout") == "developer" and not comp.get("slides") and claims.is_developer(p) and (d is None or (d.get("project") and d.get("developer"))) and permits.hold(p, d, posts._own_words(p)):
+        give_permit(client, pid, project=p["title"] if p["title"] != "Developer poster" else "Demo Tower")
+    return posts.get(pid)
 
 
 def opened(client, item_id):
@@ -140,12 +191,12 @@ def _idea(kind, title, category, layout, text, caption, label, **extra):
 
 
 def six_ideas() -> dict:
-    """Five synthetic ideas (news, education, project spotlight, area comparison, trust swipe post);
+    """Five synthetic ideas (news, education, project spotlight, area comparison, swipe guide);
     the sixth item of the demo is a developer deal added with 'Use today'. No real data."""
     swipe = carousel_comp(4)
-    swipe["slides"][0]["text"] = {"headline": "Why families choose us", "kicker": "Swipe"}
-    swipe["slides"][1]["text"] = {"headline": "We answer on the same day", "body": "Every message gets a reply."}
-    swipe["slides"][2]["text"] = {"headline": "We explain every fee", "body": "No surprises at transfer."}
+    swipe["slides"][0]["text"] = {"headline": "Three things to check", "kicker": "Swipe"}
+    swipe["slides"][1]["text"] = {"headline": "Read the contract slowly", "body": "Ask about every line you do not know."}
+    swipe["slides"][2]["text"] = {"headline": "Ask for every fee in writing", "body": "Then there are no surprises at transfer."}
     ideas = [
         _idea("news", "Dubai rents: what the new index means", "news", "editorial",
               {"headline": "New rental index explained", "kicker": "Dubai news",
@@ -165,11 +216,13 @@ def six_ideas() -> dict:
               {"headline": "Marina or Downtown?", "area": "Dubai Marina", "kicker": "Area comparison",
                "points": ["Marina: beach and boats", "Downtown: shops and city views"]},
               "Two popular areas, two different lifestyles. Which suits you?", "Area comparison"),
-        {"kind": "carousel", "title": "Why families choose us", "category": "company", "category_name": "Company",
+        {"kind": "carousel", "title": "Three things to check", "category": "education", "category_name": "Education",
          "label": "Swipe post", "why": "Synthetic demo idea", "composition": swipe,
-         "caption": "What makes a good agent? Swipe to see how we work.", "hashtags": HASHTAGS,
+         "caption": "Three things worth checking before you sign. Swipe to see them.", "hashtags": HASHTAGS,
          "source": {}, "review": {}, "topic_id": None, "news_id": None, "slides": 4},
     ]
+    for i in ideas:                              # typed for the tests: somebody has said what they are for
+        i["review"] = dict(i.get("review") or {}, purpose=general(i, i["caption"]))
     return {"ideas": ideas, "news": {"state": "ok", "text": "Checked the news (synthetic demo).",
                                      "checked_at": "2026-12-20T06:00:00+04:00"}}
 
@@ -210,3 +263,22 @@ def approve_shown(client, state=None):
         if it.get("decision") == "keep" and p and not done and not it.get("changed") and not it.get("held"):
             shown.append({"id": it["id"], "token": it.get("ack_token"), "eligible": bool(it.get("eligible"))})
     return client.post("/api/today/approve", json={"acknowledged": True, "items": shown})
+
+
+# ------------------------------------------------------------- the answer about typed words
+
+def general(p: dict, caption: str) -> dict:
+    """The stored answer "General information" for exactly these words."""
+    from app.content import purpose
+    return {"kind": "general", "key": purpose.key(p, caption), "at": "2026-12-24T00:00:00+00:00"}
+
+
+def say_general(p: dict) -> dict:
+    """What posts.set_purpose stores, without a new version: only while the app is asking, never for an advert."""
+    from app import db, posts
+    from app.content import purpose
+    h = posts.purpose_hold(p) if p and p["status"] in ("draft", "ready") else None
+    if h and h["action"] == purpose.ASK_ACTION and h["reason"] != purpose.PROPERTY:
+        db.update("posts", "id", p["id"], {"review": dict(p["review"] or {}, purpose=general(p, posts._own_words(p)))})
+        return posts.get(p["id"])
+    return p

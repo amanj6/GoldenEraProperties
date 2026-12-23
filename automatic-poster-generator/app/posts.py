@@ -15,9 +15,9 @@ from pathlib import Path
 from PIL import Image
 
 from . import config, creative, db, permit_qr, permits, storage
-from .content import claims, deal_facts, offers
+from .content import claims, deal_facts, offers, purpose
 from .content.checks import DEVELOPER_CHECKS, checklist_for
-from .render import deal_design, engine
+from .render import deal_design, engine, proof
 
 EDITABLE = {"title", "category", "composition", "caption", "hashtags", "planned_date", "note", "source"}
 
@@ -38,7 +38,7 @@ class Refused(ValueError):
 _APP_REVIEW_KEYS = {"needs_family", "checked", "checked_at", "statement", "export_files", "export_origin",
                     "render_version", "render_inputs", "contacts", "previous_exports", "video", "approved_via",
                     "acknowledgement", "confirmed_on_review", "confirmed_date", "today_item", "deal", "deal_request", "from_deal",
-                    "restored"}
+                    "restored", "purpose", "origin"}
 _PATCHABLE_REVIEW = {"confirmed_date"}
 
 
@@ -77,6 +77,8 @@ def create(data: dict) -> dict:
     row["review"] = dict(row["review"])
     if claims.made_from(row):
         row["review"]["from_deal"] = claims.made_from(row)[0]
+    if purpose.origin(row):
+        row["review"]["origin"] = purpose.origin(row)
     with db._lock:                       # the reply word is chosen and saved in one step
         row["review"].setdefault("cta_code", new_cta_code(row))
         db.insert("posts", row)
@@ -127,6 +129,8 @@ def update(pid: str, data: dict, version: int | None) -> dict:
         link = claims.made_from(p) or claims.made_from(p | fields)
         if link and not (p["review"] or {}).get("from_deal"):        # an edit never cuts a post loose from its deal
             fields["review"] = dict(fields.get("review") or p["review"] or {}, from_deal=link[0])
+        if purpose.origin(p) and not (p["review"] or {}).get("origin"):        # nor from being one of our listings or services posts
+            fields["review"] = dict(fields.get("review") or p["review"] or {}, origin=purpose.origin(p))
         if "review_patch" in data:
             if set(data["review_patch"] or {}) - _PATCHABLE_REVIEW:
                 raise Refused("That can only be recorded by doing the check in the app.")
@@ -167,7 +171,7 @@ def refuse_deleted(p: dict | None) -> None:
 # What a copy keeps from the original's review: where the content came from and what the user
 # confirmed about the source. Everything about approval (checks, reply word, renderer stamp,
 # saved files) is left behind so the copy starts as a clean draft with its own reply word.
-_COPY_REVIEW_KEYS = ("needs_date", "confirmed_date", "news_date", "help_note", "angle", "art")
+_COPY_REVIEW_KEYS = ("needs_date", "confirmed_date", "news_date", "help_note", "angle", "art", "purpose", "origin")
 
 
 def _strip_old_code_lines(caption: str, code: str, settings: dict) -> str:
@@ -902,10 +906,7 @@ def deal_original(d: dict, full: bool = True) -> bool:
 PARENT_PERMIT = ("This post promotes a project, so it needs its own advert permit, and the app cannot add one here yet. "
                  "Use the deal itself, or make a copy of the deal.")
 PARENT_COMPARE = "Compare this post with the deal it was made from, then tick the checks."
-PARENT_OPEN = ("The deal this post was made from is not finished, was changed, or someone was not sure about it. "
-               "Finish that deal first, then check this post.")
 PARENT_GONE = "The deal this post was made from was removed, so this post cannot be used. Remove it too."
-PARENT_ENDED = "The offer behind this post has ended. Finish that deal with the current terms, or start a new one, first."
 MATERIAL = "The developer’s original is missing or has changed since it was checked. Compare it again."
 
 
@@ -917,15 +918,7 @@ def parent_hold(p: dict, ended_ok: bool = False, seen: tuple = ()) -> dict | Non
             return _hold("parent", PARENT_GONE, "See why")
         if not claims.is_offer(q):
             continue
-        if permits.ruled(claims.deal_of(q)):
-            return _hold("parent", PARENT_PERMIT, "See why") | {"deal": i}
-        if offers.ended(_end(q)):
-            if ended_ok:
-                continue
-            return _hold("parent", PARENT_ENDED, "See why") | {"deal": i}
-        if q["status"] != "posted" and (clearance_hold(q, ended_ok, seen=(*seen, p.get("id"))) or
-                                        (claims.is_developer(q) and not cleared(q))):
-            return _hold("parent", PARENT_OPEN, "See why") | {"deal": i}
+        return _hold("parent", PARENT_PERMIT, "See why") | {"deal": i}
     return None
 
 
@@ -1024,6 +1017,37 @@ def permit_hold(p: dict, d: dict | None, ended_ok: bool = False) -> dict | None:
     return _hold(*why, PERMIT_ACTION) if why else None
 
 
+def purpose_hold(p: dict) -> dict | None:
+    """A regular post that is really an advert for a property, or for our own services, has to wait (content/purpose.py)."""
+    if claims.is_developer(p) or claims.made_from(p) or claims.deal_of(p):
+        return None
+    why = purpose.hold(p, _own_words(p))
+    return _hold(*why) if why else None
+
+
+def set_purpose(pid: str, body: dict) -> dict:
+    """What a person says this post is for. It belongs to exactly these words, and never turns an advert into a guide."""
+    kind = body.get("kind")
+    with db._lock:
+        p = get(pid)
+        if not p or p.get("deleted"):
+            raise KeyError(pid)
+        if kind not in purpose.KINDS or p["status"] == "posted":
+            raise Refused("Choose: general information, a specific property, or not sure.")
+        if not same_version(p, body.get("version")):
+            raise Conflict(STALE_PAGE)
+        h = purpose_hold(p)
+        if not h or h["code"] != "purpose":
+            raise Refused(h["reason"] if h else "There is nothing to answer for this post.")
+        r = dict(p.get("review") or {}, purpose={"kind": kind, "key": purpose.key(p, _own_words(p)), "at": db.now_iso()})
+        if kind == "general":
+            still = purpose_hold(p | {"review": r})
+            if still:
+                raise Refused(still["reason"])
+        db.update("posts", "id", pid, {"review": r, "version": int(p["version"]) + 1, "updated_at": db.now_iso()})
+        return get(pid)
+
+
 def deal_hold(p: dict, deal: bool = False, ended_ok: bool = False) -> dict | None:
     """What a one-picture deal still needs, on every route and whether or not the new screen is switched on.
     deal is True only inside that screen's own approval."""
@@ -1057,6 +1081,9 @@ def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False, s
     ended_ok is only for recording that it was posted while the offer was still open."""
     if not p or p.get("status") not in ("draft", "ready"):
         return None
+    use = purpose_hold(p)
+    if use:                        # nothing else on this post matters before that
+        return use
     h = wording_hold(p)
     art = creative.hold(p, ended_ok)
     if art:
@@ -1242,6 +1269,13 @@ def _save_image(im: Image.Image, path: Path, ext: str) -> None:
         im.save(path, "JPEG", quality=95, subsampling=0)
 
 
+def check_words(p: dict, im: Image.Image) -> None:
+    """Every line a property advert must show, looked for on the finished picture itself. Raises proof.NotShown."""
+    d = claims.deal_of(p)
+    if permits.ruled(d):
+        proof.check(im, p["composition"], permits.shown(d), db.get_settings())
+
+
 def _read_back(p: dict, path: Path, info: dict) -> None:
     """The very file that would be posted is looked at again: the permit's QR code, and on a clean advert every detail of
     the deal and its property picture. Unreadable, not the same, or not checkable here: not saved."""
@@ -1249,9 +1283,10 @@ def _read_back(p: dict, path: Path, info: dict) -> None:
     try:
         with Image.open(path) as im:
             permits.check_picture(im, d)
+            check_words(p, im)
             if d and comp.get("style") == "clean":
                 deal_design.verify(im.convert("RGB"), comp, info, {"project": d.get("project"), "developer": d.get("developer")} | (d.get("facts") or {}))
-    except (permit_qr.QrError, deal_design.DesignError) as e:
+    except (permit_qr.QrError, deal_design.DesignError, proof.NotShown) as e:
         raise NotReady(str(e)) from e
 
 

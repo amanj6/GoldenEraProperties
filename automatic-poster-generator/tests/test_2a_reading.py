@@ -13,7 +13,7 @@ from PIL import Image
 
 from app import ai_budget, config, db, deals, flyer_reading as fr, posts
 from app.content import deal_facts
-from tests.helpers import check_deal, contacts_seen, flyer
+from tests.helpers import check_deal, contacts_seen, flyer, settle_permit
 from tests.reading_helpers import reply
 from tests.test_2a_single_flyer import NAMES, handed_over, named, old_routes_refuse, press, save, start, view
 
@@ -72,6 +72,7 @@ def test_a_reading_fills_in_a_draft_and_a_person_still_does_everything(client, r
     asked = reader(reply(*PRICED, conditions=["Selected units only"], permit="seen"))
     pid = start(client)
     assert ask(client, pid).status_code == 200 and len(asked) == 1
+    settle_permit(client, pid)
     v = view(client, pid)
     assert (v["project"], v["developer"], v["title"]) == ("Demo Tower", "Sample Developers", "Demo Tower")
     assert v["facts"] == {"location": "Dubai Marina", "price": "From AED 1.2 million", "plan": "60/40", "conditions": "Selected units only"}
@@ -319,6 +320,7 @@ def test_a_caption_that_disagrees_with_the_details_is_held_everywhere(client):
     copy = client.post(f"/api/posts/{pid}/duplicate").json()["id"]
     assert posts.clearance_hold(posts.get(copy))["code"] == "differs"
     assert save(client, pid, app_words=True, caption=v["words"]).status_code == 200
+    settle_permit(client, pid)
     v = view(client, pid)
     assert "From AED 1.2 million" in v["caption"] and "1.1" not in v["caption"] and press(client, pid, v).status_code == 200
     p = posts.get(pid)
@@ -334,6 +336,7 @@ def test_an_unsuitable_flyer_stays_unfinished_until_it_is_corrected(client, read
     pid = start(client)
     ask(client, pid)
     save(client, pid, **NAMES)
+    settle_permit(client, pid)
     v = view(client, pid)
     assert v["reading"]["attention"] == v["hold"]["code"] == code and v["attention_reason"] and "commission" not in v["caption"]
     assert press(client, pid, v).status_code == 400 and posts.get(pid)["status"] == "draft"
@@ -547,19 +550,16 @@ def test_requests_cannot_write_details_or_a_reading(client):
     assert not {"facts", "reading", "attention", "suggested"} & set(deal(pid))
 
 
-def test_deals_approved_before_this_version_stay_approved(client, monkeypatch):
+def test_deals_approved_before_the_permit_rule_wait_for_a_permit(client, monkeypatch):
+    """Changed on 23 Dec 2026: a deal approved without our own permit is kept, but not handed over until it has one."""
     monkeypatch.setattr(config, "FLYER_READING", False)
     pid = named(client)
     assert press(client, pid).status_code == 200
     p = posts.get(pid)
-    import hashlib
-    d = p["review"]["deal"]
-    end = {k: v for k, v in p["review"]["offer_end"].items() if k != "at"}
-    parts = [p["id"], p["kind"], p["title"], p["hashtags"], p["composition"], posts._own_words(p), p["source"], end,     # the rule as merged in PR #16
-             {"deal": {k: d.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}}]
-    assert posts.clearance_fp(p) == hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:24] == p["review"]["family_cfp"]
-    monkeypatch.setattr(config, "FLYER_READING", True)
-    assert not posts.clearance_hold(posts.get(pid)) and 200 in handed_over(client, pid)
+    r = dict(p["review"], deal={k: v for k, v in p["review"]["deal"].items() if k not in ("permit", "permit_rule")})
+    db.update("posts", "id", pid, {"review": r, "composition": {k: v for k, v in p["composition"].items() if k != "permit"}})
+    assert posts.clearance_hold(posts.get(pid))["code"] == "permit" and 200 not in handed_over(client, pid)
+    assert posts.get(pid)["status"] == "ready" and posts.get(pid)["export_file"]      # nothing was thrown away
 
 
 def test_details_survive_switching_off_and_are_part_of_what_was_checked(client, monkeypatch):

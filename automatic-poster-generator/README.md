@@ -140,7 +140,8 @@ Before using a picture, check these rules:
   area, type and bedrooms, size, price (optional), and the advert permit number and QR code.
   It makes a poster ("Just listed" or "For rent") and a swipe post of the photos. Photos get a
   gentle automatic correction (levels, colour, sharpness); nothing is added or removed.
-  "Check before posting" will not finish a property advert without its permit QR code.
+  These posts can be prepared and saved, but **wait for now**: the app does not release our own property adverts until the
+  requirements are clear (our own caution, see `docs/PROJECT_CONTEXT.md`).
   When the property has sold or been rented, it offers a big "SOLD" or "RENTED" post instead.
 * **Lighter look:** most posters now have a small logo badge and no contact bar, like the
   leading brokerages' posts. The phone, email and website go at the end of the caption.

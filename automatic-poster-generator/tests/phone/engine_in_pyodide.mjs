@@ -64,6 +64,9 @@ r = await call('POST', f"/api/today/items/{items[0]['id']}/open"); tt.append(r['
 r = await call('POST', f"/api/today/items/{items[0]['id']}/open"); tt.append(r['status'])
 from app import posts as _posts
 tt.append(len([p for p in _posts.list_posts() if (p.get('review') or {}).get('today_item') == items[0]['id']]))
+# Typed words need one answer first; the phone engine has the same rule and the same request
+assert (_posts.purpose_hold(_posts.get(pid)) or {}).get('code') == 'purpose'
+r = await call('POST', f'/api/posts/{pid}/purpose', {'version': _posts.get(pid)['version'], 'kind': 'general'}); assert r['status'] == 200
 _p = _posts.get(pid)
 _db.update('posts', 'id', pid, {'status': 'ready', 'export_file': 'exports/x.png', 'version': _p['version'] + 1,
                                 'review': dict(_p['review'] or {}, render_version=_eng.RENDER_VERSION)})

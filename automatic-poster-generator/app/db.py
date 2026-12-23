@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS permits (
     starts TEXT NOT NULL, ends TEXT NOT NULL, promotion INTEGER DEFAULT 0, off_plan INTEGER DEFAULT 0,
     location TEXT DEFAULT '', project_no TEXT DEFAULT '', escrow_no TEXT DEFAULT '',
     qr_asset TEXT NOT NULL, doc_asset TEXT NOT NULL, files TEXT NOT NULL, payload_sha256 TEXT NOT NULL, site TEXT DEFAULT '',
-    side INTEGER NOT NULL, modules INTEGER, sample INTEGER DEFAULT 0, covers TEXT DEFAULT '[]',
+    side INTEGER NOT NULL, modules INTEGER, sample INTEGER DEFAULT 0, covers TEXT DEFAULT '[]', answers TEXT DEFAULT '{}',
     created_at TEXT NOT NULL, withdrawn_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 """
 
-JSON_COLS = {"composition", "review", "source", "metrics", "meta", "details", "photo_ids", "covers", "files"}
+JSON_COLS = {"composition", "review", "source", "metrics", "meta", "details", "photo_ids", "covers", "files", "answers"}
 
 
 def now_iso() -> str:
@@ -114,6 +114,8 @@ def _connect() -> sqlite3.Connection:
         _conn.execute("PRAGMA journal_mode=" + ("DELETE" if config.PHONE_MODE else "WAL"))
         _conn.execute("PRAGMA foreign_keys=ON")
         _conn.executescript(SCHEMA)
+        if not any(r[1] == "answers" for r in _conn.execute("PRAGMA table_info(permits)")):      # a database (or backup) from before 23 Dec 2026
+            _conn.execute("ALTER TABLE permits ADD COLUMN answers TEXT DEFAULT '{}'")
         _conn_path = path
     return _conn
 

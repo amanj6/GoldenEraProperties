@@ -137,7 +137,11 @@ def test_listing_ideas_and_permit_qr_blocks_approval(client):
     cl = client.get(f"/api/posts/{p['id']}/checklist").json()
     assert cl["problems"] == []
     r = client.post(f"/api/posts/{p['id']}/approve", json={"contacts_token": contacts_seen(), "checked": [i["id"] for i in cl["items"]], "version": client.get(f"/api/posts/{p['id']}").json()["version"]})
-    assert r.status_code == 200 and "Message us “MARINA”" in r.json()["caption"]
+    # every check is done, and it still waits: a temporary policy for our own listings (23 Dec 2026)
+    assert r.status_code == 400 and "wait for now" in r.json()["detail"]
+    kept = client.get(f"/api/posts/{p['id']}").json()
+    assert kept["status"] == "draft" and "Bright corner unit" in kept["caption"]
+    assert "Message us “MARINA”" in posts.final_caption(posts.get(p["id"]))
 
 
 def test_sold_listing_gives_a_big_word_post(client):

@@ -66,7 +66,7 @@ def test_background_upload_needs_permission(client):
 
 def _ready_post(client) -> dict:
     s = db.get_settings()
-    out = suggest.make_suggestions(s, seed=11, refresh_result={"ok": False, "any_enabled": True, "sources": {}})
+    out = suggest.make_suggestions(s, seed=11, usable=True, refresh_result={"ok": False, "any_enabled": True, "sources": {}})
     idea = next(i for i in out["ideas"] if i["kind"] != "carousel")
     r = client.post("/api/posts", json={"kind": "topic", "title": idea["title"], "category": idea["category"],
                                         "composition": idea["composition"], "caption": "Our words.",

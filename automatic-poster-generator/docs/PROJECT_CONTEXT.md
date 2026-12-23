@@ -1,6 +1,6 @@
 # Golden Era Posters: project context (handover)
 
-Last updated: 23 December 2026. Permanent rules are in [../CLAUDE.md](../CLAUDE.md); this file is
+Last updated: 24 December 2026. Permanent rules are in [../CLAUDE.md](../CLAUDE.md); this file is
 the changing state. Update it at the end of each authorised milestone (see CLAUDE.md).
 
 ## 1. Current status and next permission required
@@ -28,15 +28,18 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
 - **Milestone 2B (our own advert permits, their QR code and the clean advert; off by default) is merged:**
   [PR #19](https://github.com/amanj6/GoldenEraProperties/pull/19), squash-merged into `main` at `82589c6` on 23 Dec 2026. It cannot be used
   for public adverts yet: see the release gates in section 9.
-- **Milestone 2C (hybrid creative design), steps C0 to C4, is built offline on `poster-2c-creative`** (from `82589c6`; off by default, needs
-  `GEP_CREATIVE_DESIGN=1`). **Independent review finally accepted it on 23 Dec 2026**,
-  after corrections to artwork file privacy and origin and a last check of how the web app uses the ledger. The owner authorised its commit and a draft PR; **it is not merged**. Finished: the free local designs, the deal and
-  regular-post choices, and every safeguard. Only shown with stand-ins: AI artwork, AI design suggestions and contact clean-up. No AI picture has
-  ever been made, so nothing is known about its quality. **C5, the paid pilot, is not authorised.** All 2A, 2B and 2C switches stay off.
+- **Milestone 2C (hybrid creative design), steps C0 to C4 (off by default) is merged:**
+  [PR #20](https://github.com/amanj6/GoldenEraProperties/pull/20), squash-merged into `main` at `97a980b` on 23 Dec 2026. Finished: the free local
+  designs, the deal and regular-post choices, and every safeguard. Only shown with stand-ins: AI artwork, AI design suggestions and contact clean-up. No AI
+  picture has ever been made, so nothing is known about its quality. **C5, the paid pilot, is not authorised.** All 2A, 2B and 2C switches stay off.
+- **Regulatory safeguards correction: built offline from `97a980b` and accepted by independent review on 24 Dec 2026, classification correction included; on `poster-regulatory-safeguards` as a draft PR, not merged.** Property adverts can
+  no longer get round the permit rule through a switch, an older route, a copy or an ordinary post. **Consequence: with the switches off, no developer deal,
+  post about a deal's project, services advert or listing of ours can be approved, copied, saved or newly posted.** Unchanged guides and fetched news go on as before;
+  anything a person types or changes needs one answer first: what is this post for?
 - **Still outstanding from 2A: one genuine flyer reading** (conditions in section 14). No model has read a real flyer.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the independent review of the 2C draft PR, then separate decisions on (a) its merge,
+- **Next permission needed:** the review of the regulatory correction's PR, then separate decisions on (a) its merge,
   (b) installing the tested QR reader package on the Dell, (c) the family trial, (d) the genuine 2A reading, (e) C5, (f) resuming the private
   1A B2 experiment (paused), (g) any live spend.
 
@@ -115,7 +118,8 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 2A Stage 1a: offline flyer-reading foundation ([PR #17](https://github.com/amanj6/GoldenEraProperties/pull/17), squash `df8d144`; off by default, needs `GEP_FLYER_READING=1` as well) | Optional details (location, price, payment plan, offer, conditions) kept as printed; caption made from them; caption and details must agree. Provider-neutral request, strict answer check and covered, metadata-free picture (`app/flyer_reading.py`, `app/content/deal_facts.py`). One reading per upload, late answers discarded, what was noticed holds the deal until a person answers it. `READER` is None. | Run 22 Dec 2026: full suite after the review corrections, switches off, isolated parallel parts: **1,165 passed, 0 failed, 0 skipped** (the 855 existing, unchanged, + 310 in `tests/test_2a_facts.py` and `tests/test_2a_reading.py`; before the corrections 1,048); twelve corrected rules removed one at a time in throwaway copies were each noticed. Browser journeys on synthetic flyers at laptop width and emulated phone width with the largest text (26 px). Correctness and safety reviewers saw sanitised excerpts only; their confirmed findings were fixed with tests. Zero provider traffic, ledger untouched |
 | 2A OpenAI flyer reading, offline half ([PR #18](https://github.com/amanj6/GoldenEraProperties/pull/18), squash `447f446`; off by default, live refused) | `app/flyer_openai.py`: count, then one reading, from the command window only; same picture file shown, counted and read; hash-only ledger record, private request and answer files, recovery that never sends, private-file deletion. Suggestions arrive on the normal deal screen. | Run 23 Dec 2026, switches off, isolated parallel parts: after the corrections **1,312 passed, 0 failed, 0 skipped** (1,165 existing, one expectation changed with the picture format, + 80 in `tests/test_2a_openai.py`, 29 in `tests/test_2a_private_files.py` and 38 in `tests/test_2a_recovery.py`); 30 rules broken one at a time in throwaway copies were each noticed. Command window and app run together on synthetic flyers, checked at laptop and emulated phone width with the largest text. Correctness and safety reviewers saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
 | 2B own permits, QR code, clean advert ([PR #19](https://github.com/amanj6/GoldenEraProperties/pull/19), squash `82589c6`; off by default, needs `GEP_SINGLE_FLYER_DEALS=1` and `GEP_DEAL_PERMITS=1`) | `app/permits.py` (saved permits, the three choices, the one rule), `app/permit_qr.py` (reading and drawing the code), a strip above the footer and one fixed clean design in `app/render/developer.py`, a permit page. The saved picture is read back before it counts as approved. | Run 23 Dec 2026, switches off, isolated parallel parts: **1,507 passed, 0 failed, 0 skipped** (the 1,312 existing, unchanged, + 118 in `tests/test_2b_permits.py` with a stand-in QR reader and 77 in `tests/test_2b_real_reader.py` with the real one); 42 + 24 safeguards broken one at a time in throwaway copies were each noticed. Browser journeys with a sample permit at laptop and emulated phone width with the largest text. macOS's own detectors read the drawn codes. One specialist saw sanitised pseudocode; its findings were fixed with tests. Zero provider traffic |
-| 2C hybrid creative design, C0 to C4 (**accepted 23 Dec 2026, draft PR from `poster-2c-creative`, not merged**; off by default, needs `GEP_CREATIVE_DESIGN=1`; the deal designs need both 2B switches too) | `app/render/deal_design.py` (layouts, palettes, patterns, frames and the check of the finished advert), `app/creative.py` (suggestion, choices, artwork library, the one artwork rule), `app/creative_ai.py` and `app/creative_box.py` (offline requests, private answers), `app/cleanup.py` and `app/cleanup_ai.py` (one marked area). | Run 23 Dec 2026, switches off, 57 isolated parallel parts: 1,681 tests (the 1,507 existing, unchanged, + 174 in `tests/test_2c_*.py`). 1,680 passed and 1 failed (a new test's own picture was wrong; corrected). After the privacy correction: **1,803 passed, 0 failed, 0 skipped** (1,681 + 122 in `tests/test_2c_private.py`, 95 isolated parts). 51 + 27 rules broken one at a time in throwaway copies were each noticed. Browser journeys on synthetic data at laptop and emulated phone width: both deal routes, a regular post, the artwork page and clean-up. Two specialists (gep-safety; gep-correctness for the correction) saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
+| 2C hybrid creative design, C0 to C4 ([PR #20](https://github.com/amanj6/GoldenEraProperties/pull/20), squash `97a980b`; off by default, needs `GEP_CREATIVE_DESIGN=1`; the deal designs need both 2B switches too) | `app/render/deal_design.py` (layouts, palettes, patterns, frames and the check of the finished advert), `app/creative.py` (suggestion, choices, artwork library, the one artwork rule), `app/creative_ai.py` and `app/creative_box.py` (offline requests, private answers), `app/cleanup.py` and `app/cleanup_ai.py` (one marked area). | Run 23 Dec 2026, switches off, 57 isolated parallel parts: 1,681 tests (the 1,507 existing, unchanged, + 174 in `tests/test_2c_*.py`). 1,680 passed and 1 failed (a new test's own picture was wrong; corrected). After the privacy correction: **1,803 passed, 0 failed, 0 skipped** (1,681 + 122 in `tests/test_2c_private.py`, 95 isolated parts). 51 + 27 rules broken one at a time in throwaway copies were each noticed. Browser journeys on synthetic data at laptop and emulated phone width: both deal routes, a regular post, the artwork page and clean-up. Two specialists (gep-safety; gep-correctness for the correction) saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
+| Regulatory safeguards correction (accepted 24 Dec 2026; draft PR from `poster-regulatory-safeguards`) | One permit rule for every property advert; three saved answers; eight items checked on the saved picture (`app/render/proof.py`); what each post is for (`app/content/purpose.py`); fixed company name (`app/company.py`). | Run 23 Dec 2026, switches off, 96 isolated parallel parts: 2,255 tests, 455 of them new in `tests/test_reg_*.py`. 2,252 passed and 3 failed on outdated expectations; those were corrected and their three files rerun (140 passed), with no app change after the full run. 18 ways round the rule reproduced first; 40 rules broken one at a time in throwaway copies were each noticed. Browser checks on synthetic data at laptop and emulated phone width, partly with the largest text. Classification correction, 24 Dec 2026: 2,386 tests in 128 parts, 586 of them in `tests/test_reg_*.py`; 2,385 passed and 1 failed on an outdated phone test script, corrected and its file rerun (passed), no app change after the full run; 13 further rules broken one at a time (12 noticed at once, the last after one added example). Zero provider traffic; private ledger not opened |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -185,6 +189,22 @@ portrait plus supported square formats. Code layout and environment variables: R
 - **A made-up scene is never used on a deal, near a named place or landmark, or beside a price, size, view, availability or permit (2C).** Its label cannot be switched off.
 - **Clean-up is the last resort (2C):** plain cover first. It needs marked protected parts, every line typed, a named and dated permission from the
   developer (editing and AI separately), and a look at the exact picture that would leave. Only the pixels inside the area are ever taken back.
+- **The registered company name is GOLDEN ERA PROPERTIES LLC (owner's confirmation, 23 Dec 2026):** the exact name on the Dubai trade licence, fixed in code.
+  The brand settings cannot change it on property adverts. The app has not checked the licence itself.
+- **A switch only hides unfinished screens, never the permit rule (regulatory correction).** Deals can always be added and saved; they wait in To finish.
+- **Property adverts show eight items on the picture itself (our cautious policy):** company name, permit number, QR code, developer, project, project
+  registration number, location and escrow number (the last two numbers for off-plan). Each line is drawn again and compared with the saved file, in full size and in a smaller copy.
+- **Three answers are saved, not repeated:** still being built and whole project or one unit (once per permit), something extra offered (once per advert). “Not
+  sure” and contradictions wait. An ordinary payment plan is not extra. Word lists only notice contradictions.
+- **A permit is confirmed again for every change except capitals, spaces, end punctuation and decoration.** There is no one-letter exemption; stars count.
+  The latest answer about the same words is the one that counts, in every copy.
+- **A person compares document, number, QR address and coverage in one step.** Different place names need one confirmation. The app never says that it checked a permit with DLD.
+- **Temporary policies of this app, not established law (owner, 23 Dec 2026):** adverts for our own services, our own sale and rental listings, and every
+  off-plan “no QR code” exemption are kept and editable but wait until DLD's requirements are clear.
+- **Only the app's own words are trusted (24 Dec 2026):** an unchanged built-in guide, or a news post made from a story the app fetched itself, needs no question.
+  Every typed, added or changed word, small print, hashtag, slide, title or picture needs one answer, bound to exactly that content. Pasted links count as typed.
+- **A price is a property price unless its own sentence explains it (24 Dec 2026):** fee, average, example, count, rule. Order, currency and an unknown name do not matter.
+  Prices, adverts and special offers can never be called general information.
 - **The private 1A B2 experiment stays paused (23 Dec 2026)** and need not be finished first: only an actual unresolved pilot
   charge, an incompatible ledger or a spending freeze stops the new flyer pilot.
 - **A successful count is settled at zero by a person (23 Dec 2026):** OpenAI's Help Centre states that counting input tokens is
@@ -279,6 +299,20 @@ phone away mode cannot read codes. Classic developer posts made before the switc
 posted is not taken down at the end date. The clean design is English only and has one layout. A demonstration cannot show the approved
 screen; tests cover it. Not tested on the Dell or a real phone.
 
+**Regulatory correction: open questions for DLD, besides those for 2B above.** Which of the eight items are compulsory on the picture itself, and in what size and
+language; whether adverts for our own services need a permit; what our own sale and rental listings must show; what an off-plan exemption from the
+QR code leaves compulsory; whether educational or news posts with our contact details count as adverts. Until answered, the app's rules are caution, not legal advice.
+
+**Regulatory correction limitations.** The app compares typed answers and cannot check a permit, a number or a place with DLD; a wrong tick passes. Extra
+offers, off-plan and unit wording use short English lists: an unusual phrase or another language can pass, and a harmless one can be asked about. *What a post is for:* a wrong “General
+information” answer still passes when the advert shows no price, special offer or recognised advert phrase. A harmless price the app cannot explain, also one in a news headline from a pasted link, is refused
+until its sentence says what it is. One added sentence in a news post needs one answer. A draft that comes back from the phone as a copy is asked about again.
+A large number without a currency that is followed by a counting word (“1,200,000 for two homes”) is asked about, not refused. Words inside an
+uploaded picture are not read; a post with an uploaded photo is asked about once. The picture check proves our own lines on the saved file, not what Meta does to
+it later, nor other wording printed on a flyer. Older deals and their extra posts that were really posted but never recorded as posted are now held. Older deals need their names, a
+permit and the usual checks again; if the original file is missing or was replaced, start the deal again. Extra posts promoting a deal's project cannot carry a permit yet, so they always wait.
+Not tested on the Dell or a real phone.
+
 **2C limitations.** *Unknown until C5:* whether any model makes usable artwork, follows the lists or fills an area cleanly; every model name, price and
 request format is unverified. *Artwork:* scene words, places and landmarks are short English lists, so an unusual phrase can pass and a harmless one be
 refused; other scripts are refused outright. An app artwork uploaded as a photo is recognised when saved again or resized, not when cropped, and AI pictures
@@ -306,6 +340,9 @@ permission bits, not special Mac access lists (ACLs) or an administrator. If an 
 be billed; for a count this blocks reading that exact picture. A saved answer that is no longer this user's
 own private file (changed permissions, a link) is not used and its cost stays open; the reading can be recovered once the file is private again. `read-tidy` deletes the files only when asked. A refusal after sending, even a failed connection, uses up the flyer's one reading. An edit during the reading means the paid
 answer is not used. A re-saved copy of a flyer counts as another flyer.
+
+**To fix in Milestone 3 (found 24 Dec 2026, already in `97a980b`):** the check for unfinished [placeholder] words stops at 60 characters, so the longer one in a news draft,
+“[Add one sentence in your own words: …]”, does not hold the post. Until then a person must notice it before approving.
 
 **Known smaller defects, deferred by the owner (22 Dec 2026):** (1) after the update, a checked but unapproved older deal says its
 original “is missing or has changed” when it only needs a new check; (2) an extra post whose posted deal was deleted says “Remove it
@@ -607,11 +644,22 @@ that waiting artwork files could be read by others, that links were followed and
 tests first (`tests/test_2c_private.py`, section 8); the same work found that one artwork could have been requested again in the other sending mode, and that
 a paid result could be left unfinished after a stop or an unclear cost. The last
 architectural check (56 existing test cases, and the unmodified web app on synthetic data beside a live-type, missing and blank ledger and without a trial folder)
-found no sending, no ledger change and no new ledger. The work was then accepted; its three points for later are in section 9. **Before C5**, each decided
-separately: (1) the PR review and merge of this work, and those three points; (2) the model, price, request format and maximum cost, checked against official pages;
+found no sending, no ledger change and no new ledger. The work was then accepted; its three points for later are in section 9. The owner then authorised its merge (PR #20, `97a980b`).
+**Before C5**, each decided separately: (1) those three points; (2) the model, price, request format and maximum cost, checked against official pages;
 (3) written approval of the amounts, then `CREATIVE_APPROVED`; (4) the exact requests in the reviewed approval list, inside the USD 1 pilot; (5) for clean-up,
 the developer's written permission; (6) a reviewed go-live change. The 2B release gates (section 9) apply to every 2C advert.
+
+23 Dec 2026, regulatory audit and correction: a read-only audit found that property adverts could be released without the permit rule. The owner accepted a plan with
+refinements and confirmed the company name. Eighteen ways round the rule were reproduced on the unchanged app first, then closed (sections 1, 7, 8 and 9). One
+independent check (gep-correctness, made-up examples only) made seven points: five were real and fixed with tests first (an earlier “nothing extra” outliving a later “yes”, an area after
+“to” or “from”, a home with its price beside it, an advert split over lines, stars treated as decoration); two were already covered. Financial and AI safeguards were not changed.
 Every milestone remains a separate decision.
+
+24 Dec 2026, classification correction: the owner accepted the above in principle and asked for three gaps to be closed: a price before its currency, a property and its price in different parts of
+one post, and an unknown name with a price. All were reproduced first (39 of 42 cases got through). The new rule is in `app/content/purpose.py` and `app/content/amounts.py` (section 8). One independent
+check (gep-correctness, made-up examples only) made ten points; the real ones were reproduced and closed. Shared test posts now carry the stored answer (`tests/conftest.py`); the rule itself always runs, and `test_reg_*` get no help.
+The long-placeholder defect found on the way was not fixed (section 9). The independent review accepted the whole correction the same day, and the owner authorised its commit and draft PR; merging is a separate decision.
+
 Sessions in this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·

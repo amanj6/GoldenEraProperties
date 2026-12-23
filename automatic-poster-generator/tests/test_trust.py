@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 
-from app import db, suggest, trust
+from app import db, posts, suggest, trust
 from app.render import engine
 from tests.helpers import contacts_seen
 
@@ -34,13 +34,16 @@ def test_no_post_without_consent(client):
     assert r.status_code == 200 and r.json()["composition"]["layout"] == "testimonial"
 
 
-def test_testimonial_post_needs_consent_checks_and_marks_used(client):
+def test_testimonial_post_needs_consent_checks_and_marks_used(client, monkeypatch):
     t = client.post("/api/trust/testimonials", json={"quote": "They explained every step.", "name": "Priya S.",
                                                     "context": "Bought in Dubai Marina", "consent": True}).json()
     p = client.post(f"/api/trust/testimonials/{t['id']}/post").json()
     ids = [i["id"] for i in client.get(f"/api/posts/{p['id']}/checklist").json()["items"]]
     assert {"client_consent", "client_words", "client_private"} <= set(ids)
     assert _approve(client, p["id"], drop="client_consent").status_code == 400
+    r = _approve(client, p["id"])
+    assert r.status_code == 400 and "own services wait" in r.json()["detail"]         # a temporary caution (23 Dec 2026)
+    monkeypatch.setattr(posts, "purpose_hold", lambda p: None)                          # once it is lifted, all else works as before
     assert _approve(client, p["id"]).status_code == 200
     assert trust.get("testimonials", t["id"])["last_used"]                 # not suggested again for 60 days
     assert trust.available("testimonials") == []

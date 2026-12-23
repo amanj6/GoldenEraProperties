@@ -191,6 +191,8 @@ def test_a_phone_approval_does_not_bring_a_deleted_post_back_ready(dev, client, 
     assert set(copies) == {"draft", "posted"}
     draft = copies["draft"]
     assert client.get(f"/api/posts/{draft['id']}/download").status_code == 400
+    assert posts.purpose_hold(draft)["code"] == "purpose"          # a new draft of typed words: a person says once what it is for
+    assert client.post(f"/api/posts/{draft['id']}/purpose", json={"version": draft["version"], "kind": "general"}).status_code == 200
     assert client.post(f"/api/posts/{draft['id']}/approve", json=body(draft["id"])).status_code == 200
 
 

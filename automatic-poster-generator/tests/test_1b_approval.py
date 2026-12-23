@@ -10,7 +10,7 @@ import pytest
 
 from app import config, db, posts, sync, today
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, carousel_comp, comp_for, contacts_seen, flyer, opened, six_ideas
+from tests.helpers import approve_shown, carousel_comp, comp_for, contacts_seen, flyer, opened, six_ideas, settle_permit
 
 WORDS = "Demo Tower by Sample Developers – ask us for the official details."
 
@@ -26,6 +26,7 @@ def new_deal(client, seed=1, caption=WORDS):
 
 
 def confirm(client, pid, **extra):
+    settle_permit(client, pid)
     body = {"checked": ticks(pid), "version": posts.get(pid)["version"], "offer_end": {"choice": "none"}} | extra
     return client.post(f"/api/family/confirm/{pid}", json=body)
 

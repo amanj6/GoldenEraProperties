@@ -160,7 +160,11 @@ def test_developer_material_saved_as_an_ordinary_post_gets_the_developer_checks(
     assert client.post(f"/api/posts/{pid}/approve", json={"contacts_token": contacts_seen(), "checked": generic, "version": posts.get(pid)["version"]}).status_code == 400
     assert pid in [d["id"] for d in client.get("/api/developer/deals").json()["held"]]
     assert client.get(f"/api/posts/{pid}").json()["support"]["kind"] == "original"
-    # the real checks still finish it
+    # the real checks still finish a plain flyer; a swipe post or another layout cannot show our permit, so it stays held
+    if comp is not flyer_part:
+        assert check_deal(client, pid, **ends()).status_code == 400 or approve(client, pid).status_code == 400
+        assert posts.get(pid)["status"] == "draft" and client.get(f"/api/posts/{pid}").json()["hold"]
+        return
     assert check_deal(client, pid, **ends()).status_code == 200
     r = approve(client, pid)
     assert r.status_code == 200, r.text
@@ -181,11 +185,12 @@ def test_a_post_cleared_earlier_with_only_generic_checks_is_held_again(client):
 def test_a_teaser_made_from_a_deal_stays_an_offer_when_its_category_changes(client):
     parent = deal(client)
     kids = client.post(f"/api/posts/{parent}/derive", json={"project_name": "Demo Tower"}).json()["posts"]
-    teaser = next(k for k in kids if k["source"].get("from_post"))
-    lesson = next(k for k in kids if not k["source"].get("from_post"))
+    assert len(kids) == 1                                       # a teaser is no longer made; this is one from before
+    teaser = make(client, comp_for("skyline"), "Demo Tower. Ask us.", category="developer", source={"from_post": parent})
+    teaser, lesson = {"id": teaser}, kids[0]
     db.update("posts", "id", teaser["id"], {"category": "education"})
     assert DEV <= {i["id"] for i in checklist_for(posts.get(teaser["id"]), db.get_settings())}
-    assert client.get(f"/api/posts/{teaser['id']}").json()["hold"]["code"] == "expiry"
+    assert client.get(f"/api/posts/{teaser['id']}").json()["hold"]["parent"] == posts.PARENT_PERMIT
     # the general lesson, and any ordinary post, are left alone
     assert not DEV & {i["id"] for i in checklist_for(posts.get(lesson["id"]), db.get_settings())}
     plain = make(client, comp_for("editorial", text={"headline": "How developers price a launch"}))

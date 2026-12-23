@@ -194,14 +194,14 @@ def _listing_idea_for_week(rng: random.Random) -> dict | None:
     return None
 
 
-def _pick_carousel(rng: random.Random, prefer: str | None = None) -> tuple[dict, str] | None:
+def _pick_carousel(rng: random.Random, prefer: str | None = None, skip: tuple = ()) -> tuple[dict, str] | None:
     """A ready-made or library-made swipe post not used recently; ready-made ones are a little preferred.
     prefer: a category to favour (the weekly plan's missing 'explain' post)."""
     usage = {u["topic_id"]: u for u in db.query("SELECT * FROM topic_usage")}
     recent = {r["topic_id"] for r in _recent_posts(20) if r.get("topic_id")}
     best = None
     for c in list(CAROUSELS.values()) + list(TOPIC_CAROUSELS.values()):
-        if c.get("template") or c["id"] in recent:
+        if c.get("template") or c["id"] in recent or c["category"] in skip:
             continue
         u = usage.get(c["id"]) or {}
         score = rng.random() + (1.0 if not u.get("last_suggested") else 0.0) - 0.2 * (u.get("suggested_count") or 0) \
@@ -404,8 +404,9 @@ def _themes(t: dict) -> set[str]:
     return {v for k, v in THEME_WORDS.items() if k in text}
 
 
-def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result: dict | None = None) -> dict:
-    """Always checks the news sources FIRST, then ranks and builds four ideas."""
+def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result: dict | None = None, usable: bool = False) -> dict:
+    """Always checks the news sources FIRST, then ranks and builds four ideas. usable: leave out our services and
+    listings, which wait for now (content/purpose.py), so Today is filled with posts that can be used."""
     refresh_result = refresh_result if refresh_result is not None else news.refresh(settings)
     rng = random.Random(seed)
     picker = _Picker(rng)
@@ -434,27 +435,27 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
     # the weekly plan (3 posts: explain, property, market or trust): fill what this week is missing
     from .content import pillars
     week = pillars.week_status(pillars.this_week_rows(db))
-    if "property" in week["missing"] and len(ideas) < 4:
+    if "property" in week["missing"] and len(ideas) < 4 and not usable:
         li_idea = _listing_idea_for_week(rng)
         if li_idea:
             ideas.append(li_idea)
     # a swipe post and (when the trust library has material) a trust post, then evergreen ideas
-    pick = None if use_roundup else _pick_carousel(rng, prefer="education" if "explain" in week["missing"] else None)
+    pick = None if use_roundup else _pick_carousel(rng, prefer="education" if "explain" in week["missing"] else None, skip=("company",) if usable else ())
     if use_roundup and len(ideas) < 4:
         ideas.append(news_roundup_idea(roundup, picker, rng))
     elif pick and len(ideas) < 4:
         ideas.append(carousel_idea(pick[0], picker, rng, pick[1]))
-    if len(ideas) < 4:
+    if len(ideas) < 4 and not usable:
         t_idea = trust_idea(picker, rng, settings)
         if t_idea:
             ideas.append(t_idea)
     # fill with evergreen ideas from different categories
-    wanted_order = ["company", "education", "location", "market"]
+    wanted_order = ([] if usable else ["company"]) + ["education", "location", "market"]
     rng.shuffle(wanted_order)
     have_cats = {i["category"] for i in ideas}
     if any(i["kind"] == "news" for i in ideas):
         wanted_order = [c for c in wanted_order if c != "market"] + ["market"]
-    scored = _topic_scores(rng)
+    scored = [x for x in _topic_scores(rng) if not (usable and x[1]["category"] == "company")]
     themes: set[str] = set()
 
     def same_theme(t: dict) -> bool:
@@ -477,6 +478,9 @@ def make_suggestions(settings: dict, *, seed: int | None = None, refresh_result:
         if not any(i.get("topic_id") == t["id"] for i in ideas) and not same_theme(t):
             ideas.append(topic_idea(t, picker, rng, why))
             themes.update(_themes(t))
+    for score, t, why in scored if usable else []:       # still short: a second one of a kind is better than a gap
+        if len(ideas) < 4 and not any(i.get("topic_id") == t["id"] for i in ideas):
+            ideas.append(topic_idea(t, picker, rng, why))
     now = db.now_iso()
     for i in ideas:
         if i["topic_id"]:

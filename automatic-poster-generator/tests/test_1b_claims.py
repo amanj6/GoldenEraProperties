@@ -147,7 +147,8 @@ def test_guarantee_needs_the_original_file_to_still_exist(client):
         if a.get(k):
             (config.DATA_DIR / a[k]).unlink(missing_ok=True)
     assert client.get(f"/api/posts/{p['id']}").json()["support"] is None
-    assert check_deal(client, p["id"]).status_code == 400
+    assert check_deal(client, p["id"], settle=False).status_code == 400
+    assert client.post(f"/api/deals/{p['id']}/names", json={"version": posts.get(p["id"])["version"], "project": "Demo Tower", "developer": "X Homes"}).status_code == 400
 
 
 def test_ordinary_ready_claim_from_an_earlier_version_needs_a_check(client):

@@ -275,7 +275,7 @@ def prepare(make_ideas=None, seed: int | None = None) -> dict:
             return state()
     if make_ideas is None:
         from . import suggest
-        make_ideas = lambda: suggest.make_suggestions(db.get_settings(), seed=seed)   # noqa: E731
+        make_ideas = lambda: suggest.make_suggestions(db.get_settings(), seed=seed, usable=True)   # noqa: E731
     data = make_ideas()                 # may take a few seconds (the news is checked first)
     with db._lock:
         b = _current(create=True)

@@ -115,7 +115,7 @@ def test_the_longest_details_are_shown_whole_and_readable(client):
         im, info = developer.render_developer(comp, db.get_settings())
         dd.verify(im, comp, info, comp["text"])
         assert info["min_text_px"] >= 20
-    settle(client, pid, promotion=True)                               # the permit strip takes the room that is missing now
+    settle(client, pid, promotion=True, location=LONGEST["location"])                               # the permit strip takes the room that is missing now
     assert client.get(f"/api/deals/{pid}/designs").json()["designs"] == []
 
 
@@ -196,7 +196,7 @@ def test_2b_rules_still_hold_a_designed_advert(client):
     assert put(client, pid, DESIGN).status_code == 200
     assert hold(pid) == "permit"
     nothing_gets_out(client, pid)
-    assert decide(client, pid, choice="qr", covers=True, new=new_permit(client)).status_code == 200
+    assert decide(client, pid, choice="qr", covers=True, extra=False, new=new_permit(client)).status_code == 200
     comp = posts.get(pid)["composition"]
     db.update("posts", "id", pid, {"composition": comp | {"text": comp["text"] | {"price": "AED 1 million"}}})
     nothing_gets_out(client, pid)
