@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import config, db, storage
+from . import config, db, permit_qr, permits, storage
 from .content import claims, deal_facts, offers
 from .content.checks import DEVELOPER_CHECKS, checklist_for
 from .render import engine
@@ -121,6 +121,9 @@ def update(pid: str, data: dict, version: int | None) -> dict:
             review.pop("checked", None)
             review.pop("checked_at", None)
             fields["review"] = review
+        deal = claims.deal_of(p) or claims.deal_of(p | fields)
+        if "composition" in fields and permits.ruled(deal):          # the permit strip and a clean advert's words are never typed in
+            fields["composition"] = permits.composed(fields["composition"], deal)
         link = claims.made_from(p) or claims.made_from(p | fields)
         if link and not (p["review"] or {}).get("from_deal"):        # an edit never cuts a post loose from its deal
             fields["review"] = dict(fields.get("review") or p["review"] or {}, from_deal=link[0])
@@ -189,11 +192,12 @@ def duplicate(pid: str) -> dict:
         review["status"] = "needs_review"
     deal = claims.deal_of(p)
     if deal:                  # a copy keeps what must still be established, never the approval
-        review["deal"] = {k: deal[k] for k in ("asset_id", "sha256", "shown_sha256", "project", "developer", "route", "unsure",
+        review["deal"] = {k: deal[k] for k in ("asset_id", "sha256", "shown_sha256", "project", "developer", "route", "unsure", "permit_rule",
                                                  "facts", "suggested", "attention") if k in deal}
         if deal.get("reading"):                 # its notes stay; a copy never waits for an answer
             review["deal"]["reading"] = {k: v for k, v in deal["reading"].items() if k != "ask"} | (
                 {"state": "manual"} if deal["reading"].get("state") == "asked" else {})
+        p["composition"] = permits.composed(p["composition"], review["deal"])       # its permit is confirmed again for the copy
     if (p.get("review") or {}).get("from_deal"):
         review["from_deal"] = p["review"]["from_deal"]
     caption = _strip_old_code_lines(p.get("caption") or "", (p.get("review") or {}).get("cta_code") or "",
@@ -693,7 +697,7 @@ def clearance_fp(p: dict) -> str:
     deal = claims.deal_of(p)
     if deal:
         parts.append({"deal": {k: deal.get(k) for k in ("asset_id", "sha256", "project", "developer", "unsure", "route")}
-                      | {k: deal[k] for k in ("facts", "attention") if deal.get(k)}})      # older deals keep their identity
+                      | {k: deal[k] for k in ("facts", "attention", "permit", "permit_rule") if deal.get(k)}})      # older deals keep their identity
     for i in claims.made_from(p):       # which check of its deal this post relied on
         d = (get(i) or {}).get("review") or {}
         parts.append({"from_deal": [i, d.get("family_cfp"), d.get("family_checked_at")]})
@@ -892,6 +896,8 @@ def deal_original(d: dict, full: bool = True) -> bool:
     return not full or (_hash_file(raw) == d.get("sha256") and _hash_file(shown) == d.get("shown_sha256"))
 
 
+PARENT_PERMIT = ("This post promotes a project, so it needs its own advert permit, and the app cannot add one here yet. "
+                 "Use the deal itself, or make a copy of the deal.")
 PARENT_COMPARE = "Compare this post with the deal it was made from, then tick the checks."
 PARENT_OPEN = ("The deal this post was made from is not finished, was changed, or someone was not sure about it. "
                "Finish that deal first, then check this post.")
@@ -908,6 +914,8 @@ def parent_hold(p: dict, ended_ok: bool = False, seen: tuple = ()) -> dict | Non
             return _hold("parent", PARENT_GONE, "See why")
         if not claims.is_offer(q):
             continue
+        if permits.ruled(claims.deal_of(q)):
+            return _hold("parent", PARENT_PERMIT, "See why") | {"deal": i}
         if offers.ended(_end(q)):
             if ended_ok:
                 continue
@@ -972,7 +980,9 @@ def attention_open(p: dict, d: dict) -> bool:
     """May the finding be answered on the deal's own screen? Only once more of the picture is hidden than when it
     was read. That is no proof of anything: it only allows the question. The usual steps can always ask it."""
     a = d.get("attention") or {}
-    return _hides_more(a.get("artwork") or {}, artwork(p.get("composition") or {}))
+    comp = p.get("composition") or {}
+    alone = comp.get("style") == "clean" and set(comp.get("picture") or {}) != set("xywh")     # nothing of the flyer is shown
+    return alone or _hides_more(a.get("artwork") or {}, artwork(comp))
 
 
 def attention_reason(p: dict, d: dict) -> str | None:
@@ -1003,7 +1013,15 @@ def _hides_more(old: dict, new: dict) -> bool:
     return kept and (cut < cut_was or bool(added))
 
 
-def deal_hold(p: dict, deal: bool = False) -> dict | None:
+PERMIT_ACTION = "Settle the permit"
+
+
+def permit_hold(p: dict, d: dict | None, ended_ok: bool = False) -> dict | None:
+    why = permits.hold(p, d, _own_words(p), ended_ok)
+    return _hold(*why, PERMIT_ACTION) if why else None
+
+
+def deal_hold(p: dict, deal: bool = False, ended_ok: bool = False) -> dict | None:
     """What a one-picture deal still needs, on every route and whether or not the new screen is switched on.
     deal is True only inside that screen's own approval."""
     d = claims.deal_of(p)
@@ -1023,6 +1041,9 @@ def deal_hold(p: dict, deal: bool = False) -> dict | None:
     apart = deal_facts.differs(d["project"], d["developer"], d.get("facts"), _own_words(p), end.get("date") if end.get("choice") == "date" else None)
     if apart:
         return _hold("differs", apart, DEAL_ACTION)
+    permit = permit_hold(p, d, ended_ok)
+    if permit:
+        return permit
     if p.get("status") == "draft" and deal_route(p) == "direct" and not deal:
         return _hold("deal", DEAL_COMPARE, DEAL_ACTION)
     return None
@@ -1043,10 +1064,12 @@ def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False, s
         if not ended_ok:
             return h or offer
         offer = None
-    own = deal_hold(p, deal)
+    own = deal_hold(p, deal, ended_ok) or (None if claims.deal_of(p) else permit_hold(p, None))
     if own:
         return h or own
     parent = parent_hold(p, ended_ok, seen)
+    if parent and parent["reason"] == PARENT_PERMIT:                    # nothing done on this post itself would help
+        return parent | {"parent": parent["reason"]}
     if parent:                     # its own problem is named first, but the deal has to be finished before it
         return parent | (h or offer or {}) | {"parent": parent["reason"]}
     if claims.is_developer(p) and not ((p.get("review") or {}).get("family_verified") and cleared(p)):
@@ -1213,6 +1236,15 @@ def _save_image(im: Image.Image, path: Path, ext: str) -> None:
         im.save(path, "JPEG", quality=95, subsampling=0)
 
 
+def _read_back(p: dict, path: Path) -> None:
+    """The permit's QR code is read on the very file that would be posted. Unreadable, or not checkable here: not saved."""
+    try:
+        with Image.open(path) as im:
+            permits.check_picture(im, claims.deal_of(p))
+    except permit_qr.QrError as e:
+        raise NotReady(str(e)) from e
+
+
 def render_export(pid: str, fmt: str | None = None) -> str:
     """Single poster: one image file. Swipe post: a folder with 01.png, 02.png, ..."""
     p = get(pid)
@@ -1241,6 +1273,7 @@ def render_export(pid: str, fmt: str | None = None) -> str:
     tmp = config.data_path("exports", f".tmp-{db.new_id()}.{ext}")
     try:
         _save_image(im, tmp, ext)
+        _read_back(p, tmp)
         tmp.rename(config.DATA_DIR / "exports" / name)
     finally:
         tmp.unlink(missing_ok=True)
@@ -1537,8 +1570,12 @@ def _mark_posted(pid: str, posted_date: str | None, token: str | None, before_en
     if p["status"] not in ("ready", "posted"):
         raise NotReady("Please complete 'Check before posting' before marking as posted.")
     end = (p.get("review") or {}).get("offer_end") or {}
-    was_open = before_end and offers.ended(end) and bool(posted_date) and posted_date <= end["date"]
+    lasts = [x for x in (end["date"] if offers.ended(end) else None, permits.last_day(claims.deal_of(p))) if x]
+    was_open = before_end is True and bool(lasts and posted_date) and posted_date <= min(lasts)
     check_release(p, token, ended_ok=was_open)
+    first = permits.first_day(claims.deal_of(p)) if p["status"] == "ready" else None
+    if first and d < first:
+        raise NotReady(f"The advert permit began on {permits.day(first)}, so this advert cannot have been posted before then. Check the date.")
     if needs_recheck(p):
         raise NotReady(LEGACY_NOTE)
     if p["status"] == "ready" and config.PHONE_MODE:

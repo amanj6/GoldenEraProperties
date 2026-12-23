@@ -26,7 +26,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from . import config, db, flyer_reading, posts, storage, today
+from . import config, db, flyer_reading, permit_qr, permits, posts, storage, today
 from .content import checks, claims, deal_facts, offers
 from .render import developer, engine
 
@@ -89,14 +89,19 @@ def _app_words(d: dict) -> str:
 def create(data: bytes, label: str) -> dict:
     """Save the flyer at once and start its deal. No names are needed yet."""
     _need_on()
-    a = storage.save_flyer(data, label)
-    mark = {"sha256": hashlib.sha256(data).hexdigest(), "shown_sha256": posts._hash_file(storage.asset_path(a))}
-    db.update("assets", "id", a["id"], {"meta": {"single_flyer": mark}})
+    return begin(storage.save_flyer(data, label), data)
+
+
+def begin(a: dict, data: bytes, project: str = "", **choices) -> dict:
+    """Start the deal of a flyer that was just saved. choices: how it is covered or cropped in the flyer editor."""
+    mark = {"sha256": hashlib.sha256(data).hexdigest(), "shown_sha256": posts._hash_file(storage.asset_path(a))} | ({"permit_rule": True} if permits.on() else {})
+    db.update("assets", "id", a["id"], {"meta": dict(a.get("meta") or {}, single_flyer=mark)})
     seen = _noticed(mark["sha256"])
-    return posts.create({"kind": "developer", "title": TITLE, "category": "developer",
-                         "composition": developer.flyer_comp(a["id"]), "caption": neutral_caption("", ""),
+    d = {"asset_id": a["id"], **mark} | ({"attention": seen} if seen else {}) | ({"project": project} if project else {})
+    return posts.create({"kind": "developer", "title": project or TITLE, "category": "developer",
+                         "composition": permits.composed(developer.flyer_comp(a["id"], **choices), d), "caption": neutral_caption(project, ""),
                          "hashtags": HASHTAGS, "source": {"asset_id": a["id"]},
-                         "review": {"status": "needs_review", "deal": {"asset_id": a["id"], **mark} | ({"attention": seen} if seen else {})}})
+                         "review": {"status": "needs_review", "deal": d}})
 
 
 # ------------------------------------------------------------------ what this screen may approve
@@ -157,7 +162,11 @@ def use_usual_steps(pid: str, version) -> dict:
 def _write(p: dict, d: dict, **fields) -> dict:
     """Store the deal's record. Anything given earlier for other content no longer counts; saved pictures stay."""
     r = {k: v for k, v in (p.get("review") or {}).items() if k not in ("checked", "checked_at")}
+    if permits.on() and not d.get("permit_rule"):
+        d = d | {"permit_rule": True}
     r["deal"] = d
+    if permits.ruled(d):
+        fields["composition"] = permits.composed(fields.get("composition") or p["composition"], d)
     if p["status"] == "ready":
         fields["status"] = "draft"
     db.update("posts", "id", p["id"], fields | {"review": r, "version": int(p["version"]) + 1, "updated_at": db.now_iso()})
@@ -227,7 +236,7 @@ def _value(d: dict, k: str):
 
 def _facts(d: dict, raw) -> dict:
     """The details as typed. A field that is not sent stays as it was."""
-    if not (flyer_reading.on() or d.get("facts")):
+    if not (flyer_reading.on() or permits.on() or d.get("facts")):
         raise DealError("The deal’s details are switched off at the moment.")
     if not isinstance(raw, dict):
         raise DealError("The deal’s details could not be read. Please try again.")
@@ -465,12 +474,19 @@ def view(pid: str) -> dict:
         out = {"id": pid, "version": p["version"], "status": p["status"], "title": p.get("title"), "on": on(), "route": posts.deal_route(p),
                "project": d.get("project") or "", "developer": d.get("developer") or "", "asset_id": d.get("asset_id"),
                "words": posts._own_words(p), "caption": posts.final_caption(p, s), "hashtags": p.get("hashtags") or "",
-               "blocked": why, "hold": today.hold(p, verify=True), "unsure": d.get("unsure") or {}, "problems": [], "preview": None, "original": None}
+               "blocked": why, "hold": today.hold(p, verify=True), "unsure": d.get("unsure") or {}, "problems": [], "preview": None, "original": None,
+               "permit": _permit_view(p, d), "design": None}
         try:
             images, info = engine.render_all(p["composition"], s)
             out["problems"] = [b["message"] for b in posts.validate_rendered(p, s, images, info)["blockers"]]
             out["notes"] = [w["message"] for w in info["warnings"] if w["code"] in ("low_res", "dense_shrunk", "qr_small")]
             out["preview"] = _picture(images[0])
+            out["design"] = _design_view(p, d, info)
+            if permits.ruled(d) and (d.get("permit") or {}).get("choice"):
+                try:
+                    permits.check_picture(images[0], d)
+                except permit_qr.QrError as e:
+                    out["problems"].append(str(e))
         except Exception as e:  # the screen still opens, but nothing can be approved without its picture
             out["problems"].append(f"Our advert could not be drawn ({type(e).__name__}). Please try again.")
         try:
@@ -488,13 +504,97 @@ def view(pid: str) -> dict:
         out["claims"] = claims.find(p)["compare"]
         out["contacts"] = {k: s.get(k) or "" for k in ("phone", "email", "website")} | {"whatsapp": engine.whatsapp_number(s)}
         out["permit_qr"] = bool((p["composition"].get("qr") or {}).get("asset_id"))
-        out["facts"], out["details"] = d.get("facts") or {}, flyer_reading.on() or bool(d.get("facts"))
+        out["facts"], out["details"] = d.get("facts") or {}, flyer_reading.on() or permits.on() or bool(d.get("facts"))
         out["own_words"], out["reading"] = out["words"] != _app_words(d), _reading_view(p, d)
         out["attention_reason"], out["attention_open"] = posts.attention_reason(p, d), posts.attention_open(p, d)
         a = d.get("attention") or {}
         out["findings"], out["noticed"] = (checks.findings(d) if a else None), [t for t in (a.get("why"), *(a.get("look_for") or [])) if t]
         out["review_token"], out["contacts_token"] = _identity(p, s), posts.contacts_token(s)
         return out
+
+
+# ------------------------------------------------------------------ the advert permit and the two designs (Milestone 2B)
+
+def _permit_view(p: dict, d: dict) -> dict | None:
+    """The permit card: what was decided, what is still open, and saved permits that fit this deal."""
+    if not permits.ruled(d):
+        return None
+    words, rec = posts._own_words(p), d.get("permit") or {}
+    m = permits.get(rec.get("permit_id")) if rec.get("choice") == "qr" else None
+    why = permits.hold(p, d, words)
+    return {"on": permits.on(), "sample": permits.demo(), "choice": rec.get("choice"), "permit": permits.public(m) if m else None,
+            "exempt": {k: rec.get(k) for k in ("reference", "confirmed_by", "number", "ends")} if rec.get("choice") == "exempt" else None,
+            "hold": {"code": why[0], "reason": why[1]} if why else None, "suggestions": permits.suggestions(d, words) if d.get("project") and d.get("developer") else [],
+            "promotion": permits.promoted(d, words), "ends": permits.day(permits.last_day(d))}
+
+
+def _design_view(p: dict, d: dict, info: dict) -> dict | None:
+    """Which of the two designs is shown, and which one the app recommends. The person never has to choose."""
+    if not permits.ruled(d) or not permits.on():
+        return None
+    comp, facts = p["composition"], d.get("facts") or {}
+    why = None
+    if d.get("attention"):
+        why = "The flyer seems to show details that customers must not see."
+    elif comp.get("style") != "clean" and any(w["code"] in ("dense_shrunk", "low_res") for w in info["warnings"]):
+        why = "The flyer’s small print may be hard to read on a phone."
+    ready = bool(facts.get("price") or facts.get("plan") or facts.get("offer") or facts.get("location"))
+    return {"style": comp.get("style") or "flyer", "picture": comp.get("picture"), "recommend": "clean" if why and ready else "flyer",
+            "why": why if ready else None, "ready": ready}
+
+
+def _change(pid: str, body: dict, make) -> dict:
+    """One change to the permit or the design, for exactly the version on the screen."""
+    if not permits.on():
+        raise DealError("Advert permits are switched off at the moment. The deal is kept safely.")
+    with db._lock, db.tx():
+        p, d = _deal(pid)
+        if p["status"] == "posted":
+            raise DealError("This deal was already posted, so it is kept exactly as it was.")
+        if not posts.same_version(p, body.get("version")):
+            raise posts.Conflict(CHANGED)
+        try:
+            return make(p, d)
+        except permits.PermitError as e:
+            raise DealError(str(e)) from e
+
+
+def set_permit(pid: str, body: dict) -> dict:
+    """Record the decision about the QR code: our own permit, a documented exemption, or not sure."""
+    def make(p, d):
+        choice, words = body.get("choice"), posts._own_words(p)
+        if choice == "unsure":
+            return _write(p, {k: v for k, v in d.items() if k != "permit"} | {"unsure": dict(d.get("unsure") or {}, permit=True)})
+        if not (d.get("project") and d.get("developer")):
+            raise DealError(posts.DEAL_NAMES)
+        if choice == "qr":
+            use = dict(body)
+            if isinstance(body.get("new"), dict):
+                use["permit_id"] = permits.add(d, body["new"])["id"]
+            rec = permits.decide_qr(d, use, words)
+        elif choice == "exempt":
+            rec = permits.decide_exempt(d, body, words)
+        else:
+            raise DealError("Choose: add our QR code, QR code not required, or not sure.")
+        unsure = {k: v for k, v in (d.get("unsure") or {}).items() if k != "permit"}
+        new = {k: v for k, v in d.items() if k != "unsure"} | {"permit": rec} | ({"unsure": unsure} if unsure else {})
+        return _write(p, new)
+    return _change(pid, body, make)
+
+
+def set_design(pid: str, body: dict) -> dict:
+    """Keep the flyer inside our frame, or use the clean advert made from the deal's own details."""
+    def make(p, d):
+        style, pic = body.get("style"), body.get("picture") or None
+        if style not in ("flyer", "clean") or posts.deal_route(p) != "direct":
+            raise DealError("This design cannot be used for this deal.")
+        if not permits.picture_ok(pic):
+            raise DealError("That picture cannot be used. Choose a part of the flyer, or add a genuine picture of the project.")
+        if style == "clean" and not (d.get("project") and d.get("developer")):
+            raise DealError(posts.DEAL_NAMES)
+        comp = {k: v for k, v in p["composition"].items() if k not in ("style", "picture", "text")}
+        return _write(p, d, composition=comp | ({"style": "clean", "picture": pic} if style == "clean" else {}))
+    return _change(pid, body, make)
 
 
 # ------------------------------------------------------------------ approving
@@ -556,7 +656,7 @@ def approve(pid: str, body: dict) -> dict:
         if not (d.get("project") and d.get("developer")):
             raise DealError(posts.DEAL_NAMES)
         h = posts.deal_hold(p, deal=True)
-        if h and (h["code"] == "differs" or (h["code"] in posts.ATTENTION and not posts.attention_open(p, d))):
+        if h and (h["code"] == "differs" or h["code"].startswith("permit") or (h["code"] in posts.ATTENTION and not posts.attention_open(p, d))):
             raise DealError(h["reason"])         # an open finding is answered by its own tick below, or refused there
         ids = _covered(p, s, body)
         if not isinstance(body.get("offer_end"), dict):

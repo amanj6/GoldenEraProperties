@@ -27,6 +27,12 @@ SINGLE_FLYER_DEALS = os.environ.get("GEP_SINGLE_FLYER_DEALS") == "1"
 # them from the picture. Needs the switch above as well. It cannot switch on any AI: the app has no reader.
 FLYER_READING = os.environ.get("GEP_FLYER_READING") == "1"
 
+# Milestone 2B: Golden Era's own advert permits, their QR codes and the clean advert. Needs SINGLE_FLYER_DEALS as well.
+# A deal started with it keeps the permit rule for good, also when this is switched off again.
+DEAL_PERMITS = os.environ.get("GEP_DEAL_PERMITS") == "1"
+# Allows sample permits, for a demonstration in a separate data folder. Refused in the app's normal data folder.
+PERMIT_DEMO = os.environ.get("GEP_PERMIT_DEMO") == "1"
+
 
 def secrets_dir() -> Path:
     """Private, per-Windows-user folder for the optional Cloudflare token."""
