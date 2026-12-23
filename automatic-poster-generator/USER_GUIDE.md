@@ -66,6 +66,22 @@ deal** and one picture is checked and approved on a single screen:
   says so and offers **Add current terms** or **Use the usual steps**, starting again, or removing the deal.
 * Approving does not post anything. Download the picture, copy the caption and post it in Meta as usual.
 
+**Our own advert permit (being tested, normally switched off).** With it on, a developer deal also needs Golden Era's
+own Trakheesi permit. A developer's permit is not enough. Press **Add our permit QR code** on the deal and choose one:
+
+* **Add our QR code.** Pick a saved permit for the same project, or add a new one: its QR code, a picture of the
+  document, its number and dates. The app puts the code and number above our contact bar. Then **scan the code on our
+  advert with a phone** and tick that it opened our own permit. The app never opens the code itself.
+* **QR code not required.** Only with a written confirmation from DLD or RERA. A flyer without a code proves nothing.
+* **Not sure — finish later.** The deal waits under **To finish**.
+
+If the price, terms or project change, the app asks whether the permit still covers the advert. After the permit's last
+day the advert can no longer be copied or saved. **Stop using this permit** stops every advert that uses it. The app
+cannot check a permit with DLD, or take down something already posted: a person does both.
+
+**The clean advert** shows only the names and details typed on the deal, in our own design, with a genuine picture if you
+add one. The app says when it suggests it; one button switches, and one goes back to the flyer.
+
 An extra post made from a deal ("Interested in …?") follows that deal. If the deal is unfinished, changed, removed
 or has ended, the extra post cannot be approved, copied or saved, even if it was approved before. Finish the deal
 first, then check the extra post again. General guides are not affected. If the developer's original file is missing

@@ -80,12 +80,20 @@ CREATE TABLE IF NOT EXISTS listings (
     permit_qr_id TEXT, photo_ids TEXT DEFAULT '[]', features TEXT DEFAULT '', status TEXT DEFAULT 'available',
     created_at TEXT, updated_at TEXT, deleted INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS permits (
+    id TEXT PRIMARY KEY, number TEXT NOT NULL, project TEXT NOT NULL, developer TEXT NOT NULL,
+    starts TEXT NOT NULL, ends TEXT NOT NULL, promotion INTEGER DEFAULT 0, off_plan INTEGER DEFAULT 0,
+    location TEXT DEFAULT '', project_no TEXT DEFAULT '', escrow_no TEXT DEFAULT '',
+    qr_asset TEXT NOT NULL, doc_asset TEXT NOT NULL, files TEXT NOT NULL, payload_sha256 TEXT NOT NULL, site TEXT DEFAULT '',
+    side INTEGER NOT NULL, modules INTEGER, sample INTEGER DEFAULT 0, covers TEXT DEFAULT '[]',
+    created_at TEXT NOT NULL, withdrawn_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY, created_at TEXT, label TEXT
 );
 """
 
-JSON_COLS = {"composition", "review", "source", "metrics", "meta", "details", "photo_ids"}
+JSON_COLS = {"composition", "review", "source", "metrics", "meta", "details", "photo_ids", "covers", "files"}
 
 
 def now_iso() -> str:

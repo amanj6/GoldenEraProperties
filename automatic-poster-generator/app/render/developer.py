@@ -12,7 +12,7 @@ import statistics
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from .. import storage
+from .. import permit_qr, storage
 from . import engine
 from .palettes import hex_rgb
 
@@ -152,7 +152,153 @@ def _compact_header(ctx: engine.Ctx, y0: int, height: int) -> None:
                     min_size=20, color=ctx.gold_text, tracking=12, max_lines=1, auto_contrast=False)
 
 
+STRIP_PAD = 14
+SAMPLE_WORDS = "SAMPLE — NOT FOR POSTING"
+
+
+def _strip_plan(comp: dict) -> tuple[int, Image.Image | None]:
+    """(height, QR card) of the permit strip above the footer. 0: this advert has none."""
+    s = comp.get("permit") or {}
+    if not (s.get("number") or s.get("asset_id")):
+        return 0, None
+    card = None
+    if s.get("asset_id"):
+        try:
+            im = storage.load_asset_image(s["asset_id"])
+        except Exception:
+            im = None
+        if im is not None:
+            card = permit_qr.card(im, int(s["side"]), int(s.get("modules") or 0))
+    return max(card.height + 2 if card else 0, 84 + 44 * len(s.get("lines") or [])), card
+
+
+def _permit_strip(ctx: engine.Ctx, y0: int, height: int, card: Image.Image | None) -> None:
+    """Our own permit: its number and details on the left, its code bottom right. It has its own white band, so it never
+    lies over the flyer, the words or the contact footer."""
+    s = ctx.comp["permit"]
+    d = ImageDraw.Draw(ctx.canvas)
+    d.rectangle([0, y0, ctx.W, y0 + height - 1], fill=(255, 255, 255))
+    right = ctx.W - ctx.M
+    if card is not None:
+        x, y = right - card.width, y0 + (height - card.height) // 2
+        ctx.canvas.paste(card, (x, y))
+        ctx.boxes.append(("qr:permit", (x, y, x + card.width, y + card.height)))
+        right = x - 20
+    elif s.get("asset_id"):
+        ctx.warn("qr_missing", "The permit QR image could not be found. Please add the permit again.")
+    lines, w = s.get("lines") or [], right - ctx.M
+    h = (height - 2 * STRIP_PAD) // (len(lines) + 1)
+    top = y0 + STRIP_PAD
+    for i, text in enumerate([f"Advert permit {s['number']}", *lines]):
+        engine.text_box(ctx, text, "sans" if i else "sans_b", (ctx.M, top + i * h, w, h), max_size=30 if i else 36, min_size=22,
+                        color=(24, 32, 48), valign="middle", auto_contrast=False, line_h=1.0)
+    ctx.boxes.append(("permit", (0, y0, ctx.W, y0 + height)))
+
+
+def _sample_band(ctx: engine.Ctx, top: int, bottom: int) -> None:
+    """A demonstration picture says so, large, right under the header and clear of the names and details."""
+    mid = min(top + 80, (top + bottom) // 2)
+    ImageDraw.Draw(ctx.canvas).rectangle([0, mid - 62, ctx.W, mid + 62], fill=(176, 22, 22))
+    engine.text_box(ctx, SAMPLE_WORDS, "sans_k", (20, mid - 52, ctx.W - 40, 104), max_size=74, min_size=40, color=(255, 255, 255),
+                    align="center", valign="middle", max_lines=1, auto_contrast=False)
+
+
+# ------------------------------------------------------------------ the clean advert: one fixed design, no choices
+
+# (detail, font, largest size, smallest size, colour, space above)
+CLEAN_LINES = (("project", "serif", 84, 50, "ink", 0), ("developer", "sans_b", 34, 28, "gold", 2), ("location", "sans", 34, 28, "ink", 6),
+               ("price", "sans_k", 52, 36, "gold", 20), ("plan", "sans_b", 36, 28, "ink", 12), ("offer", "sans_b", 36, 28, "ink", 12),
+               ("conditions", "sans", 28, 24, "ink", 16))
+_LABELS = {"developer": "by {}", "plan": "Payment plan: {}", "offer": "Offer: {}"}
+
+
+def _clean_text(key: str, value: str) -> str:
+    name = {"plan": "payment plan", "offer": "offer"}.get(key)
+    return value if name and name in value.lower() else _LABELS.get(key, "{}").format(value)
+
+
+def _undrawable(text: str, fname: str) -> str:
+    f = engine.font(fname, 40)
+    none = bytes(f.getmask("\uffff"))
+    return "".join(dict.fromkeys(ch for ch in text if not ch.isspace() and bytes(f.getmask(ch)) == none))
+
+
+def _clean_picture(comp: dict) -> tuple[Image.Image | None, bool]:
+    """(picture, is one missing): the chosen part of the covered flyer, or the genuine picture someone added."""
+    pic = comp.get("picture")
+    if not pic:
+        return None, False
+    if pic.get("asset_id"):
+        im = storage.load_asset_image(pic["asset_id"])
+        return im, im is None
+    src = prepared_source(comp)
+    if src is None:
+        return None, True
+    x, y, w, h = _rect_px(pic, src.size)
+    return src.crop((x, y, w, h)), False
+
+
+def _render_clean(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
+    ctx = engine.Ctx(comp, settings, size)
+    strip_h, card = _strip_plan(comp)
+    bottom = ctx.H - ctx.footer_h - strip_h
+    t = comp.get("text") or {}
+    lines = [(_clean_text(k, str(t[k])), f, hi, lo, col, gap) for k, f, hi, lo, col, gap in CLEAN_LINES if t.get(k)]
+    width, room = ctx.W - 2 * ctx.M, bottom - 150 - 2 * 28
+    im, missing = _clean_picture(comp)
+    if missing:
+        ctx.warn("missing_source", "The picture could not be found. Please choose it again.")
+
+    def plan(scale: float) -> tuple[int, list, bool]:
+        total, out, fits = 0, [], True
+        for text, fname, hi, lo, col, gap in lines:
+            f = engine.font(fname, max(lo, round(hi * scale)))
+            rows, lh = engine._wrap(text, f, width), int(sum(f.getmetrics()) * 1.04)
+            fits = fits and all(engine._width(r, f) <= width for r in rows)
+            out.append((text, fname, f.size, col, gap, lh * len(rows)))
+            total += gap + lh * len(rows)
+        return total, out, fits
+
+    # the words come first: they shrink a little, then the picture does; nothing is ever shortened or left out
+    options = [(s / 100, ph) for s in range(100, 55, -5) for ph in ((400, 330, 260, 200) if im is not None else (0,))]
+    for scale, pic_h in sorted(options, key=lambda o: -(o[0] * 1000 + o[1])):
+        total, out, fits = plan(scale)
+        if fits and total + (pic_h + 24 if pic_h else 0) <= room:
+            break
+    else:
+        ctx.warn("truncated", "There are too many words for the clean advert, and nothing may be left out. Use the flyer design instead.")
+    odd = "".join(_undrawable(text, fname) for text, fname, *_ in lines)
+    if odd:
+        ctx.warn("content_omitted", f"The clean advert cannot show these letters: {odd[:12]}. Use the flyer design instead.")
+    _compact_header(ctx, 0, 150)
+    box = None
+    y = 150
+    if pic_h:
+        # a little more picture when there is room for it
+        pic_h = min(560, pic_h + max(0, room - total - pic_h - 24))
+        ctx.canvas.paste(engine.cover(im, (ctx.W, pic_h)), (0, 150))
+        box, y = [0, 150, ctx.W, pic_h], 150 + pic_h
+        if im.width < 700:
+            ctx.warn("low_res", "The picture is small, so it may look soft. Use a larger one if possible.")
+    y += 28 + max(0, (bottom - 56 - y - total) // 2)
+    for text, fname, px, col, gap, h in out:
+        y += gap
+        engine.text_box(ctx, text, fname, (ctx.M, y, width, h + 4), max_size=px, min_size=px, line_h=1.04,
+                        color=ctx.gold_text if col == "gold" else ctx.c("ink"), auto_contrast=False)
+        ctx.boxes.append((f"text:{fname}", (ctx.M, y, ctx.M + width, y + h)))
+        y += h
+    if strip_h:
+        _permit_strip(ctx, bottom, strip_h, card)
+    if (comp.get("permit") or {}).get("sample"):
+        _sample_band(ctx, 150, bottom)
+    engine.draw_footer(ctx)
+    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size), "footer": engine.footer_info(ctx), "boxes": ctx.boxes, "qr": ctx.qrs} | ({"image_box": box} if box else {})
+    return ctx.canvas.convert("RGB"), info
+
+
 def render_developer(comp: dict, settings: dict, size=None):
+    if comp.get("style") == "clean":
+        return _render_clean(comp, settings, size or (1080, 1350))
     src = prepared_source(comp)
     fmt = comp.get("format", "portrait")
     header_mode = comp.get("logo_mode", "bar")
@@ -163,18 +309,19 @@ def render_developer(comp: dict, settings: dict, size=None):
     if src is None:
         return _missing_source(comp, settings, size or (W, 1350), header_h)
     pad = int(comp.get("padding", 24))
+    strip_h, card = _strip_plan(comp)
     if fmt == "original":
         img_w = W - 2 * pad
         img_h = int(src.height * img_w / src.width)
-        H = header_h + img_h + 2 * pad + footer_h
+        H = header_h + img_h + 2 * pad + strip_h + footer_h
     else:
         H = 1350 if fmt == "portrait" else 1080
     if size:
         W, H = size
     ctx = engine.Ctx(comp, settings, (W, H))
     ctx.footer_h = footer_h
-    ctx.content_bottom = H - footer_h
-    area = (pad, header_h + pad, W - pad, H - footer_h - pad)
+    ctx.content_bottom = H - footer_h - strip_h
+    area = (pad, header_h + pad, W - pad, ctx.content_bottom - pad)
     aw, ah = area[2] - area[0], area[3] - area[1]
     scale = min(aw / src.width, ah / src.height)
     fw, fh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
@@ -193,6 +340,10 @@ def render_developer(comp: dict, settings: dict, size=None):
         ctx.comp.setdefault("show_wordmark", False)
         engine.draw_logo_and_wordmark(ctx)
     engine.draw_qr(ctx)
+    if strip_h:
+        _permit_strip(ctx, ctx.content_bottom, strip_h, card)
+    if (comp.get("permit") or {}).get("sample"):
+        _sample_band(ctx, header_h, ctx.content_bottom)
     engine.draw_footer(ctx)
     # how much smaller the art is shown than it could be at full poster width (a larger source
     # file is not "smaller on screen", so equal designs get equal advice)

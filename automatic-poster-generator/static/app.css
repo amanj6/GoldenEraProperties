@@ -429,3 +429,12 @@ ul.plain { list-style: none; padding: 0; } ul.plain li { padding: 6px 0; border-
 .read-flyer { margin-bottom: 14px; }
 .read-flyer .review-img { margin: 8px 0; }
 .read-notes p { margin: 8px 0 0; }
+
+/* our own advert permit and the clean advert (Milestone 2B) */
+.permit-file { display: block; max-width: min(100%, 260px); max-height: 260px; margin: 8px 0; border: 1px solid var(--line); border-radius: 8px; }
+.permit-card .btn { margin: 6px 0; }
+.design-card { margin: 0 0 14px; }
+.design-card .row { flex-wrap: wrap; }
+.field[hidden], .inner[hidden], .notice[hidden] { display: none; }
+#permit-qr, #permit-doc, #exempt-doc { display: block; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; overflow: hidden; font: inherit; padding: 8px 0; }
+#permit-qr::file-selector-button, #permit-doc::file-selector-button, #exempt-doc::file-selector-button { font: inherit; font-weight: 700; min-height: 48px; padding: 8px 16px; margin-right: 12px; border: 2px solid var(--navy); border-radius: 10px; background: #fff; color: var(--navy); cursor: pointer; }

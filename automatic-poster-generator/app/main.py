@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, deals, enquiries, listings, netinfo, phone_assets, posts, storage, suggest, sync, today, trust
+from . import backup, auth, config, db, deals, enquiries, listings, netinfo, permit_qr, permits, phone_assets, posts, storage, suggest, sync, today, trust
 from .content import claims, offers
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
@@ -430,6 +430,8 @@ def _post_out(p: dict) -> dict:
     p["release_token"] = posts.release_token(p)
     p["developer"] = claims.is_developer(p)
     p["deal_route"] = posts.deal_route(p)
+    p["permit_last_day"] = permits.last_day(claims.deal_of(p))
+    p["permit_ends"] = permits.day(p["permit_last_day"]) or None
     p["claims"], p["support"] = claims.find(p), posts.support(p)
     return p
 
@@ -912,6 +914,8 @@ def derive_post(pid: str, body: dict = Body(default={})):
         err(400, "Finish this deal first. Then you can make more posts from it.")
     if p["kind"] == "developer":
         ideas = suggest.derive_from_developer(p, s, body.get("project_name", ""))
+        if permits.ruled(claims.deal_of(p)):           # a project teaser needs its own permit, which cannot be added yet
+            ideas = [i for i in ideas if i["category"] != "developer"]
     elif p.get("news_id") and news.get_item(p["news_id"]):
         ideas = suggest.derive_from_news(news.get_item(p["news_id"]), s)[1:]
     else:
@@ -943,6 +947,12 @@ def dev_create(body: dict = Body(...)):
     comp = developer.flyer_comp(asset_id, format=body.get("format", "portrait"), patches=body.get("patches") or [],
                                 cut_bottom=body.get("cut_bottom"), palette=body.get("palette", "navy_gold"))
     project = (body.get("project_name") or "").strip()
+    if permits.on():                 # every new flyer starts a deal that needs our own permit, also from the editor
+        raw = config.DATA_DIR / "originals" / f"upload_{asset_id}.bin"
+        if not raw.is_file():
+            err(400, "Please upload the developer image first.")
+        return _post_out(_direct(lambda: deals.begin(storage_asset(asset_id), raw.read_bytes(), deals._name(project) if project else "",
+                                                     **{k: comp[k] for k in ("format", "patches", "cut_bottom", "palette")})))
     caption = ("[Project name] by [developer] – ask us for the official details, current offer terms and payment plan.\n\n"
                "Message us for more information.") if not project else \
               (f"{project} – ask us for the official details, current offer terms and payment plan.\n\nMessage us for more information.")
@@ -1021,6 +1031,40 @@ def deal_read(pid: str, body: dict = Body(...)):
 @app.post("/api/deals/{pid}/approve")
 def deal_approve(pid: str, body: dict = Body(...)):
     return _post_out(_direct(deals.approve, pid, body))
+
+
+def storage_asset(asset_id: str) -> dict:
+    return db.one("SELECT * FROM assets WHERE id=?", (asset_id,))
+
+
+@app.post("/api/deals/{pid}/permit")
+def deal_permit(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.set_permit, pid, body))
+
+
+@app.post("/api/deals/{pid}/design")
+def deal_design(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(deals.set_design, pid, body))
+
+
+@app.post("/api/permits/files/{kind}")
+async def permit_file(kind: str, file: UploadFile = File(...)):
+    """The QR code, or a picture of the permit document. Nothing is attached to an advert by uploading it."""
+    if not permits.on():
+        err(400, "Advert permits are switched off at the moment.")
+    if kind not in ("code", "document"):
+        err(404, "Not found")
+    data = await file.read()
+    try:
+        return permits.add_code(data) if kind == "code" else permits.add_document(data)
+    except (permits.PermitError, permit_qr.QrError, storage.UploadError) as e:
+        err(400, str(e))
+
+
+@app.post("/api/permits/{permit_id}/stop")
+def permit_stop(permit_id: str):
+    _direct(permits.withdraw, permit_id)
+    return {"ok": True}
 
 
 @app.post("/api/deals/{pid}/usual-steps")

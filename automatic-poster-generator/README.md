@@ -41,6 +41,20 @@ Windows may show a firewall question the first time. Choose **Private networks**
 Copy the new files over the old folder, keeping the `data` folder. Then run
 `Setup (run once).bat` again.
 
+### QR reader for advert permits (off by default, family helper only)
+Needed only for developer deals with our own permit QR code. The normal setup does not install it, and without it those
+deals simply wait. Close the app first, then, in the app's folder:
+
+1. Check Python: `.venv\Scripts\python.exe --version`. It must be **3.11 or newer**. The normal setup also accepts 3.10,
+   but there is no ready-made reader for it: install a newer Python and make a new `.venv` first.
+2. Install the exact, fingerprint-checked version:
+   `.venv\Scripts\python.exe -m pip install --only-binary=:all: --no-deps --require-hashes -r requirements-qr.txt`
+   (on a Mac: `.venv/bin/python` instead of `.venv\Scripts\python.exe`).
+3. Check it: `.venv\Scripts\python.exe -c "import zxingcpp; print('QR reader ready')"`.
+
+It works on 64-bit Windows (Intel/AMD) and Macs. **Not yet tried on the Dell**, whose Python version is unknown.
+To remove it: `.venv\Scripts\python.exe -m pip uninstall zxing-cpp`.
+
 ## 2. Use it on the phone
 
 The phone must be on the **same Wi‑Fi** as the laptop (not mobile data).

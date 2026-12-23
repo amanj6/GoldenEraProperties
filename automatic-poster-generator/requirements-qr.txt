@@ -1,0 +1,18 @@
+# The QR reader for developer deals with an advert permit (off by default). Install it with this file only:
+#   python -m pip install --only-binary=:all: --no-deps --require-hashes -r requirements-qr.txt
+# It needs Python 3.11 or newer, on 64-bit Windows (Intel/AMD) or a Mac. Kept apart from requirements.txt so that
+# the normal setup, which also accepts Python 3.10, is unchanged. Without it, permit adverts wait; the rest works.
+# Fingerprints: https://pypi.org/project/zxing-cpp/3.2.2/#files (read 23 Dec 2026), in this order:
+#   zxing_cpp-3.2.2-cp311-cp311-macosx_10_15_x86_64.whl
+#   zxing_cpp-3.2.2-cp311-cp311-macosx_11_0_arm64.whl
+#   zxing_cpp-3.2.2-cp311-cp311-win_amd64.whl
+#   zxing_cpp-3.2.2-cp312-abi3-macosx_10_13_x86_64.whl
+#   zxing_cpp-3.2.2-cp312-abi3-macosx_11_0_arm64.whl
+#   zxing_cpp-3.2.2-cp312-abi3-win_amd64.whl
+zxing-cpp==3.2.2 \
+    --hash=sha256:c1af0751d3dd74d1a62da0801c876dea24b1bbbb990ba316b4fa68e57cc820db \
+    --hash=sha256:0900cf96c74979ca1359a9a704740a39c6a49955ffc36ea46eb42c69cd6716ec \
+    --hash=sha256:c805d3bf81a90e5be6f1c22712758480801e55dd9c9c7e952f99ccd9a1201c6a \
+    --hash=sha256:859637920334e347881d562dee33ae3737362e0623de71c1209f6e41acce372e \
+    --hash=sha256:b78c9609f4ec3caeda0fd8d1ebe426915092b1918fc120a8b772f2033238006c \
+    --hash=sha256:54788ed1f06d6f9aedbd2bc43c3b1d49aba368248c02e3b769b4281e7b1def37

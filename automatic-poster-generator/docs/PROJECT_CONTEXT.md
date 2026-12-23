@@ -21,21 +21,20 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   [PR #16](https://github.com/amanj6/GoldenEraProperties/pull/16), merged into `main` at `ab7b4ce` on 22 Dec 2026.
 - **Milestone 2A, Stage 1a (offline foundation for reading a flyer, off by default) is merged:**
   [PR #17](https://github.com/amanj6/GoldenEraProperties/pull/17), squash-merged into `main` at `df8d144` on 22 Dec 2026.
-- **Milestone 2A, OpenAI flyer reading, offline half: built and accepted by the independent review (23 Dec 2026)**, including the
-  corrections to private files, recovery of saved answers and cost settlement. It is on `poster-2a-openai-offline` (from
-  `df8d144`) in a draft PR, not merged. Only stand-ins answered in
-tests. **The delivered app still cannot read a flyer:** live work is refused in code, and the amounts for flyers are
-  separately marked unapproved (`READING_APPROVED = False`).
-  Building clean adverts, 2B or 2C and a live reading are not authorised. All 2A switches stay off for daily use.
-- **Milestone 2B planning is accepted in principle (23 Dec 2026)**, subject to technical compatibility and the outstanding
-  compliance requirements. Nothing of it is built, and building or installing anything needs its own authorisation.
+- **Milestone 2A, OpenAI flyer reading, offline half (off by default, live refused) is merged:**
+  [PR #18](https://github.com/amanj6/GoldenEraProperties/pull/18), squash-merged into `main` at `447f446` on 23 Dec 2026.
+  **The delivered app still cannot read a flyer:** live work is refused in code, and the amounts for flyers are separately
+  marked unapproved (`READING_APPROVED = False`). A live reading is not authorised.
+- **Milestone 2B (our own advert permits, their QR code and the clean advert; off by default) is built offline on
+  `poster-2b-permits`** (from `447f446`). The independent review accepted it, the real QR reader included, on 23 Dec 2026, and the owner
+  authorised its commit and a draft PR. It is not merged. It cannot be used for public adverts yet: see the release gates in section 9. All 2A and 2B switches stay off for daily use.
 - **Milestone 2C planning (hybrid AI creative design) is accepted in principle (23 Dec 2026).** Nothing of it is built;
   implementation and any live expenditure each still need separate approval.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the owner's review of the draft PR, then separate decisions on merging the OpenAI
-  increment, (a) the family trial, (b) any further milestone, 2B and 2C included, (c) resuming the private 1A B2 experiment
-  (paused), (d) any live spend.
+- **Next permission needed:** the independent review of the 2B draft PR, then separate decisions on (a) its merge,
+  (b) installing the tested QR reader package on the Dell, (c) the family trial, (d) 2C, (e) resuming the private 1A B2
+  experiment (paused), (f) any live spend.
 
 ## 2. Original product vision
 
@@ -110,7 +109,8 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 1B marketing safeguards ([PR #15](https://github.com/amanj6/GoldenEraProperties/pull/15), from `fea9480`) | One server rule for approval, Today, retries, reuse and every hand-over, bound to the exact content; missing permit QR picture blocks approval; caption copy rechecked when pressed; no-risk promises blocked; specific claims compared with real material; offer expiry on the Dubai clock with renewal from current terms; Today counts only reviewable posts. | Run 22 Dec 2026: unmodified base 511 passed; with 1B 614 passed; after the review corrections 669 passed; with the final contact corrections **751 tests, 0 failed** (240 new in `tests/test_1b_*.py`; 41 of 55 correction cases fail on `974b59d` and 68 of 79 contact cases on `1a8fec0`, all 3 caption preview cases on `e343c53`, the rest are controls; run as six parallel isolated processes). Browser checks at laptop and emulated phone width on synthetic data. Taps for five ordinary posts 12 → 12; for finishing and approving a held deal 15 → 14, including the new expiry question |
 | 2A first increment: single-flyer approval ([PR #16](https://github.com/amanj6/GoldenEraProperties/pull/16), merge `ab7b4ce`; off by default, `GEP_SINGLE_FLYER_DEALS=1`) | One screen compares, checks and approves a one-picture deal; four ticks, expiry, permit and a visible statement; app-only mark on post and flyer; doubts saved apart from approval; usual steps kept for older, ended, changed or switched-off deals. | Run 22 Dec 2026, switch off: full suite **820 passed, 0 failed, 0 skipped** (751 existing, unchanged, + 69 in `tests/test_2a_single_flyer.py`, which turn the switch on themselves). Browser checks at laptop and emulated phone width with the largest text, synthetic flyers: 9 presses for a clean deal, not counting two taps into the name fields, typing and choosing the file; downloaded picture, copied caption and `caption.txt` match (line ending aside). One independent correctness check of pasted code: one defect fixed, one possible dead end closed. Closeout probes then found two defects already in 1B, both fixed for older deals too: posts made from an unresolved deal, and an original swapped after its check. Zero provider traffic. External-review corrections (22 Dec): deleted posts and lost permit doubts; **855 tests** with 35 new, run offline on the final commit as parallel isolated parts (result in PR #16); both rechecked through the real screens |
 | 2A Stage 1a: offline flyer-reading foundation ([PR #17](https://github.com/amanj6/GoldenEraProperties/pull/17), squash `df8d144`; off by default, needs `GEP_FLYER_READING=1` as well) | Optional details (location, price, payment plan, offer, conditions) kept as printed; caption made from them; caption and details must agree. Provider-neutral request, strict answer check and covered, metadata-free picture (`app/flyer_reading.py`, `app/content/deal_facts.py`). One reading per upload, late answers discarded, what was noticed holds the deal until a person answers it. `READER` is None. | Run 22 Dec 2026: full suite after the review corrections, switches off, isolated parallel parts: **1,165 passed, 0 failed, 0 skipped** (the 855 existing, unchanged, + 310 in `tests/test_2a_facts.py` and `tests/test_2a_reading.py`; before the corrections 1,048); twelve corrected rules removed one at a time in throwaway copies were each noticed. Browser journeys on synthetic flyers at laptop width and emulated phone width with the largest text (26 px). Correctness and safety reviewers saw sanitised excerpts only; their confirmed findings were fixed with tests. Zero provider traffic, ledger untouched |
-| 2A OpenAI flyer reading, offline half (**draft PR, independently accepted, not merged**; off by default, live refused) | `app/flyer_openai.py`: count, then one reading, from the command window only; same picture file shown, counted and read; hash-only ledger record, private request and answer files, recovery that never sends, private-file deletion. Suggestions arrive on the normal deal screen. | Run 23 Dec 2026, switches off, isolated parallel parts: after the corrections **1,312 passed, 0 failed, 0 skipped** (1,165 existing, one expectation changed with the picture format, + 80 in `tests/test_2a_openai.py`, 29 in `tests/test_2a_private_files.py` and 38 in `tests/test_2a_recovery.py`); 30 rules broken one at a time in throwaway copies were each noticed. Command window and app run together on synthetic flyers, checked at laptop and emulated phone width with the largest text. Correctness and safety reviewers saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
+| 2A OpenAI flyer reading, offline half ([PR #18](https://github.com/amanj6/GoldenEraProperties/pull/18), squash `447f446`; off by default, live refused) | `app/flyer_openai.py`: count, then one reading, from the command window only; same picture file shown, counted and read; hash-only ledger record, private request and answer files, recovery that never sends, private-file deletion. Suggestions arrive on the normal deal screen. | Run 23 Dec 2026, switches off, isolated parallel parts: after the corrections **1,312 passed, 0 failed, 0 skipped** (1,165 existing, one expectation changed with the picture format, + 80 in `tests/test_2a_openai.py`, 29 in `tests/test_2a_private_files.py` and 38 in `tests/test_2a_recovery.py`); 30 rules broken one at a time in throwaway copies were each noticed. Command window and app run together on synthetic flyers, checked at laptop and emulated phone width with the largest text. Correctness and safety reviewers saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
+| 2B own permits, QR code, clean advert (**accepted by the independent review; draft PR from `poster-2b-permits`, not merged**; off by default, needs `GEP_SINGLE_FLYER_DEALS=1` and `GEP_DEAL_PERMITS=1`) | `app/permits.py` (saved permits, the three choices, the one rule), `app/permit_qr.py` (reading and drawing the code), a strip above the footer and one fixed clean design in `app/render/developer.py`, a permit page. The saved picture is read back before it counts as approved. | Run 23 Dec 2026, switches off, isolated parallel parts: **1,507 passed, 0 failed, 0 skipped** (the 1,312 existing, unchanged, + 118 in `tests/test_2b_permits.py` with a stand-in QR reader and 77 in `tests/test_2b_real_reader.py` with the real one); 42 + 24 safeguards broken one at a time in throwaway copies were each noticed. Browser journeys with a sample permit at laptop and emulated phone width with the largest text. macOS's own detectors read the drawn codes. One specialist saw sanitised pseudocode; its findings were fixed with tests. Zero provider traffic |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -155,6 +155,17 @@ portrait plus supported square formats. Code layout and environment variables: R
   leaving details out are fine; in one clause with a price, plan or offer only neutral words may stand. No language engine: the
   app's own caption is one press away.
 - **Golden Era obtains its own Trakheesi permits for developer deals (owner's decision, 23 Dec 2026).**
+- **A deal needs our own permit or a written exemption (2B):** asked again at approval and every hand-over, also after
+  switching off. A saved permit is only offered for the same project and developer, and a person confirms that it covers changed
+  names, flyer or details. Nothing is attached silently, and a missing code never means that none is needed.
+- **The permit strip and the clean advert's words are always made from the permit and the deal's details (2B):** a design that
+  says anything else is held. Too much text or letters the fonts lack are held, never shortened.
+- **The finished file is read back (2B, corrected):** in full size and in a smaller compressed copy alike, exactly one code, the issued one,
+  must be found; an exempt advert must show none in either. The issued code twice is refused too. Without a reader, nothing with this rule can be approved. Codes are never opened by the app.
+- **Samples can never be approved (2B):** demonstration mode takes only one fixed sample text, marks the picture SAMPLE — NOT FOR
+  POSTING, refuses the app's normal data folder, and stays unapprovable if opened normally later.
+- **Exemptions belong to one advert and its exact words (2B);** a copy needs its own.
+- **An extra post promoting a ruled deal's project is not made (2B):** it needs a permit of its own, which cannot be added there yet.
 - **The private 1A B2 experiment stays paused (23 Dec 2026)** and need not be finished first: only an actual unresolved pilot
   charge, an incompatible ledger or a spending freeze stops the new flyer pilot.
 - **A successful count is settled at zero by a person (23 Dec 2026):** OpenAI's Help Centre states that counting input tokens is
@@ -232,6 +243,22 @@ held until reworded. Places and dates are compared only when the details or the 
 A caption someone wrote stays theirs when a detail changes; a button makes it again from the details. Moving a deal to the usual
 steps ends its separate details. The one-reading record is in the main database, so restoring an old backup can forget it.
 Broker-heavy flyers are only held and corrected by hand (no clean advert). Not tested on the Dell or a real phone.
+
+**2B: conditions before any public advert.** (1) DLD's written answers: may Golden Era advertise under its own permit for each
+developer project; what one permit covers (channels, number of adverts, changed price or terms); is a payment plan a promotion or
+“facility”; the required size and place of the code; whether, when and how exemptions exist; whether posts must come down when a
+permit ends; and what to do with the developer's own permit code. (2) One genuine permit checked: its code, what it opens and its
+fields. (3) The QR reader package on the Dell: **`zxing-cpp` 3.2.2 was approved, installed and tested on the Mac
+only (23 Dec 2026).** The Dell's Python version is unknown and must be 3.11 or newer; the setup file still accepts 3.10, for which no ready-made
+reader exists. Pinned procedure: README section 1 and `requirements-qr.txt`, kept apart from `requirements.txt`. (4) A trial on the Dell and a real phone, with the owner's acceptance.
+
+**2B limitations:** only codes that the reader can decode are noticed (a very faint, damaged or patterned one can be missed in one or both sizes), and PDF417 and MaxiCode are not counted. the app cannot check a permit with DLD: numbers, dates and coverage are what a person typed and ticked, and a wrong
+tick passes. Code size (180–300 px), placement and strip wording are our own starting points, not a DLD rule. A site is only
+named; an address outside dubailand.gov.ae is allowed with a warning, because what genuine codes open is unconfirmed. Promotions are
+recognised by the offer field and short English word lists. Permit files are pictures, not PDFs. Deals finish on the laptop: the
+phone away mode cannot read codes. Classic developer posts made before the switch keep their old permit tick. An advert already
+posted is not taken down at the end date. The clean design is English only and has one layout. A demonstration cannot show the approved
+screen; tests cover it. Not tested on the Dell or a real phone.
 
 **2A OpenAI flyer reading limitations (offline only):** model name, prices, request fields, the counting address, `original` detail,
 picture size limits and cache settings come from public pages read for the plan and are **unverified by any request**. USD 0.0275 (count)
@@ -516,16 +543,26 @@ corrected (sections 8 and 9); the printed deadline must now also match the end d
 22 Dec 2026, last: the owner authorised merging PR #17 (`df8d144`) and building the offline half of the OpenAI flyer reading
 (sections 1, 7, 8 and 9). Two requirements recorded earlier are now built: a proven stop before sending does not use up the
 reading, and the picture shown, counted and read is one file. The private ledger, B2, keys and OpenAI were not touched.
-Before one genuine reading, each separately decided by the owner: (1) a check that no pilot charge is open, the ledger is compatible
+Before one genuine flyer reading (live use of 2A), each separately decided by the owner: (1) a check that no pilot charge is open, the ledger is compatible
 and spending is not frozen; (2) written approval of the two amounts, then `READING_APPROVED`; (3) the settlement of the count as
 decided in section 8; (4) which real flyer, the developer's permission to send it to an AI provider, and who inspected the exact picture (name, date,
 fingerprint); (5) both exact requests, count and reading, named separately in the reviewed approval list; (6) when the private files are
 deleted, and on which computer it runs; (7) a reviewed go-live change of `LIVE_AUTHORISED` and `PILOT_MANIFEST`.
 23 Dec 2026: the independent review found that private files were first created readable by others and that a failed permission change was ignored.
 Corrected with tests first and confirmed by the review, which then found that recovery still accepted a saved answer that others could
-read or that had been replaced by a link. That is corrected too, on both recovery routes. The independent review
-accepted the whole increment, and the owner authorised its commit and a draft PR. Next decision for the owner: whether to merge it, and
-the family trial. Every milestone, 2B and 2C included, remains a separate decision.
+read or that had been replaced by a link. That is corrected too, on both recovery routes. The review
+accepted the increment and it was merged as PR #18 (`447f446`); its suite was reported as 1,312 passed.
+
+23 Dec 2026, later: the owner authorised building Milestone 2B offline, without a commit, install or spend (sections 1, 7, 8
+and 9). An independent check of the approval rule led to five gaps, each reproduced and closed: an exemption outlived changed words,
+a permit outlived a changed caption when the deal had no typed details,
+an ended permit hid a missing promotion, a post could be recorded for a day before its permit began, and one genuinely posted before its
+permit was stopped could not be recorded. The independent review then found that an unwanted code seen only in the smaller copy, and the
+issued code shown twice, were accepted; corrected with tests first (section 8). That correction was accepted. The owner then
+authorised `zxing-cpp` 3.2.2 on the Mac: its first real run showed that our adapter cut the issued code one pixel too wide and too tall; corrected
+with tests first, in `tests/test_2b_real_reader.py`, which uses the real package only. The independent review
+accepted that as well; the owner authorised one commit and a draft PR. Next: the independent review of the PR. Every milestone, 2C included,
+remains a separate decision.
 Sessions in this folder are read-only unless the owner says otherwise.
 
 References: [USER_GUIDE](../USER_GUIDE.md) · [README](../README.md) ·
