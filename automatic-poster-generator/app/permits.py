@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 
-from . import config, db, permit_qr, storage
+from . import config, creative, db, permit_qr, storage
 from .content import deal_facts, offers
 
 SAMPLE = "This uses a sample permit, for demonstration only. It can never be approved or posted."
@@ -274,11 +274,12 @@ def composed(comp: dict, d: dict | None) -> dict:
     """The design with its permit strip and, for the clean advert, exactly the deal's own names and details."""
     if not ruled(d) or comp.get("layout") != "developer" or comp.get("slides"):
         return comp
-    out = {k: v for k, v in comp.items() if k not in ("permit", "style", "picture", "text")}
+    out = {k: v for k, v in comp.items() if k not in ("permit", "style", "picture", "text", "design")}
     if comp.get("style") == "clean" and (d.get("route") or "direct") == "direct":
         facts = d.get("facts") or {}
         out |= {"style": "clean", "format": "portrait", "picture": comp.get("picture") or None,
                 "text": {"project": d.get("project") or "", "developer": d.get("developer") or ""} | {k: facts[k] for k in deal_facts.FIELDS if facts.get(k)}}
+        out |= {"design": comp["design"]} if comp.get("design") else {}
     s = strip(d)
     return out | ({"permit": s} if s else {})
 
@@ -327,7 +328,7 @@ def hold(p: dict, d: dict | None, words: str, ended_ok: bool = False) -> tuple[s
         return "permit", AGAIN
     if p.get("status") == "draft" and not _files_ok(files):
         return "permit", FILES
-    if comp != composed(comp, d) or not picture_ok(comp.get("picture")):
+    if comp != composed(comp, d) or not picture_ok(comp.get("picture")) or not creative.design_ok(comp.get("design")):
         return "permit", "The design does not match the deal’s details. Open the deal and save it again."
     return None
 

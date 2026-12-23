@@ -239,6 +239,9 @@ const routes = [
   [/^#\/developer\/(\w+)$/, viewDeveloper],
   [/^#\/deal\/(\w+)$/, viewDeal],
   [/^#\/permit\/(\w+)$/, viewPermit],
+  [/^#\/design\/(\w+)$/, viewDesigns],
+  [/^#\/artwork$/, viewArtwork],
+  [/^#\/clean\/(\w+)$/, viewCleanup],
   [/^#\/week$/, viewWeek],
   [/^#\/replies$/, viewReplies],
   [/^#\/settings$/, viewSettings],
@@ -260,9 +263,9 @@ let leaveGuard = null;
 })();
 
 function markTab(hash) {
-  const tab = /^#\/(developer|deal\/|permit\/)/.test(hash) ? 'developer'
-    : /^#\/(posts|post\/|week|finish\/)/.test(hash) ? 'posts'
-      : /^#\/(more|settings|help|family|enquiry|replies|trust|news|property|swipe|suggest|edit|check|pair|welcome|home)/.test(hash) ? 'more' : 'today';
+  const tab = /^#\/(developer|deal\/|permit\/|clean\/)/.test(hash) ? 'developer'
+    : /^#\/(posts|post\/|week|finish\/|design\/)/.test(hash) ? 'posts'
+      : /^#\/(more|settings|help|family|artwork|enquiry|replies|trust|news|property|swipe|suggest|edit|check|pair|welcome|home)/.test(hash) ? 'more' : 'today';
   document.querySelectorAll('.tabbar a').forEach((a) => {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -1190,6 +1193,7 @@ async function viewPost(id) {
           : (p.ready_note || held || gone ? null : h('p', { class: 'small post-main-actions' }, 'Download becomes available after “Check before posting”.')),
         h('div', { class: 'row' },
           h('a', { class: ready ? 'btn small' : (held ? 'btn' : 'btn primary'), href: editHref }, '✏️ Edit'),
+          S.status.designs && !isDev && p.status !== 'posted' && !gone && !(p.composition || {}).slides ? h('a', { class: 'btn', href: '#/design/' + id }, '🎨 Other designs') : null,
           canCheck ? h('a', { class: 'btn gold', href: '#/check/' + id }, '✓ Check before posting') : null,
           ready || readyHeld(p) || held || gone ? null : copyCaptionBtn(p, '📋 Copy draft caption', 'btn', true)),
         h('h2', {}, 'Caption'),
@@ -1276,7 +1280,7 @@ async function viewDeveloper(postId) {
       if (D.cut) { ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, D.cut * H, W, H - D.cut * H); ctx.fillStyle = '#fff'; ctx.fillText('This strip will be cut off', 10, D.cut * H + 22); }
       list.replaceChildren(...D.patches.map((p, i) => {
         const sel = h('select', { 'aria-label': 'How to cover box ' + (i + 1) },
-          [['smooth', 'Smooth fill (blends edges)'], ['solid', 'Flat colour (matched)'], ['gradient', 'Two-colour gradient'], ['colour', 'Pick a colour']].map(([v, n]) => h('option', { value: v, selected: (p.mode || 'smooth') === v || null }, n)));
+          [...(p.mode === 'clean' ? [['clean', 'Cleaned area (compared)']] : []), ['smooth', 'Smooth fill (blends edges)'], ['solid', 'Flat colour (matched)'], ['gradient', 'Two-colour gradient'], ['colour', 'Pick a colour']].map(([v, n]) => h('option', { value: v, selected: (p.mode || 'smooth') === v || null }, n)));
         const col = h('input', { type: 'color', value: p.color || '#1c2f4f', 'aria-label': 'Colour', style: { width: '64px', minHeight: '44px', display: (p.mode === 'colour') ? '' : 'none' } });
         sel.onchange = () => { p.mode = sel.value; col.style.display = p.mode === 'colour' ? '' : 'none'; };
         col.oninput = () => { p.color = col.value; };
@@ -1316,7 +1320,7 @@ async function viewDeveloper(postId) {
   }
 
   function devComp() {
-    const kept = Object.fromEntries(['style', 'picture', 'text', 'permit'].filter((k) => D.post && D.post.composition[k]).map((k) => [k, D.post.composition[k]]));      // the app writes these
+    const kept = Object.fromEntries(['style', 'picture', 'text', 'permit', 'design'].filter((k) => D.post && D.post.composition[k]).map((k) => [k, D.post.composition[k]]));      // the app writes these
     return { ...kept, layout: 'developer', source_asset: D.asset.id, patches: D.patches, cut_bottom: D.cut, format: D.format, palette: D.palette,
       logo_mode: 'bar', padding_style: 'blur', show_footer: true, contact: (D.post && D.post.composition.contact) || {}, qr: (D.post && D.post.composition.qr) || {} };
   }
@@ -1611,7 +1615,7 @@ async function viewDealCheck(pid, at) {
         h('p', { class: 'deal-statement' }, 'By approving, you confirm that you have read every word of the advert and caption, and that our logo and contact details are correct: ',
           h('strong', {}, [c.phone, c.email, c.website].filter(Boolean).join(' · ')), c.whatsapp ? [' and, in the caption, WhatsApp ', h('strong', {}, '+' + c.whatsapp)] : null, '.'),
         out, h('div', { class: 'review-actions' }, approve, later),
-        h('p', { class: 'small' }, h('a', { href: '#/developer/' + pid }, 'Cover or crop part of the flyer')), removeDeal)));
+        h('p', { class: 'small' }, h('a', { href: '#/developer/' + pid }, 'Cover or crop part of the flyer'), v.design && v.design.creative && v.design.style !== 'clean' ? [' · ', h('a', { href: '#/clean/' + pid }, 'Clean a patterned area')] : null), removeDeal)));
   [...ticks, permit, offer.el].forEach((el) => el.addEventListener('change', () => out.replaceChildren()));   // an answered message goes away
   if (at === 'caption') final.previousElementSibling.scrollIntoView();
 }
@@ -1652,15 +1656,16 @@ function designCard(v, pid, before, failed, reload) {
   const d = v.design;
   if (!d) return null;
   const clean = d.style === 'clean';
-  const set = async (style, picture) => {
-    try { const version = await before(); await POST(`/api/deals/${pid}/design`, { version, style, picture }); await reload(style === 'clean' ? 'This is the clean advert. Compare it with the original.' : 'This is the flyer in our frame.'); }
+  const set = async (style, picture, more) => {
+    try { const version = await before(); await POST(`/api/deals/${pid}/design`, { version, style, picture, ...more }); await reload(style === 'clean' ? `This is ${d.creative ? 'our own' : 'the clean'} advert. Compare it with the original.` : 'This is the flyer in our frame.'); }
     catch (e) { failed(e); }
   };
   const own = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', class: 'sr', id: 'clean-picture', tabindex: '-1', onchange: async () => {
     if (!own.files[0]) return;
     const fd = new FormData(); fd.append('file', own.files[0]); fd.append('kind', 'background'); fd.append('permission', 'true');
-    try { const a = await UPLOAD('/api/assets', fd); await set('clean', { asset_id: a.id }); } catch (e) { failed(e); }
+    try { const a = await UPLOAD('/api/assets', fd); await set('clean', { asset_id: a.id }, d.design ? { design: d.design, palette: d.palette } : {}); } catch (e) { failed(e); }
   } });
+  if (d.creative) return creativeCard(v, pid, before, set, own, failed);
   if (!clean) {
     return h('div', { class: 'card design-card' }, d.why ? h('p', {}, h('strong', {}, 'We suggest the clean advert. '), d.why)
       : h('p', { class: 'small' }, 'The clean advert shows only the names and details below, in our own design.'),
@@ -1672,6 +1677,163 @@ function designCard(v, pid, before, failed, reload) {
       d.picture ? h('button', { type: 'button', class: 'btn small', onclick: () => set('clean', null) }, 'No picture') : null,
       h('button', { type: 'button', class: 'btn small', onclick: () => set('flyer', null) }, 'Go back to the flyer')),
     h('p', { class: 'small' }, 'Use only a genuine picture of this project that we may share.'));
+}
+
+// ---- more designs, artwork and marked-area clean-up (Milestone 2C, off by default; the rules are in app/creative.py)
+// Nothing on these pages can ask an AI service for anything. They only show and choose what is on the laptop.
+function designTiles(designs, use) {
+  return h('div', { class: 'design-grid' }, designs.map((o, i) => h('button', { type: 'button', class: 'design-tile', onclick: (e) => { e.currentTarget.disabled = true; use(o); } },
+    h('img', { src: o.image, alt: `Design ${i + 1}: ${o.name}` }), h('strong', {}, 'Use this one'), h('span', { class: 'small' }, o.name),
+    o.scene ? h('span', { class: 'badge warn' }, 'Illustrative image') : null, o.stand_in ? h('span', { class: 'badge warn' }, 'Stand-in, not for posting') : null,
+    o.by !== 'app' ? h('span', { class: 'small' }, o.by) : null)));
+}
+
+// The deal's design, chosen by the app. One press uses it; nobody has to pick a method.
+function creativeCard(v, pid, before, set, own, failed) {
+  const d = v.design, clean = d.style === 'clean';
+  const load = async () => { await before(); return (await GET(`/api/deals/${pid}/designs`)).designs; };
+  const use = (o) => { closeModal(); return set('clean', o.picture, { design: o.design, palette: o.palette }); };
+  const best = async (e) => { const b = e.currentTarget; b.disabled = true; try { const list = await load(); if (!list.length) throw new Error('No design has room for every detail. Keep the developer’s flyer.'); await use(list[0]); } catch (x) { b.disabled = false; failed(x); } };
+  const more = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const list = await load();
+      openModal(h('div', { class: 'row' }, h('h2', { id: 'modalTitle', style: { flex: 1 } }, 'Our designs'), h('button', { class: 'btn', onclick: closeModal }, 'Close')),
+        list.length ? h('p', {}, 'The details are the same on each one. Press the one you like.') : h('p', { class: 'notice warn' }, 'No design has room for every detail. Keep the developer’s flyer.'), designTiles(list, use));
+    } catch (x) { failed(x); }
+    b.disabled = false;
+  };
+  const see = h('button', { type: 'button', class: 'btn small', onclick: more }, clean ? 'Other designs' : 'See our own designs');
+  if (!clean) {
+    return h('div', { class: 'card design-card' }, d.method === 'rebuild' ? h('p', {}, h('strong', {}, 'We suggest our own advert. '), d.why)
+      : d.method === 'hold' ? h('p', { class: 'notice warn' }, d.why) : h('p', {}, h('strong', {}, 'We suggest keeping this flyer. '), d.why),
+    h('div', { class: 'row' }, d.method === 'rebuild' ? h('button', { type: 'button', class: 'btn primary', onclick: best }, 'Make our own advert') : null, v.project && v.developer ? see : null));
+  }
+  const keep = d.design ? { design: d.design, palette: d.palette } : {};
+  return h('div', { class: 'card design-card' }, h('strong', {}, 'Our own advert'), h('p', { class: 'small' }, 'Every word comes from the details on this page. Something missing? Add it there.'),
+    h('div', { class: 'row' }, see, h('button', { type: 'button', class: 'btn small', onclick: () => pickPart(v.asset_id, (box) => set('clean', box, keep)) }, 'Picture from the flyer'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => own.click() }, 'Add a real picture'), own,
+      d.picture ? h('button', { type: 'button', class: 'btn small', onclick: () => set('clean', null, keep) }, 'No picture') : null,
+      h('button', { type: 'button', class: 'btn small', onclick: () => set('flyer', null) }, 'Go back to the flyer')),
+    h('p', { class: 'small' }, 'Use only a genuine picture of this project that we may share.'));
+}
+
+const isDevPost = (p) => p.developer || p.kind === 'developer' || (p.composition || {}).layout === 'developer';
+
+async function viewDesigns(id) {
+  const r = await GET(`/api/posts/${id}/designs`);
+  const out = h('div', { 'aria-live': 'polite' });
+  const use = async (o) => {
+    try { await POST(`/api/posts/${id}/design`, { version: r.version, layout: o.layout, palette: o.palette, background: o.background }); toast('New design saved ✓'); location.hash = '#/post/' + id; }
+    catch (e) { out.replaceChildren(errorBox(e)); out.scrollIntoView({ block: 'center' }); }
+  };
+  setView(backLink('#/post/' + id, 'Back to the post'), h('h1', {}, 'Other designs'),
+    h('p', { class: 'lead' }, 'The words stay the same. Press the design you like, then check the post as usual.'), out,
+    r.designs.length ? designTiles(r.designs, use) : h('p', { class: 'notice info' }, 'No other design has room for all of these words.'));
+}
+
+async function viewArtwork() {
+  const r = await GET('/api/artwork');
+  const head = [backLink('#/family', 'Family tools'), h('h1', {}, 'Artwork for adverts')];
+  if (!r.on) { setView(...head, h('p', { class: 'notice info' }, 'The new designs are switched off at the moment.')); return; }
+  const card = (a) => {
+    const out = h('div', { 'aria-live': 'polite' });
+    const ticks = Object.entries(a.confirm).map(([k, t]) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: k }), h('span', {}, t)));
+    const send = async (use) => {
+      try { await POST('/api/artwork/waiting/' + a.key, { use, sha256: a.sha256, confirmed: ticks.map((t) => t.querySelector('input')).filter((i) => i.checked).map((i) => i.value) }); toast(use ? 'Added to the artwork ✓' : 'Not used. The picture was deleted.'); await viewArtwork(); }
+      catch (e) { out.replaceChildren(errorBox(e)); }
+    };
+    return h('div', { class: 'card art-card' }, h('img', { src: '/api/artwork/waiting/' + a.key, alt: a.label }),
+      h('div', {}, h('h3', {}, a.label), a.stand_in !== false ? h('p', { class: 'notice bad' }, h('strong', {}, 'Stand-in, not made by AI. '), 'For demonstration only. Adverts with it can never be approved. Ignore its “stand-in” label when you tick.') : null,
+        h('p', { class: 'small' }, a.role === 'scene' ? 'A made-up scene. Only for general posts, and always marked “Illustrative image”.' : 'Decoration behind the words. It can be used again for any advert.'),
+        ticks, out, h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => send(true) }, 'Use this artwork'), h('button', { class: 'btn', onclick: () => send(false) }, 'Do not use it'))));
+  };
+  setView(...head, h('p', {}, 'Accepted artwork is used again and again, for any advert. The app’s own patterns are always there as well.'),
+    h('h2', {}, `Waiting for you (${r.waiting.length})`), r.waiting.length ? r.waiting.map(card) : h('p', { class: 'empty' }, 'Nothing is waiting.'),
+    h('h2', {}, 'In use'), r.library.length ? h('div', { class: 'design-grid' }, r.library.map((a) => h('div', { class: 'design-tile' }, h('img', { src: `/api/assets/${a.id}/image?w=500`, alt: a.label }), h('strong', {}, a.label),
+      h('span', { class: 'small' }, a.role === 'scene' ? 'Illustrative scene' : 'Decoration', ' · accepted ' + fmtDate(a.accepted_at)), a.stand_in ? h('span', { class: 'badge warn' }, 'Stand-in, not for posting') : null,
+      a.withdrawn_at ? h('span', { class: 'badge' }, 'No longer used') : h('button', { class: 'btn small', onclick: async () => { if (confirm('Stop using this artwork? Unposted posts with it will need another design.')) { await POST(`/api/artwork/${a.id}/stop`, {}); await viewArtwork(); } } }, 'Stop using it')))) : h('p', { class: 'empty' }, 'None yet.'));
+}
+
+// Mark one decorative area and everything that must not be touched. The free cover comes first; nothing is sent from here.
+async function viewCleanup(pid) {
+  const v = await GET(`/api/deals/${pid}/cleanup`);
+  markTab('#/developer');
+  const out = h('div', { 'aria-live': 'polite' }), tried = h('div', { 'aria-live': 'polite' });
+  const fail = (e) => { out.replaceChildren(errorBox(e)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+  const pair = (a, b, t) => h('div', { class: 'compare' }, h('figure', {}, h('figcaption', {}, 'Original'), h('img', { src: a, alt: 'Original' })), h('figure', {}, h('figcaption', {}, t), h('img', { src: b, alt: t })));
+  const head = [backLink('#/deal/' + pid, 'Back to the deal'), h('h1', {}, 'Clean one area')];
+  if (v.result) {
+    const ticks = Object.entries(v.compared).map(([k, t]) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: k }), h('span', {}, t)));
+    const use = async () => {
+      try { await POST(`/api/deals/${pid}/cleanup/accept`, { version: v.version, sha256: v.result.sha256, confirmed: ticks.map((t) => t.querySelector('input')).filter((i) => i.checked).map((i) => i.value) }); sessionStorage.setItem('gep_flash', 'The cleaned area is on our advert. Compare the whole advert with the original.'); location.hash = '#/deal/' + pid; }
+      catch (e) { fail(e); }
+    };
+    setView(...head, v.result.stand_in ? h('p', { class: 'notice bad' }, h('strong', {}, 'Stand-in, not made by AI. '), 'For demonstration only. An advert with it can never be approved.') : null,
+      h('p', { class: 'lead' }, 'Compare the cleaned area with the original.'), pair(v.result.before, v.result.after, 'Cleaned'), h('details', { class: 'section' }, h('summary', {}, 'Look closer (stronger contrast)'), h('div', { class: 'inner' }, h('img', { src: v.result.strong, alt: 'The cleaned area with stronger contrast', style: { width: '100%' } }))), h('p', { class: 'small' }, 'Everything outside the marked area is exactly the original.'),
+      ticks, out, h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: use }, 'Use the cleaned area'), h('a', { class: 'btn', href: '#/deal/' + pid }, 'Do not use it')));
+    return;
+  }
+  if (v.request && !v.request.looked) {
+    const tick = h('input', { type: 'checkbox', value: 'private' });
+    const ok = async () => {
+      try { await POST(`/api/deals/${pid}/cleanup/looked`, { version: v.version, picture: v.request.picture, confirmed: tick.checked ? ['private'] : [] }); await viewCleanup(pid); } catch (e) { fail(e); }
+    };
+    setView(...head, h('p', { class: 'lead' }, 'Look at this picture. Only this would be sent. Grey parts are hidden.'), h('img', { src: v.request.image, alt: 'The exact picture that would be sent', class: 'request-pic' }),
+      h('p', { class: 'small' }, 'Something private on it? Cover it with “Cover or crop part of the flyer”, then come back here.'),
+      h('label', { class: 'check-line' }, tick, h('span', {}, v.look.private)), out,
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: ok }, 'Nothing private is on it'), h('a', { class: 'btn', href: '#/developer/' + pid }, 'Cover something'), h('a', { class: 'btn', href: '#/deal/' + pid }, 'Finish later')));
+    return;
+  }
+  const names = { area: 'Agent’s details to remove', ...Object.fromEntries(Object.entries(v.protected).map(([k, t]) => [k, 'Keep: ' + t])) };
+  const colours = { area: '#d62828', picture: '#1d6fd1', terms: '#1b7f4b', permit: '#7b3fb5' };
+  let kind = 'area', from = null, cur = null, area = null; const marks = [], none = new Set();
+  const im = new Image(); im.src = `/api/developer/${v.asset_id}/original?w=1400`;
+  const canvas = h('canvas', { 'aria-label': 'The flyer. Drag a box over the part named above.' });
+  const paint = () => {
+    if (!im.naturalWidth) return;
+    const W = Math.min(canvas.parentElement.clientWidth || 600, Math.round(innerHeight * 0.7 * im.naturalWidth / im.naturalHeight)); /* the whole flyer is in view */ canvas.width = W; canvas.height = Math.round(W * im.naturalHeight / im.naturalWidth);
+    const c = canvas.getContext('2d'); c.drawImage(im, 0, 0, canvas.width, canvas.height); c.lineWidth = 4;
+    [area && { ...area, kind: 'area' }, ...marks, cur && { ...cur, kind }].filter(Boolean).forEach((b) => { c.strokeStyle = colours[b.kind]; c.strokeRect(b.x * W, b.y * canvas.height, b.w * W, b.h * canvas.height); });
+  };
+  const at = (e) => { const r = canvas.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
+  const done = async () => {
+    if (!cur || cur.w < 0.01 || cur.h < 0.006) { cur = null; paint(); return; }
+    if (kind === 'area') {
+      area = cur;
+      try { const t = await POST(`/api/deals/${pid}/cleanup/try`, { area }); tried.replaceChildren(h('p', { class: t.good ? 'notice ok' : 'notice info' }, h('strong', {}, t.note), t.good ? ' Use the free plain cover: open “Cover or crop part of the flyer”.' : ''), pair(t.before, t.after, 'Free plain cover')); } catch (e) { fail(e); }
+    } else { marks.push({ ...cur, kind }); none.delete(kind); }
+    cur = null; draw();
+  };
+  canvas.addEventListener('pointerdown', (e) => { from = at(e); canvas.setPointerCapture(e.pointerId); e.preventDefault(); });
+  canvas.addEventListener('pointermove', (e) => { if (!from) return; const p = at(e); cur = { x: Math.min(from.x, p.x), y: Math.min(from.y, p.y), w: Math.abs(p.x - from.x), h: Math.abs(p.y - from.y) }; paint(); });
+  canvas.addEventListener('pointerup', () => { from = null; done(); });
+  const list = h('div', {});
+  const draw = () => {
+    list.replaceChildren(...Object.entries(names).map(([k, t]) => {
+      const n = k === 'area' ? (area ? 1 : 0) : marks.filter((m) => m.kind === k).length;
+      return h('div', { class: 'row mark-row' }, h('button', { type: 'button', class: 'chip', 'aria-pressed': String(kind === k), onclick: () => { kind = k; draw(); } }, h('i', { class: 'dot', style: { background: colours[k] } }), t, n ? ` (${n} marked)` : ''),
+        k === 'area' ? null : h('label', { class: 'none-line' }, h('input', { type: 'checkbox', checked: none.has(k) || null, onchange: (e) => { if (e.target.checked) { none.add(k); for (let i = marks.length - 1; i >= 0; i--) if (marks[i].kind === k) marks.splice(i, 1); } else none.delete(k); draw(); } }), ' The flyer has none'));
+    }));
+    paint();
+  };
+  const ticks = Object.entries(v.confirm).map(([k, t]) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: k }), h('span', {}, t)));
+  const lines = h('textarea', { rows: 3, id: 'clean-lines' });
+  const who = h('input', { type: 'text', id: 'clean-by', maxlength: '160' }), day = h('input', { type: 'date', id: 'clean-date', max: todayISO() }), ref = h('input', { type: 'text', id: 'clean-ref', maxlength: '160' });
+  const asked = h('div', {}, h('label', { class: 'field' }, 'Type every line written in the marked area', h('span', { class: 'hint' }, 'Only to check it. The app does not keep this.'), lines),
+    h('label', { class: 'field' }, 'Who at the developer gave permission?', who), h('label', { class: 'field' }, 'On which day?', day), h('label', { class: 'field' }, 'Where is it written?', h('span', { class: 'hint' }, 'For example: email from the developer'), ref));
+  const keep = async () => {
+    try {
+      await POST(`/api/deals/${pid}/cleanup/plan`, { version: v.version, lines: lines.value, permission: { by: who.value, date: day.value, reference: ref.value }, area, protected: marks, none: [...none], confirmed: ticks.map((t) => t.querySelector('input')).filter((i) => i.checked).map((i) => i.value) });
+      sessionStorage.setItem('gep_flash', 'The marks are saved.'); await viewCleanup(pid);
+    } catch (e) { fail(e); }
+  };
+  im.onload = paint;
+  setView(...head, v.plan ? h('p', { class: 'notice info' }, h('strong', {}, 'The marks are saved. '), 'AI clean-up is not available: it has not been approved. Until then use the plain cover, or our own advert.') : null, v.note ? h('p', { class: 'notice warn' }, v.note) : null,
+    h('p', { class: 'lead' }, 'Usually the free plain cover is enough. This page is for a patterned area where it looks patchy.'),
+    h('p', {}, '1. Choose what you are marking. 2. Drag a box on the flyer. Mark everything that must stay.'), list, h('div', { class: 'mark-area' }, canvas), tried,
+    asked, ticks, out, h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: keep }, 'Check and save the marks'), h('a', { class: 'btn', href: '#/deal/' + pid }, 'Cancel')));
+  draw(); setTimeout(paint, 30);
 }
 
 // The permit on the deal's own screen: settled (then one tick after scanning), or the way to settle it.
@@ -2825,6 +2987,7 @@ async function viewFamily() {
       tool('#/swipe', '🖐', 'Swipe posts library'),
       tool('#/news', '📰', 'Paste a news link'),
       tool('#/trust', '⭐', 'Clients & team (consent)'),
+      S.status.designs ? tool('#/artwork', '🎨', 'Artwork for adverts') : null,
       tool('#/developer', '🏢', 'Developer deals')),
     h('h2', {}, 'Leads and replies'),
     h('div', { class: 'tools' },
@@ -2889,6 +3052,12 @@ async function viewFinish(pid) {
     setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), h('div', { class: 'notice warn', role: 'status' }, p.hold.parent),
       p.hold.deal ? h('p', {}, h('a', { class: 'btn primary big-btn', href: '#/deal/' + p.hold.deal }, 'Open that deal →')) : null,
       h('p', {}, h('a', { class: 'btn', href: '#/post/' + pid }, 'Go to this post')));
+    return;
+  }
+  if (p.hold.code.startsWith('art') && !isDevPost(p)) {      // only the picture is wrong: straight to the designs
+    setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), h('div', { class: 'notice warn', role: 'status' }, p.hold.reason),
+      h('div', { class: 'row' }, S.status.designs && !(p.composition || {}).slides ? h('a', { class: 'btn primary big-btn', href: '#/design/' + pid }, 'Choose another design →') : null,
+        h('a', { class: S.status.designs ? 'btn' : 'btn primary big-btn', href: '#/edit/' + pid }, 'Change the picture in the editor')));
     return;
   }
   if (p.hold.code.startsWith('permit')) {      // the permit comes first; the other checks follow

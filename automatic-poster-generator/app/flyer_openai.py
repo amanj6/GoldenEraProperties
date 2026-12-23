@@ -35,7 +35,7 @@ from .providers import openai_api
 
 MODEL = "gpt-6.1-terra"
 READ, COUNT = "/v1/responses", "/v1/responses/input_tokens"
-ENDPOINT = {"read": READ, "count": COUNT}
+ENDPOINT = {"read": READ, "count": COUNT, "clean": ai_jobs.EDIT}
 SHARED = ("model", "instructions", "input", "reasoning", "text")       # what counting accepts, so what must be identical
 LABEL = "Suggested by AI"
 PRIVATE_STORAGE = os.name == "posix"      # the first pilot is for the Mac only; Windows has no such permissions
@@ -78,7 +78,7 @@ def folder():
 
 
 def _refuse(what: str) -> BudgetRefused:
-    return BudgetRefused("not_private", f"The {what} for flyer files could not be kept private on this computer.")
+    return BudgetRefused("not_private", f"The {what} for private files could not be kept private on this computer.")
 
 
 def _own(fd: int, kind, mode: int) -> bool:
@@ -156,6 +156,20 @@ def private_read(path) -> bytes | None:
                 return f.read()
         except OSError as e:
             raise _refuse("file") from e
+
+
+def private_delete(path) -> bool:
+    """Remove this file, or the link in its place, from its own private folder. True when something was there."""
+    if PRIVATE_STORAGE and not os.path.lexists(path.parent):
+        return False
+    with _private_folder(path.parent) as folder_fd:
+        try:
+            os.unlink(path.name, dir_fd=folder_fd)
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            raise _refuse("file") from e
+    return True
 
 
 def answer_file(job_id: str):

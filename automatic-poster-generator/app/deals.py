@@ -26,9 +26,10 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from . import config, db, flyer_reading, permit_qr, permits, posts, storage, today
+from . import config, creative, creative_box, db, flyer_reading, permit_qr, permits, posts, storage, today
 from .content import checks, claims, deal_facts, offers
 from .render import developer, engine
+from .render.palettes import PALETTES
 
 HASHTAGS = ["#DubaiProperty", "#GoldenEraProperties"]      # nothing about the deal itself (e.g. off-plan) is assumed
 TITLE = "Developer deal"
@@ -540,7 +541,32 @@ def _design_view(p: dict, d: dict, info: dict) -> dict | None:
         why = "The flyer’s small print may be hard to read on a phone."
     ready = bool(facts.get("price") or facts.get("plan") or facts.get("offer") or facts.get("location"))
     return {"style": comp.get("style") or "flyer", "picture": comp.get("picture"), "recommend": "clean" if why and ready else "flyer",
-            "why": why if ready else None, "ready": ready}
+            "why": why if ready else None, "ready": ready} | (_advice(p, d) if creative.for_deals() else {})
+
+
+def _advice(p: dict, d: dict) -> dict:
+    """The app's own choice between keeping the flyer and making our own advert (Milestone 2C)."""
+    r = creative.recommend(p, d)
+    return {"creative": True, "method": r["method"], "why": r["why"], "recommend": {"rebuild": "clean"}.get(r["method"], "flyer"),
+            "design": p["composition"].get("design"), "palette": p["composition"].get("palette")}
+
+
+def designs(pid: str) -> dict:
+    """The ready-made designs for this deal, drawn on this computer. Looking changes nothing and costs nothing."""
+    if not creative.for_deals():
+        raise DealError("The new designs are switched off at the moment. The deal is kept safely.")
+    p, d = _deal(pid)
+    if not (d.get("project") and d.get("developer")):
+        raise DealError(posts.DEAL_NAMES)
+    if posts.deal_route(p) != "direct" or p["status"] == "posted":
+        raise DealError("This design cannot be used for this deal.")
+    out = [{**o, "image": "data:image/jpeg;base64," + base64.b64encode(o["image"]).decode()} for o in creative.options(p, d, db.get_settings(), _suggested(d, p))]
+    return {"version": p["version"], "designs": out, "advice": creative.recommend(p, d)}
+
+
+def _suggested(d: dict, p: dict) -> list[dict]:
+    comp = p["composition"]
+    return creative_box.recipes_for(creative.shape_of(d, comp.get("picture") if comp.get("style") == "clean" else None))
 
 
 def _change(pid: str, body: dict, make) -> dict:
@@ -592,8 +618,15 @@ def set_design(pid: str, body: dict) -> dict:
             raise DealError("That picture cannot be used. Choose a part of the flyer, or add a genuine picture of the project.")
         if style == "clean" and not (d.get("project") and d.get("developer")):
             raise DealError(posts.DEAL_NAMES)
-        comp = {k: v for k, v in p["composition"].items() if k not in ("style", "picture", "text")}
-        return _write(p, d, composition=comp | ({"style": "clean", "picture": pic} if style == "clean" else {}))
+        design, palette = body.get("design"), body.get("palette")
+        if design is not None or palette is not None:
+            if not creative.for_deals():
+                raise DealError("The new designs are switched off at the moment. The deal is kept safely.")
+            if style != "clean" or design is None or not creative.design_ok(design) or palette not in PALETTES:
+                raise DealError("That design is not one the app knows. Choose one of the designs shown.")
+        comp = {k: v for k, v in p["composition"].items() if k not in ("style", "picture", "text", "design")}
+        new = {"style": "clean", "picture": pic} | ({"design": design, "palette": palette} if design else {}) if style == "clean" else {}
+        return _write(p, d, composition=comp | new)
     return _change(pid, body, make)
 
 

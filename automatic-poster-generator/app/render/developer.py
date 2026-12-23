@@ -87,6 +87,12 @@ def apply_patches(src: Image.Image, patches: list[dict]) -> Image.Image:
         x0, y0, x1, y1 = _rect_px(p, im.size)
         mode = p.get("mode", "smooth")
         d = ImageDraw.Draw(im)
+        if mode == "clean":                       # an area cleaned and compared before; its rule is creative.hold
+            new = storage.load_asset_image(p.get("asset_id") or "")
+            if new is not None and new.size == (x1 - x0, y1 - y0):
+                im.paste(new.convert("RGB"), (x0, y0))
+                continue
+            mode = "smooth"
         if mode == "colour" and p.get("color"):
             d.rectangle([x0, y0, x1, y1], fill=hex_rgb(p["color"]))
             continue
@@ -195,11 +201,11 @@ def _permit_strip(ctx: engine.Ctx, y0: int, height: int, card: Image.Image | Non
     ctx.boxes.append(("permit", (0, y0, ctx.W, y0 + height)))
 
 
-def _sample_band(ctx: engine.Ctx, top: int, bottom: int) -> None:
+def _sample_band(ctx: engine.Ctx, top: int, bottom: int, words: str = SAMPLE_WORDS) -> None:
     """A demonstration picture says so, large, right under the header and clear of the names and details."""
     mid = min(top + 80, (top + bottom) // 2)
     ImageDraw.Draw(ctx.canvas).rectangle([0, mid - 62, ctx.W, mid + 62], fill=(176, 22, 22))
-    engine.text_box(ctx, SAMPLE_WORDS, "sans_k", (20, mid - 52, ctx.W - 40, 104), max_size=74, min_size=40, color=(255, 255, 255),
+    engine.text_box(ctx, words, "sans_k", (20, mid - 52, ctx.W - 40, 104), max_size=74, min_size=30, color=(255, 255, 255),
                     align="center", valign="middle", max_lines=1, auto_contrast=False)
 
 
@@ -238,31 +244,37 @@ def _clean_picture(comp: dict) -> tuple[Image.Image | None, bool]:
     return src.crop((x, y, w, h)), False
 
 
+def _clean_lines(t: dict) -> list[tuple]:
+    return [(_clean_text(k, str(t[k])), f, hi, lo, col, gap) for k, f, hi, lo, col, gap in CLEAN_LINES if t.get(k)]
+
+
+def _fit_lines(lines: list[tuple], width: int, scale: float) -> tuple[int, list, bool]:
+    """(height, lines with their final size and height, does every word fit the width) at this scale."""
+    total, out, fits = 0, [], True
+    for text, fname, hi, lo, col, gap in lines:
+        f = engine.font(fname, max(lo, round(hi * scale)))
+        rows, lh = engine._wrap(text, f, width), int(sum(f.getmetrics()) * 1.04)
+        fits = fits and all(engine._width(r, f) <= width for r in rows)
+        out.append((text, fname, f.size, col, gap, lh * len(rows)))
+        total += gap + lh * len(rows)
+    return total, out, fits
+
+
 def _render_clean(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
     ctx = engine.Ctx(comp, settings, size)
     strip_h, card = _strip_plan(comp)
     bottom = ctx.H - ctx.footer_h - strip_h
     t = comp.get("text") or {}
-    lines = [(_clean_text(k, str(t[k])), f, hi, lo, col, gap) for k, f, hi, lo, col, gap in CLEAN_LINES if t.get(k)]
+    lines = _clean_lines(t)
     width, room = ctx.W - 2 * ctx.M, bottom - 150 - 2 * 28
     im, missing = _clean_picture(comp)
     if missing:
         ctx.warn("missing_source", "The picture could not be found. Please choose it again.")
 
-    def plan(scale: float) -> tuple[int, list, bool]:
-        total, out, fits = 0, [], True
-        for text, fname, hi, lo, col, gap in lines:
-            f = engine.font(fname, max(lo, round(hi * scale)))
-            rows, lh = engine._wrap(text, f, width), int(sum(f.getmetrics()) * 1.04)
-            fits = fits and all(engine._width(r, f) <= width for r in rows)
-            out.append((text, fname, f.size, col, gap, lh * len(rows)))
-            total += gap + lh * len(rows)
-        return total, out, fits
-
     # the words come first: they shrink a little, then the picture does; nothing is ever shortened or left out
     options = [(s / 100, ph) for s in range(100, 55, -5) for ph in ((400, 330, 260, 200) if im is not None else (0,))]
     for scale, pic_h in sorted(options, key=lambda o: -(o[0] * 1000 + o[1])):
-        total, out, fits = plan(scale)
+        total, out, fits = _fit_lines(lines, width, scale)
         if fits and total + (pic_h + 24 if pic_h else 0) <= room:
             break
     else:
@@ -292,11 +304,14 @@ def _render_clean(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
     if (comp.get("permit") or {}).get("sample"):
         _sample_band(ctx, 150, bottom)
     engine.draw_footer(ctx)
-    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size), "footer": engine.footer_info(ctx), "boxes": ctx.boxes, "qr": ctx.qrs} | ({"image_box": box} if box else {})
+    info = {"warnings": ctx.warnings, "min_text_px": ctx.min_px, "size": list(size), "footer": engine.footer_info(ctx), "boxes": ctx.boxes, "qr": ctx.qrs, "words": ctx.drawn_texts} | ({"image_box": box} if box else {})
     return ctx.canvas.convert("RGB"), info
 
 
 def render_developer(comp: dict, settings: dict, size=None):
+    if comp.get("style") == "clean" and comp.get("design"):
+        from . import deal_design
+        return deal_design.render(comp, settings, size or (1080, 1350))
     if comp.get("style") == "clean":
         return _render_clean(comp, settings, size or (1080, 1350))
     src = prepared_source(comp)

@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import backup, auth, config, db, deals, enquiries, listings, netinfo, permit_qr, permits, phone_assets, posts, storage, suggest, sync, today, trust
+from . import backup, auth, cleanup, config, creative, creative_box, db, deals, enquiries, listings, netinfo, permit_qr, permits, phone_assets, posts, storage, suggest, sync, today, trust
 from .content import claims, offers
 from .content import photos as photo_lib
 from .content.carousels import CAROUSELS, TOPIC_CAROUSELS, find as find_carousel
@@ -107,7 +107,7 @@ def status(request: Request):
             bbox = logo.getchannel("A").getbbox() or (0, 0, logo.width, logo.height)
             aspect = round((bbox[3] - bbox[1]) / max(1, bbox[2] - bbox[0]), 3)
         data.update({"settings": public_settings(), "logo": {"present": logo is not None, "uploaded": uploaded, "aspect": aspect},
-                     "ai": ai.status(db.get_settings())})
+                     "ai": ai.status(db.get_settings()), "designs": creative.on()})
     return data
 
 
@@ -341,6 +341,8 @@ async def upload_asset(file: UploadFile = File(...), kind: str = Form("backgroun
         im = storage.read_upload(data)
     except storage.UploadError as e:
         err(400, str(e))
+    if creative.is_library_file(data):
+        err(400, "This picture comes from the app’s own artwork, so it cannot be added as a genuine photo. Choose it from the artwork instead.")
     if max(im.size) > config.MAX_STORED_EDGE:
         im.thumbnail((config.MAX_STORED_EDGE, config.MAX_STORED_EDGE))
     a = storage.save_asset(im, kind, source=source or "Uploaded by user", license=license,
@@ -993,7 +995,7 @@ def _direct(fn, *a):
         return fn(*a)
     except KeyError:
         err(404, "That deal could not be found.")
-    except (deals.DealError, today.TodayError, posts.NotReady, storage.UploadError) as e:
+    except (deals.DealError, creative.CreativeError, today.TodayError, posts.NotReady, storage.UploadError) as e:
         err(400, str(e))
     except posts.Conflict as e:
         err(409, str(e))
@@ -1045,6 +1047,71 @@ def deal_permit(pid: str, body: dict = Body(...)):
 @app.post("/api/deals/{pid}/design")
 def deal_design(pid: str, body: dict = Body(...)):
     return _post_out(_direct(deals.set_design, pid, body))
+
+
+@app.get("/api/deals/{pid}/designs")
+def deal_designs(pid: str):
+    return _direct(deals.designs, pid)
+
+
+# --------------------------------------------------- designs and artwork (2C). Nothing here can send a request.
+
+@app.get("/api/posts/{pid}/designs")
+def post_designs(pid: str):
+    def make():
+        creative._need_on()
+        p = posts.get(pid)
+        if not p or p.get("deleted"):
+            raise KeyError(pid)
+        return {"version": p["version"], "designs": [
+            {**o, "image": "data:image/jpeg;base64," + base64.b64encode(o["image"]).decode()}
+            for o in creative.regular_options(p, db.get_settings(), creative_box.regular_recipes(creative.regular_shape(p)) if not creative.regular_ok(p) else ())]}
+    return _direct(make)
+
+
+@app.post("/api/posts/{pid}/design")
+def post_design(pid: str, body: dict = Body(...)):
+    return _post_out(_direct(creative.use_regular, pid, body))
+
+
+@app.get("/api/artwork")
+def artwork_list():
+    if not creative.on():
+        return {"on": False, "waiting": [], "library": []}
+    rows = db.query("SELECT * FROM assets WHERE kind IN (?,?) ORDER BY created_at DESC", (creative.ART, creative.SCENE))
+    return {"on": True, "waiting": creative_box.waiting(), "library": [creative.public(a) for a in rows]}
+
+
+@app.get("/api/artwork/waiting/{key}")
+def artwork_waiting(key: str):
+    return Response(_direct(creative_box.picture, key), media_type="image/png")
+
+
+@app.post("/api/artwork/waiting/{key}")
+def artwork_decide(key: str, body: dict = Body(...)):
+    a = _direct(creative_box.decide, key, body.get("use"), body.get("confirmed") or [], body.get("sha256"))
+    return {"artwork": creative.public(a) if a else None}
+
+
+@app.post("/api/artwork/{asset_id}/stop")
+def artwork_stop(asset_id: str):
+    _direct(creative.withdraw, asset_id)
+    return {"ok": True}
+
+
+@app.get("/api/deals/{pid}/cleanup")
+def cleanup_view(pid: str):
+    return _direct(cleanup.view, pid)
+
+
+@app.post("/api/deals/{pid}/cleanup/{step}")
+def cleanup_step(pid: str, step: str, body: dict = Body(...)):
+    if step == "try":
+        return _direct(cleanup.try_free, pid, body)
+    steps = {"plan": cleanup.save_plan, "looked": cleanup.looked, "accept": cleanup.accept}
+    if step not in steps:
+        err(404, "Not found")
+    return _post_out(_direct(steps[step], pid, body))
 
 
 @app.post("/api/permits/files/{kind}")

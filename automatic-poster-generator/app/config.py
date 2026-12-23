@@ -32,6 +32,9 @@ FLYER_READING = os.environ.get("GEP_FLYER_READING") == "1"
 DEAL_PERMITS = os.environ.get("GEP_DEAL_PERMITS") == "1"
 # Allows sample permits, for a demonstration in a separate data folder. Refused in the app's normal data folder.
 PERMIT_DEMO = os.environ.get("GEP_PERMIT_DEMO") == "1"
+# Milestone 2C: more advert designs, the artwork library and marked-area clean-up. For developer deals it needs both deal
+# switches above as well. It cannot switch on any AI or spending: the web app never sends a request.
+CREATIVE_DESIGN = os.environ.get("GEP_CREATIVE_DESIGN") == "1"
 
 
 def secrets_dir() -> Path:

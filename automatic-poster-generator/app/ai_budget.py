@@ -90,6 +90,9 @@ ESTIMATE_OUTPUT_TOKENS = 4_000           # typical scenario, for information onl
 # count is held all the same until a person settles it. While READING_APPROVED is False every live count or
 # reading is refused, whatever else is switched on. Change it only with the owner's written approval of the amounts.
 READING_APPROVED = False
+# Artwork, design suggestions and marked-area clean-up (2C). No model, amount or request format is approved for them, so
+# every live one is refused, whatever else is switched on. Only the offline stand-in answers.
+CREATIVE_APPROVED = False
 READING_TEXT_BYTES = 8_000               # instructions, schema and settings (a token is never shorter than a byte)
 READING_PATCHES = 4_000                  # 32 x 32 px squares of the one picture
 READING_INPUT = 22_000                   # input tokens allowed for; an assumption that only a count can test
