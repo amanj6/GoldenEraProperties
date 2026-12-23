@@ -9,12 +9,16 @@ without cropping, inside the chosen format with a Golden Era header and footer.
 from __future__ import annotations
 
 import statistics
+from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from .. import permit_qr, storage
+from .. import company, permit_qr, storage
 from . import engine
 from .palettes import hex_rgb
+
+
+HEADER = 150
 
 
 def flyer_comp(asset_id: str, **choices) -> dict:
@@ -134,6 +138,20 @@ def prepared_source(comp: dict) -> Image.Image | None:
     return im
 
 
+def _name_x(W: int) -> int:
+    logo = engine._logo_image()
+    lh = HEADER - 30
+    return int(W * 0.065) + (int(lh * logo.width / logo.height) + 28 if logo is not None else 178)
+
+
+def name_place(W: int, name: str) -> tuple:
+    """(font, size, x, y, width, height) of the registered company name in the header. The brand settings never change it."""
+    x = _name_x(W)
+    w = W - x - int(W * 0.065)
+    size = next((n for n in range(46, 25, -1) if engine.font("serif", n).getlength(name) <= w), 26)
+    return "serif", size, x, 20, w, 66
+
+
 def _compact_header(ctx: engine.Ctx, y0: int, height: int) -> None:
     d = ImageDraw.Draw(ctx.canvas)
     d.rectangle([0, y0, ctx.W, y0 + height], fill=ctx.c("bg"))
@@ -151,22 +169,34 @@ def _compact_header(ctx: engine.Ctx, y0: int, height: int) -> None:
         ctx.warn("logo_placeholder", "No logo uploaded yet: a placeholder is shown. Upload the logo in Settings.")
         x += 178
     s = ctx.settings
-    name = f'{s.get("wordmark_1", "GOLDEN ERA")} {s.get("wordmark_2", "PROPERTIES LLC")}'.strip()
-    engine.text_box(ctx, name, "serif", (x, y0 + 22, ctx.W - x - ctx.M, 54), max_size=46, min_size=26,
-                    color=ctx.c("ink"), max_lines=1, auto_contrast=False)
+    fname, size, x, y, w, h = name_place(ctx.W, company.LEGAL_NAME)
+    engine.text_box(ctx, company.LEGAL_NAME, fname, (x, y, w, h), max_size=size, min_size=size, color=ctx.c("ink"), max_lines=1, auto_contrast=False,
+                    valign="middle", line_h=1.0)
     engine.text_box(ctx, s.get("wordmark_3", "DUBAI"), "sans_b", (x, y0 + 80, ctx.W - x - ctx.M, 34), max_size=24,
                     min_size=20, color=ctx.gold_text, tracking=12, max_lines=1, auto_contrast=False)
 
 
 STRIP_PAD = 14
+STRIP_INK = (24, 32, 48)
 SAMPLE_WORDS = "SAMPLE — NOT FOR POSTING"
 
 
-def _strip_plan(comp: dict) -> tuple[int, Image.Image | None]:
-    """(height, QR card) of the permit strip above the footer. 0: this advert has none."""
+class StripRoom(NamedTuple):
+    height: int                       # 0: this advert has no strip
+    card: Image.Image | None          # the permit's QR code on white
+    places: list                      # one (font, size, x, y from the strip's top, width, height) for each line
+
+
+def _strip_words(s: dict) -> list[str]:
+    return ([f"Advert permit {s['number']}"] if s.get("number") else []) + list(s.get("lines") or [])
+
+
+def strip_rows(comp: dict, W: int = 1080) -> StripRoom:
+    """Room for every word of the permit strip above the footer: a long line gets two or more rows, never fewer words."""
     s = comp.get("permit") or {}
-    if not (s.get("number") or s.get("asset_id")):
-        return 0, None
+    words = _strip_words(s)
+    if not (words or s.get("asset_id")):
+        return StripRoom(0, None, [])
     card = None
     if s.get("asset_id"):
         try:
@@ -175,29 +205,38 @@ def _strip_plan(comp: dict) -> tuple[int, Image.Image | None]:
             im = None
         if im is not None:
             card = permit_qr.card(im, int(s["side"]), int(s.get("modules") or 0))
-    return max(card.height + 2 if card else 0, 84 + 44 * len(s.get("lines") or [])), card
+    M = int(W * 0.065)
+    w = W - 2 * M - (card.width + 20 if card is not None else 0)
+    fitted = []
+    for i, text in enumerate(words):
+        first = bool(s.get("number")) and i == 0
+        fname, big, low, h = ("sans_b", 36, 28, 56) if first else ("sans", 30, 25, 44)
+        size = next((n for n in range(big, low - 1, -1) if engine.font(fname, n).getlength(text) <= w), 26)
+        f = engine.font(fname, size)
+        fitted.append((fname, size, max(h, sum(f.getmetrics()) * len(engine._wrap(text, f, w)) + 8)))
+    total = 2 * STRIP_PAD + sum(h for *_, h in fitted)
+    height = max(card.height + 2 if card is not None else 0, total)
+    spare, y, places = (height - total) // max(1, len(fitted)), STRIP_PAD, []
+    for fname, size, h in fitted:
+        places.append((fname, size, M, y, w, h + spare))
+        y += h + spare
+    return StripRoom(height, card, places)
 
 
-def _permit_strip(ctx: engine.Ctx, y0: int, height: int, card: Image.Image | None) -> None:
+def _permit_strip(ctx: engine.Ctx, y0: int, room: StripRoom) -> None:
     """Our own permit: its number and details on the left, its code bottom right. It has its own white band, so it never
     lies over the flyer, the words or the contact footer."""
-    s = ctx.comp["permit"]
+    s, height, card = ctx.comp["permit"], room.height, room.card
     d = ImageDraw.Draw(ctx.canvas)
     d.rectangle([0, y0, ctx.W, y0 + height - 1], fill=(255, 255, 255))
-    right = ctx.W - ctx.M
     if card is not None:
-        x, y = right - card.width, y0 + (height - card.height) // 2
+        x, y = ctx.W - ctx.M - card.width, y0 + (height - card.height) // 2
         ctx.canvas.paste(card, (x, y))
         ctx.boxes.append(("qr:permit", (x, y, x + card.width, y + card.height)))
-        right = x - 20
     elif s.get("asset_id"):
         ctx.warn("qr_missing", "The permit QR image could not be found. Please add the permit again.")
-    lines, w = s.get("lines") or [], right - ctx.M
-    h = (height - 2 * STRIP_PAD) // (len(lines) + 1)
-    top = y0 + STRIP_PAD
-    for i, text in enumerate([f"Advert permit {s['number']}", *lines]):
-        engine.text_box(ctx, text, "sans" if i else "sans_b", (ctx.M, top + i * h, w, h), max_size=30 if i else 36, min_size=22,
-                        color=(24, 32, 48), valign="middle", auto_contrast=False, line_h=1.0)
+    for text, (fname, size, x, y, w, h) in zip(_strip_words(s), room.places):
+        engine.text_box(ctx, text, fname, (x, y0 + y, w, h), max_size=size, min_size=size, color=STRIP_INK, valign="middle", auto_contrast=False, line_h=1.0)
     ctx.boxes.append(("permit", (0, y0, ctx.W, y0 + height)))
 
 
@@ -262,7 +301,8 @@ def _fit_lines(lines: list[tuple], width: int, scale: float) -> tuple[int, list,
 
 def _render_clean(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
     ctx = engine.Ctx(comp, settings, size)
-    strip_h, card = _strip_plan(comp)
+    room_s = strip_rows(comp, ctx.W)
+    strip_h = room_s.height
     bottom = ctx.H - ctx.footer_h - strip_h
     t = comp.get("text") or {}
     lines = _clean_lines(t)
@@ -300,7 +340,7 @@ def _render_clean(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
         ctx.boxes.append((f"text:{fname}", (ctx.M, y, ctx.M + width, y + h)))
         y += h
     if strip_h:
-        _permit_strip(ctx, bottom, strip_h, card)
+        _permit_strip(ctx, bottom, room_s)
     if (comp.get("permit") or {}).get("sample"):
         _sample_band(ctx, 150, bottom)
     engine.draw_footer(ctx)
@@ -324,7 +364,8 @@ def render_developer(comp: dict, settings: dict, size=None):
     if src is None:
         return _missing_source(comp, settings, size or (W, 1350), header_h)
     pad = int(comp.get("padding", 24))
-    strip_h, card = _strip_plan(comp)
+    room_s = strip_rows(comp, size[0] if size else W)
+    strip_h = room_s.height
     if fmt == "original":
         img_w = W - 2 * pad
         img_h = int(src.height * img_w / src.width)
@@ -356,7 +397,7 @@ def render_developer(comp: dict, settings: dict, size=None):
         engine.draw_logo_and_wordmark(ctx)
     engine.draw_qr(ctx)
     if strip_h:
-        _permit_strip(ctx, ctx.content_bottom, strip_h, card)
+        _permit_strip(ctx, ctx.content_bottom, room_s)
     if (comp.get("permit") or {}).get("sample"):
         _sample_band(ctx, header_h, ctx.content_bottom)
     engine.draw_footer(ctx)

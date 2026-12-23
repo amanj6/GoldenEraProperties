@@ -7,7 +7,7 @@ import pytest
 
 from app import config, db, posts, today
 from app.content.checks import checklist_for
-from tests.helpers import approve_shown, flyer, opened, six_ideas
+from tests.helpers import approve_shown, flyer, opened, six_ideas, settle_permit
 
 
 def _deal(client, size=1080, seed=1):
@@ -20,6 +20,7 @@ def _clear(client, pid, title="Demo Tower"):
     q = posts.get(pid)
     posts.update(pid, {"title": title, "caption": f"{title} by Sample Developers – ask us for the official details, "
                                                   "current offer terms and payment plan."}, q["version"])
+    settle_permit(client, pid)
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
     r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 200, r.text
@@ -58,6 +59,7 @@ def test_new_and_edited_deals_need_family_review_in_every_list(client):
 def test_family_ticks_never_clear_a_placeholder(client):
     pid = _deal(client)["id"]
     assert "[" in posts.get(pid)["caption"]                                   # the default caption asks for details
+    settle_permit(client, pid)
     items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
     r = client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 400 and "placeholder" in r.json()["detail"]
@@ -166,12 +168,15 @@ def test_family_caption_edit_through_the_save_path_clears_only_after_ticks(clien
     q = client.put(f"/api/posts/{pid}", json={"caption": words, "version": q["version"]}).json()
     assert q["composition"] == comp and q["family_hold"]                     # artwork kept, still held
     assert client.get(f"/api/developer/{asset}/original").content == original
+    settle_permit(client, pid)
+    items = [i["id"] for i in checklist_for(posts.get(pid), db.get_settings())]
     assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     assert not client.get(f"/api/posts/{pid}").json()["family_hold"]
     # editing again after the check puts it back on hold
     q = client.get(f"/api/posts/{pid}").json()
     q = client.put(f"/api/posts/{pid}", json={"caption": words + " Ask us.", "version": q["version"]}).json()
     assert q["family_hold"] and q["status"] == "draft"
+    settle_permit(client, pid)
     assert client.post(f"/api/family/confirm/{pid}", json={"checked": items, "version": client.get(f"/api/posts/{pid}").json()["version"], "offer_end": {"choice": "none"}}).status_code == 200
     # the reply word is added by the app and survives
     p = posts.get(pid)

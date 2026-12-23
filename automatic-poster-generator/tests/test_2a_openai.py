@@ -16,7 +16,7 @@ import pytest
 
 from app import ai_budget, ai_jobs, ai_trial, config, db, deals, flyer_openai as fo, flyer_reading as fr, posts
 from app.providers import openai_api, openai_mock, secrets
-from tests.helpers import flyer
+from tests.helpers import flyer, settle_permit
 from tests.reading_helpers import reply
 from tests.test_2a_reading import PRICED, TINY, _on, cover, deal  # noqa: F401  (_on switches the feature on)
 from tests.test_2a_single_flyer import NAMES, old_routes_refuse, press, save, start, view
@@ -165,6 +165,7 @@ def test_validated_suggestions_appear_on_the_deal_screen_and_a_person_does_the_r
     r = fo.read_deal(pid, pic)
     assert r["ok"] and r["cost"] == "imported"
     assert spends() == [("settled", 27_500, 0), ("settled", 152_500, 900 + 700 * 5)]          # the refusal reserved nothing
+    settle_permit(client, pid)
     v = view(client, pid)
     assert (v["project"], v["facts"]["price"], v["facts"]["conditions"]) == ("Demo Tower", "From AED 1.2 million", "Selected units only")
     assert v["reading"]["label"] == "Test reading, not AI" and v["reading"]["state"] == "done" and "price" in v["reading"]["suggested"] and not v["reading"]["running"]

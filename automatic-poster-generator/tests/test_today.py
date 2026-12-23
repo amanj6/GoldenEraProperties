@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from app import config, db, posts, sync, today
-from tests.helpers import CONTACTS, approve_shown, flyer, opened, six_ideas
+from tests.helpers import CONTACTS, approve_shown, flyer, opened, six_ideas, settle_permit
 
 WA = "+971 50 000 0000"
 
@@ -237,7 +237,7 @@ def test_family_check_releases_a_held_post_and_an_edit_cancels_it(client):
     assert info["family_only"]
     _keep(client, it)
     approve_shown(client)
-    p = posts.get(pid)
+    p = settle_permit(client, pid)
     ids = [i["id"] for i in __import__("app.content.checks", fromlist=["x"]).checklist_for(p, db.get_settings())]
     r = client.post(f"/api/family/confirm/{pid}", json={"checked": ids[:2], "version": p["version"], "offer_end": {"choice": "none"}})
     assert r.status_code == 400 and "tick every check" in r.json()["detail"]

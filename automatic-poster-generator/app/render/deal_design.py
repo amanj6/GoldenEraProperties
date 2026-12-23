@@ -162,7 +162,8 @@ PANEL_PAD = 24
 
 def render(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
     ctx = engine.Ctx(comp, settings, size)
-    strip_h, card = developer._strip_plan(comp)
+    room_s = developer.strip_rows(comp, ctx.W)
+    strip_h = room_s.height
     bottom = ctx.H - ctx.footer_h - strip_h
     design, t = comp.get("design"), comp.get("text") or {}
     if not known(design):
@@ -233,7 +234,7 @@ def render(comp: dict, settings: dict, size) -> tuple[Image.Image, dict]:
     if im is not None and im.width < 700:
         ctx.warn("low_res", "The picture is small, so it may look soft. Use a larger one if possible.")
     if strip_h:
-        developer._permit_strip(ctx, bottom, strip_h, card)
+        developer._permit_strip(ctx, bottom, room_s)
     if (comp.get("permit") or {}).get("sample"):
         developer._sample_band(ctx, TOP, bottom)
     if stand_in(design["art"].get("asset_id")):

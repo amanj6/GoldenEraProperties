@@ -43,6 +43,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(openai_api, "TRANSPORT", httpx.MockTransport(_no_network))
     from app import ai_budget                       # synthetic ledgers may be created in tests only
     monkeypatch.setattr(ai_budget, "AUTO_MOCK_LEDGER", True)
+    from app import permit_qr                       # a test may put its own QR reader here; the next one starts clean
+    monkeypatch.setattr(permit_qr, "READER", None)
     real_getaddrinfo = socket.getaddrinfo
 
     def guarded(host, *a, **k):
@@ -80,3 +82,17 @@ def jpeg_bytes(size=(64, 80), color=(30, 60, 90)) -> bytes:
     b = io.BytesIO()
     Image.new("RGB", size, color).save(b, "JPEG")
     return b.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _someone_said_what_the_post_is_for(request, isolated, monkeypatch):
+    """Older tests type their own made-up posts to check other rules. Here the one answer that a person now gives for typed
+    words ("General information") is stored with them, exactly as the button stores it. The rule itself always runs: an
+    advert, a price or an offer is still refused. The tests of the rule (test_reg_*) get no such help."""
+    if request.node.path.name.startswith("test_reg_"):
+        return
+    from app import posts
+    from tests.helpers import say_general
+    create, update = posts.create, posts.update
+    monkeypatch.setattr(posts, "create", lambda data: say_general(create(data)))
+    monkeypatch.setattr(posts, "update", lambda pid, data, version: say_general(update(pid, data, version)))

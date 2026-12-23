@@ -15,7 +15,7 @@ from app import config, db, deals, posts, sync, today
 from app.content import claims, offers
 from app.content.checks import checklist_for
 from app.render import engine
-from tests.helpers import approve_shown, check_deal, comp_for, contacts_seen, flyer, opened, six_ideas
+from tests.helpers import approve_shown, check_deal, settle_permit, comp_for, contacts_seen, flyer, opened, six_ideas
 
 ALL = ["facts", "private", "current", "permission"]
 NAMES = {"project": "Demo Tower", "developer": "Sample Developers"}
@@ -57,6 +57,7 @@ def save(client, pid, **kw):
 def named(client, seed=1):
     pid = start(client, seed)
     assert save(client, pid, **NAMES).status_code == 200
+    settle_permit(client, pid)
     return pid
 
 
@@ -66,6 +67,8 @@ def body(v, **kw):
 
 
 def press(client, pid, v=None, **kw):
+    if v is None:
+        settle_permit(client, pid)
     return client.post(f"/api/deals/{pid}/approve", json=body(v or view(client, pid), **kw))
 
 
@@ -85,7 +88,7 @@ def old_routes_refuse(client, pid):
     """Every other way to approve or hand over: none may work, and none may change the post."""
     before = posts.get(pid)
     ids = [i["id"] for i in checklist_for(before, db.get_settings())]
-    assert check_deal(client, pid).status_code >= 400
+    assert check_deal(client, pid, settle=False).status_code >= 400
     assert client.post(f"/api/posts/{pid}/approve", json={"checked": ids, "version": before["version"], "contacts_token": contacts_seen()}).status_code >= 400
     with pytest.raises((posts.NotReady, posts.Conflict)):
         posts.approve(pid, ids)
@@ -220,7 +223,7 @@ def test_older_deals_keep_their_tags_checklist_and_route(client):
     a = client.post("/api/developer/upload", files={"file": ("f.jpg", flyer(1080, 3), "image/jpeg")}).json()["asset"]
     db.set_settings({"whatsapp": "+971501508601", "whatsapp_confirmed": "971501508601", "show_whatsapp_qr": True})
     p = client.post("/api/developer/create", json={"source_asset": a["id"], "project_name": "Demo Tower"}).json()
-    assert "#OffPlanDubai" in p["hashtags"] and p["deal_route"] is None
+    assert "#OffPlanDubai" not in p["hashtags"] and p["deal_route"] is None          # nothing is assumed about the project any more
     assert "whatsapp" in {i["id"] for i in checklist_for(p, db.get_settings())}
     assert client.get(f"/api/deals/{p['id']}").status_code == 404
     assert client.post(f"/api/deals/{p['id']}/approve", json={}).status_code == 404
@@ -569,8 +572,17 @@ def test_the_phone_keeps_the_rule_and_its_doubts_come_home(client, tmp_path, mon
 # ------------------------------------------------------------------ posts made from a deal, and a swapped original
 
 def teaser(client, pid):
-    made = client.post(f"/api/posts/{pid}/derive", json={"project_name": "Demo Tower"}).json()["posts"]
-    return next(p["id"] for p in made if (p.get("source") or {}).get("from_post") == pid)
+    """A project teaser as earlier versions made it. The app makes none any more: such a post needs a permit of its own."""
+    return client.post("/api/posts", json={"title": "Demo Tower teaser", "category": "developer", "caption": "Demo Tower. Ask us for the details.", "composition": comp_for("skyline"),
+                                           "source": {"from_post": pid}}).json()["id"]
+
+
+def approved_before(client, monkeypatch, t, **end):
+    """Approve a teaser the way the version before the permit rule did."""
+    with monkeypatch.context() as m:
+        m.setattr(posts, "parent_hold", lambda *a, **k: None)
+        m.setattr(posts, "permit_hold", lambda *a, **k: None)
+        assert check_deal(client, t, **end).status_code == 200 and approve_usual(client, t).status_code == 200
 
 
 def approve_usual(client, pid):
@@ -584,40 +596,29 @@ def later(monkeypatch, second):
 
 
 @pytest.mark.parametrize("made", ["teaser", "copy of a teaser", "teaser without its source"])
-def test_a_post_made_from_a_deal_waits_while_the_deal_is_in_doubt(client, monkeypatch, made):
-    later(monkeypatch, 1)
+def test_a_post_made_from_a_deal_never_goes_out_without_a_permit_of_its_own(client, made):
+    """Changed on 23 Dec 2026: before, it could be approved with its own checks while the deal was in order."""
     pid = ready(client)
     t = teaser(client, pid)
     if made.startswith("copy"):
         t = client.post(f"/api/posts/{t}/duplicate").json()["id"]
     if made.endswith("source"):
         client.put(f"/api/posts/{t}", json={"source": {}, "version": posts.get(t)["version"]})
-    assert check_deal(client, t).status_code == 200 and approve_usual(client, t).status_code == 200
-    token = client.get(f"/api/posts/{t}").json()["release_token"]
-    assert client.get(f"/api/posts/{t}/download", params={"token": token}).status_code == 200
-    assert save(client, pid, permit="unsure").status_code == 200
-    assert posts.clearance_hold(posts.get(t))["parent"]
+    assert posts.clearance_hold(posts.get(t))["parent"] == posts.PARENT_PERMIT
     old_routes_refuse(client, t)
-    c = client.post(f"/api/posts/{t}/duplicate").json()["id"]
-    old_routes_refuse(client, c)
-    later(monkeypatch, 5)
-    assert press(client, pid).status_code == 200                        # the deal is checked again...
-    assert posts.clearance_hold(posts.get(t))["code"] == "deal"         # ...and this post needs its own fresh look, too
-    assert check_deal(client, t).status_code == 200 and approve_usual(client, t).status_code == 200
+    assert save(client, pid, permit="unsure").status_code == 200
+    old_routes_refuse(client, t)
+    assert press(client, pid).status_code == 200                        # the deal itself is fine again; its teaser still is not
+    old_routes_refuse(client, t)
 
 
-def test_today_refuses_a_teaser_whose_deal_came_into_doubt(client):
+def test_today_refuses_a_teaser(client):
     today.prepare(make_ideas=six_ideas)
-    pid = ready(client)
-    t = teaser(client, pid)
-    assert check_deal(client, t).status_code == 200 and client.post(f"/api/today/add/{t}").status_code == 200
-    it = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == t)
-    info = client.post(f"/api/today/items/{it['id']}/open").json()
-    client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it["id"]),
-                                                            "confirmed": [c["id"] for c in info["specific"]]})
-    shown = client.get("/api/today").json()
-    save(client, pid, permit="unsure")
-    approve_shown(client, shown)
+    t = teaser(client, ready(client))
+    if client.post(f"/api/today/add/{t}").status_code == 200:
+        it = next(i for i in client.get("/api/today").json()["batch"]["items"] if i["post_id"] == t)
+        assert client.post(f"/api/today/items/{it['id']}/decide", json={"decision": "keep", "review_token": opened(client, it["id"])}).status_code >= 400
+        approve_shown(client)
     assert posts.get(t)["status"] == "draft"
 
 
@@ -664,17 +665,16 @@ def raw_file(pid):
     return config.DATA_DIR / "originals" / f"upload_{posts.get(pid)['source']['asset_id']}.bin"
 
 
-@pytest.mark.parametrize("what", ["unresolved", "changed", "withdrawn", "missing", "expired"])
+@pytest.mark.parametrize("what", ["nothing", "unresolved", "changed", "withdrawn", "missing", "expired"])
 @pytest.mark.parametrize("kind", ["new", "older"])
-def test_an_approved_teaser_stops_with_its_deal(client, clock, off, kind, what):
+def test_a_teaser_approved_before_the_permit_rule_stops(client, clock, off, monkeypatch, kind, what):
     clock(2026, 12, 22, 12, 0)
     end = {"offer_end": {"choice": "date", "date": "2026-12-24"}}
     pid = ready(client, **end) if kind == "new" else older_deal(client, **end)
     off()
     t = teaser(client, pid)
-    assert check_deal(client, t).status_code == 400                      # the deal ends on a date, so "none stated" is refused
-    assert check_deal(client, t, offer_end={"choice": "date", "date": "2026-12-31"}).status_code == 200
-    assert approve_usual(client, t).status_code == 200 and handed_over(client, t) == {200}
+    approved_before(client, monkeypatch, t, offer_end={"choice": "date", "date": "2026-12-31"})
+    assert posts.get(t)["status"] == "ready" and not {200} & handed_over(client, t)
     copy = client.post(f"/api/posts/{t}/duplicate").json()["id"]
     p = posts.get(pid)
     if what == "unresolved":
@@ -686,7 +686,7 @@ def test_an_approved_teaser_stops_with_its_deal(client, clock, off, kind, what):
         assert client.delete(f"/api/posts/{pid}").status_code == 200
     elif what == "missing":
         db.execute("DELETE FROM posts WHERE id=?", (pid,))
-    else:
+    elif what == "expired":
         clock(2026, 12, 25, 9, 0)                                        # the teaser's own date has not passed
     assert not {200} & handed_over(client, t)
     for x in (t, copy):
@@ -696,66 +696,29 @@ def test_an_approved_teaser_stops_with_its_deal(client, clock, off, kind, what):
         assert posts.clearance_hold(posts.get(x))["parent"]
 
 
-@pytest.mark.parametrize("kind", ["new", "older"])
-def test_today_refuses_a_kept_teaser_when_its_deal_is_edited(client, kind):
-    today.prepare(make_ideas=six_ideas)
-    pid = ready(client) if kind == "new" else older_deal(client)
-    good, bad = teaser(client, older_deal(client, seed=4)), teaser(client, pid)
-    for t in (good, bad):
-        assert check_deal(client, t).status_code == 200
-        shown = keep_in_today(client, t)
-    client.put(f"/api/posts/{pid}", json={"title": "Changed", "version": posts.get(pid)["version"]})
-    approve_shown(client, shown)
-    assert posts.get(bad)["status"] == "draft" and posts.get(good)["status"] == "ready"
-
-
-def test_a_teaser_of_a_changed_older_deal_can_be_approved_after_real_checks(client, monkeypatch):
-    later(monkeypatch, 1)
-    pid = older_deal(client)
-    t = teaser(client, pid)
-    assert check_deal(client, t).status_code == 200 and approve_usual(client, t).status_code == 200
-    client.put(f"/api/posts/{pid}", json={"title": "Changed", "version": posts.get(pid)["version"]})
-    later(monkeypatch, 5)
-    assert check_deal(client, pid).status_code == 200
-    assert posts.clearance_hold(posts.get(t))["code"] == "deal" and approve_usual(client, t).status_code == 400
-    assert check_deal(client, t).status_code == 200 and approve_usual(client, t).status_code == 200
-    assert handed_over(client, t) == {200}
-
-
-def test_a_teaser_waits_for_an_older_unfinished_deal_and_the_guide_does_not(client):
+def test_no_teaser_is_made_from_an_older_deal_either_and_the_guide_is_free(client):
     pid = older_deal(client, approved=False)
     made = client.post(f"/api/posts/{pid}/derive", json={"project_name": "Demo Tower"}).json()["posts"]
-    t = next(p["id"] for p in made if (p.get("source") or {}).get("from_post") == pid)
-    guide = next(p["id"] for p in made if p["id"] != t)
-    old_routes_refuse(client, t)
+    assert len(made) == 1 and made[0]["category"] != "developer"
+    guide = made[0]["id"]
     assert "from_deal" not in posts.get(guide)["review"] and not posts.clearance_hold(posts.get(guide))
     assert approve_usual(client, guide).status_code == 200
     client.delete(f"/api/posts/{pid}")
     assert handed_over(client, guide) == {200}                           # an independent post is not affected
-    old_routes_refuse(client, t)
 
 
-def test_posted_history_of_a_teaser_is_kept(client):
+def test_posted_history_of_a_teaser_is_kept(client, monkeypatch):
     pid = older_deal(client)
     t = teaser(client, pid)
-    assert check_deal(client, t).status_code == 200 and approve_usual(client, t).status_code == 200
-    assert client.post(f"/api/posts/{t}/posted", json={}).status_code == 200
+    approved_before(client, monkeypatch, t)
+    with monkeypatch.context() as m:
+        m.setattr(posts, "parent_hold", lambda *a, **k: None)
+        m.setattr(posts, "permit_hold", lambda *a, **k: None)
+        assert client.post(f"/api/posts/{t}/posted", json={}).status_code == 200
     before = posts.get(t)
     client.delete(f"/api/posts/{pid}")
     assert posts.get(t) == before and posts.clearance_hold(before) is None
     assert client.get(f"/api/posts/{t}/thumb").status_code == 200
-
-
-def test_a_teaser_of_a_posted_deal_still_works_until_the_offer_ends(client, clock):
-    clock(2026, 12, 22, 12, 0)
-    end = {"offer_end": {"choice": "date", "date": "2026-12-24"}}
-    pid = older_deal(client, **end)
-    assert client.post(f"/api/posts/{pid}/posted", json={}).status_code == 200
-    t = teaser(client, pid)
-    assert check_deal(client, t, **end).status_code == 200 and approve_usual(client, t).status_code == 200
-    assert handed_over(client, t) == {200}
-    clock(2026, 12, 25, 9, 0)
-    assert not {200} & handed_over(client, t)
 
 
 @pytest.mark.parametrize("route", ["individual", "Today"])
@@ -781,6 +744,9 @@ def test_an_older_deals_original_is_compared_again_at_approval(client, route, ho
         if how == "gone":
             assert check_deal(client, pid).status_code == 400            # nothing to compare with
             raw.write_bytes(keep)
+        else:
+            assert check_deal(client, pid).status_code != 200 or approve_usual(client, pid).status_code == 400      # the deal belongs to the first file
+            raw.write_bytes(keep)
         assert check_deal(client, pid).status_code == 200 and approve_usual(client, pid).status_code == 200    # a fresh review
 
 
@@ -795,13 +761,6 @@ def test_an_original_swapped_after_the_usual_check_is_noticed(client, off):
     assert approve_usual(client, pid).status_code == 400 and posts.get(pid)["status"] == "draft" and not exports()
     raw.write_bytes(keep)
     assert approve_usual(client, pid).status_code == 200
-
-
-def test_a_teaser_needs_the_deals_original_too(client):
-    pid = ready(client)
-    t = teaser(client, pid)
-    (config.DATA_DIR / "originals" / f"upload_{posts.get(pid)['source']['asset_id']}.bin").write_bytes(flyer(1080, 8))
-    assert check_deal(client, t).status_code == 400 and approve_usual(client, t).status_code == 400
 
 
 # ------------------------------------------------------------------ deleted posts, and coming back

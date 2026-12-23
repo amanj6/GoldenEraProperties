@@ -1206,7 +1206,7 @@ async function viewPost(id) {
           : h('div', { class: 'row' }, h('label', { class: 'field', style: { flex: 1 } }, endedOffer ? 'Already posted before it ended? Date you posted it' : 'Date you posted it', postedDate),
             h('button', { class: 'btn', disabled: !(ready || endedOffer) || null, onclick: async () => { try { await POST(`/api/posts/${id}/posted`, { date: postedDate.value, token: p.release_token, before_end: endedOffer }); toast('Marked as posted ✓'); route(); } catch (e) { toast(e.message, 5000); } } }, '✓ Mark as posted')),
         canDerive ? h('details', { class: 'section' }, h('summary', {}, '➕ Make more posts from this'),
-          h('div', { class: 'inner' }, h('p', { class: 'small' }, isDev ? 'Creates a short project teaser (still needs the permit/QR checks) and a separate general buyer-education post. Each is saved as its own draft.' : 'Creates a “questions to ask” post and a “we can help” post, both keeping the original source link. Each is saved as its own draft.'),
+          h('div', { class: 'inner' }, h('p', { class: 'small' }, isDev ? 'Creates a separate general buyer-education post, saved as its own draft. Another advert for this project needs its own permit check: make a copy of the deal for that.' : 'Creates a “questions to ask” post and a “we can help” post, both keeping the original source link. Each is saved as its own draft.'),
             project ? h('label', { class: 'field' }, 'Project name', project) : null,
             h('button', { class: 'btn', onclick: derive }, 'Make the extra drafts'))) : null,
         h('details', { class: 'section' }, h('summary', {}, '📈 Post log (optional)'),
@@ -1497,7 +1497,8 @@ async function viewDealCheck(pid, at) {
   };
 
   if (v.blocked) {              // ended, changed or switched off: always a way on, never a dead end
-    const usual = v.blocked.usual ? h('div', {}, h('p', {}, v.blocked.code === 'ended' ? 'To use it again you need the developer’s current terms. The usual steps ask for them and for every check again.' : 'You can finish it with the usual steps. Every check is asked again.'), names,
+    const usual = v.blocked.usual && !S.status.permits && v.blocked.code !== 'ended' ? h('p', {}, 'It also needs our own advert permit before it can be used. The permit screens are switched off on this computer; ask the family member who looks after the app. The deal waits safely until then.')
+      : v.blocked.usual ? h('div', {}, h('p', {}, v.blocked.code === 'ended' ? 'To use it again you need the developer’s current terms. The usual steps ask for them and for every check again.' : 'You can finish it with the usual steps. Every check is asked again.'), names,
       h('button', { class: 'btn primary big-btn', onclick: (e) => useUsual(e.currentTarget) }, v.blocked.code === 'ended' ? 'Add current terms →' : 'Use the usual steps →')) : null;
     setView(...top, h('div', { class: 'notice warn', role: 'status' }, v.blocked.reason), h('div', { class: 'grid2 finish' }, pictures,
       h('div', {}, usual, out, h('p', {}, h('a', { class: 'btn', href: '#/developer' }, 'Start again with a new flyer')),
@@ -1846,7 +1847,7 @@ function permitCard(v, pid, before, failed) {
     m.sample ? h('p', { class: 'notice bad' }, h('strong', {}, 'SAMPLE — NOT FOR POSTING. '), 'This demonstration can never be approved.') : null,
     m.choice === 'qr' && m.permit ? h('p', {}, h('strong', {}, permitLine(m.permit))) : m.choice === 'exempt' ? h('p', {}, h('strong', {}, 'QR code not required'), ` (${m.exempt.reference}, ${m.exempt.confirmed_by})`) : null,
     open ? h('p', { class: 'notice warn' }, m.hold.reason) : null, tick,
-    h('button', { type: 'button', id: 'permit-open', class: open ? 'btn primary' : 'btn small', onclick: go }, m.choice ? 'Change the permit' : 'Add our permit QR code →'));
+    m.on ? h('button', { type: 'button', id: 'permit-open', class: open ? 'btn primary' : 'btn small', onclick: go }, m.choice ? 'Change the permit' : 'Add our permit QR code →') : null);
   return el;
 }
 
@@ -1861,18 +1862,19 @@ async function viewPermit(pid) {
   const say = (text, el) => { out.replaceChildren(h('p', { class: 'notice warn', role: 'alert' }, text)); if (el) el.closest('.field, .check-line, fieldset').before(out); (el || out).scrollIntoView({ behavior: 'smooth', block: 'center' }); if (el && el.focus) el.focus({ preventScroll: true }); };
   const field = (label, hint, attrs) => { const el = h('input', { type: 'text', autocomplete: 'off', ...attrs }); return { el, row: h('label', { class: 'field' }, label, hint ? h('span', { class: 'hint' }, hint) : null, el) }; };
   const tick = (id, bold, text) => { const el = h('input', { type: 'checkbox', id }); return { el, row: h('label', { class: 'check-line' }, el, h('span', {}, h('strong', {}, bold), ' ', text)) }; };
-  const yesNo = (name, legend, hint, on) => {
-    const el = h('fieldset', { class: 'offer-end' }, h('legend', {}, legend), [[true, 'Yes'], [false, 'No']].map(([val, t]) => h('label', { class: 'check-line' }, h('input', { type: 'radio', name, value: String(val), onchange: () => on && on(val) }), h('span', {}, t))), hint ? h('p', { class: 'small' }, hint) : null);
-    return { el, value: () => { const c = el.querySelector('input:checked'); return c ? c.value === 'true' : null; } };
+  const yesNo = (name, legend, hint, on, doubt, answers) => {
+    const el = h('fieldset', { class: 'offer-end' }, h('legend', {}, legend), (answers || [[true, 'Yes'], [false, 'No']]).concat(doubt ? [['unsure', 'Not sure']] : []).map(([val, t]) => h('label', { class: 'check-line' }, h('input', { type: 'radio', name, value: String(val), onchange: () => on && on(val) }), h('span', {}, t))), hint ? h('p', { class: 'small' }, hint) : null);
+    return { el, value: () => { const c = el.querySelector('input:checked'); return !c ? null : c.value === 'true' ? true : c.value === 'false' ? false : c.value; } };
   };
+  let compare = () => {};               // shows the four things to compare as soon as they are all there
   const upload = (id, kind, label, hint) => {
     const shown = h('div', { 'aria-live': 'polite' }), r = { id: null };
     r.el = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', id, onchange: async () => {
       if (!r.el.files[0]) return;
-      r.id = null; shown.replaceChildren(h('span', {}, 'Checking…'));
+      r.id = null; r.address = null; compare(); shown.replaceChildren(h('span', {}, 'Checking…'));
       const fd = new FormData(); fd.append('file', r.el.files[0]);
       try {
-        const a = await UPLOAD('/api/permits/files/' + kind, fd); r.id = a.id;
+        const a = await UPLOAD('/api/permits/files/' + kind, fd); r.id = a.id; r.address = a.address; compare();
         shown.replaceChildren(h('img', { class: 'permit-file', src: `/api/assets/${a.id}/image?w=900`, alt: label }),
           kind !== 'code' ? '' : a.sample ? h('p', { class: 'notice bad' }, 'Sample code. Not for posting.')
             : a.official ? h('p', { class: 'notice ok' }, `The code can be read. It leads to the Dubai Land Department site ${a.site}. The app did not open it.`)
@@ -1883,35 +1885,66 @@ async function viewPermit(pid) {
     return r;
   };
   const covers = (name) => tick(name, 'It covers this advert.', `The permit document is for ${v.project} by ${v.developer}, and it fits the price, payment plan, offer and conditions on this advert.`);
+  const extraAsk = (name) => yesNo(name, 'Does this advert offer something extra?', 'Such as a discount, a paid fee or a gift. An ordinary payment plan is not extra.', null, true);
+  const samePlace = (name, where, ours) => tick(name, 'Both names mean the same place.', `The advert says “${where}”, the permit says “${ours}”.`);
 
   // a new permit
   const qr = upload('permit-qr', 'code', 'The permit’s QR code', 'The file or a straight screenshot of the code.');
   const doc = upload('permit-doc', 'document', 'The permit document', 'A screenshot or photo. Private, never posted.');
   const number = field('Permit number', null, { id: 'permit-number', maxlength: 40 });
   const starts = field('Start date', null, { type: 'date', id: 'permit-starts' }), ends = field('End date', null, { type: 'date', id: 'permit-ends' });
-  const place = field('Location', null, { id: 'permit-location', maxlength: 120, value: v.facts.location || '' });
-  const projectNo = field('Project number', null, { id: 'permit-project-no', maxlength: 40 }), escrow = field('Escrow account number', null, { id: 'permit-escrow', maxlength: 40 });
-  const plan = h('div', { hidden: true }, h('p', { class: 'small' }, 'Off-plan adverts show these as well. Copy them from the permit.'), place.row, projectNo.row, escrow.row);
+  const place = field('Location', 'The community or area, as printed on the permit.', { id: 'permit-location', maxlength: 120 });
+  const projectNo = field('Project registration number', null, { id: 'permit-project-no', maxlength: 40 }), escrow = field('Escrow account number', null, { id: 'permit-escrow', maxlength: 40 });
+  const plan = h('div', { hidden: true }, h('p', { class: 'small' }, 'Our advert shows these as well. Copy them from the permit.'), projectNo.row, escrow.row);
+  const unit = field('Unit number', 'As printed on the permit.', { id: 'permit-unit', maxlength: 12 });
+  unit.row.hidden = true;
   const promo = yesNo('permit-promo', 'Is this permit for a promotion?', 'For example a discount, a waived fee or a gift.');
-  const off = yesNo('permit-off', 'Is the project still being built (off-plan)?', null, (yes) => { plan.hidden = !yes; });
-  const ours = tick('permit-ours', 'It is ours.', 'The permit was issued to Golden Era Properties. A developer’s own permit is not enough.');
-  const newCovers = covers('permit-covers');
-  const newForm = h('div', {}, qr.row, doc.row, number.row, h('div', { class: 'grid2' }, starts.row, ends.row), promo.el, off.el, plan, ours.row, newCovers.row);
+  const off = yesNo('permit-off', 'Is the project still being built (off-plan)?', null, (yes) => { plan.hidden = yes !== true; }, true);
+  const scope = yesNo('permit-scope', 'What does the permit cover?', null, (val) => { unit.row.hidden = val !== 'unit'; }, true, [['project', 'The whole project'], ['unit', 'One unit']]);
+  const newExtra = extraAsk('permit-extra');
+  const newPlace = samePlace('permit-same-place', v.facts.location || 'another name', 'the location typed above');
+  newPlace.row.hidden = true;
+  const numberChecked = tick('permit-number-checked', 'Both numbers belong to this permit.', 'The number typed above is not in the QR code’s address.');
+  const match = tick('permit-match', 'Yes, they all match.', `The permit was issued to Golden Era Properties, not to the developer. The document, the number and the page that opens belong together, and the permit covers this advert for ${v.project} by ${v.developer}.`);
+  const compareBox = h('div', { class: 'card permit-compare' });
+  const digits = (t) => String(t || '').replace(/\D/g, '');
+  const numberElsewhere = () => { const inCode = String(qr.address || '').match(/\d{6,}/g); return !!inCode && !!digits(number.el.value) && !inCode.includes(digits(number.el.value)); };
+  compare = () => {
+    match.el.checked = false;                                    // a change means comparing again
+    const line = (label, text) => h('li', {}, h('strong', {}, label + ': '), text || '…');
+    const sc = scope.value();
+    numberChecked.row.hidden = !numberElsewhere();
+    if (numberChecked.row.hidden) numberChecked.el.checked = false;
+    compareBox.replaceChildren(h('h2', {}, 'Now compare them'),
+      doc.id ? h('button', { type: 'button', class: 'permit-doc-btn', onclick: () => showBig(`/api/assets/${doc.id}/image?w=1600`, 'Permit document') }, h('img', { src: `/api/assets/${doc.id}/image?w=900`, alt: 'The permit document. Press to make it bigger.' })) : h('p', { class: 'small' }, 'The permit document appears here once you add it.'),
+      h('ul', { class: 'permit-facts' }, line('Permit number', number.el.value.trim()), line('The QR code opens', qr.address),
+        line('It covers', sc === 'unit' ? `unit ${unit.el.value.trim() || '…'} of ${v.project}` : sc === 'project' ? `the whole of ${v.project}` : ''),
+        line('Location', place.el.value.trim()), off.value() === true ? [line('Project registration number', projectNo.el.value.trim()), line('Escrow account', escrow.el.value.trim())] : null, line('Dates', starts.el.value && ends.el.value ? `${fmtDate(starts.el.value)} to ${fmtDate(ends.el.value)}` : '')),
+      h('p', {}, 'Scan the QR code with a phone as well. Its page must show the same permit.'),
+      numberChecked.row, match.row,
+      h('p', { class: 'small' }, 'The app does not check permits with Dubai Land Department. Only this comparison does.'));
+  };
+  const newForm = h('div', {}, qr.row, doc.row, number.row, h('div', { class: 'grid2' }, starts.row, ends.row), place.row, off.el, plan, scope.el, unit.row, promo.el, newExtra.el, newPlace.row, compareBox);
+  [number.el, starts.el, ends.el, place.el, unit.el, projectNo.el, escrow.el].forEach((el) => el.addEventListener('input', () => compare()));
+  for (const q of [scope, off]) q.el.addEventListener('change', () => compare());
+  compare();
 
   // a saved one
   const saved = m.suggestions.map((s) => {
     const again = s.known ? null : covers('permit-covers-' + s.id);
+    const extra = s.known && typeof s.extra === 'boolean' ? null : extraAsk('permit-extra-' + s.id);
+    const same = s.ask_place ? samePlace('permit-place-' + s.id, s.ask_place, s.location) : null;
     const more = h('div', { class: 'inner', hidden: true }, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => showBig(`/api/assets/${s.doc_asset}/image?w=1600`, 'Permit document') }, '🔍 See the permit document')),
-      again ? again.row : h('p', { class: 'small' }, 'This permit was already confirmed for these details.'),
+      extra ? extra.el : null, same ? same.row : null, again ? again.row : h('p', { class: 'small' }, 'This permit was already confirmed for these details.'),
       h('button', { type: 'button', class: 'btn small danger', onclick: async () => {
         if (!confirm('Stop using this permit? Adverts that use it wait until another permit is added.')) return;
         try { await POST(`/api/permits/${s.id}/stop`); await viewPermit(pid); } catch (e) { out.replaceChildren(errorBox(e)); }
       } }, 'Stop using this permit'));
-    return { s, again, more };
+    return { s, again, extra, same, more };
   });
   const pickSaved = (id) => { saved.forEach((x) => { x.more.hidden = x.s.id !== id; }); newForm.hidden = id !== 'new'; };
   const which = saved.length ? h('fieldset', { class: 'offer-end' }, h('legend', {}, 'Which permit?'), saved.map((x) => [h('label', { class: 'check-line' }, h('input', { type: 'radio', name: 'permit-which', value: x.s.id, onchange: () => pickSaved(x.s.id) }),
-    h('span', {}, h('strong', {}, permitLine(x.s)), ` · ${x.s.project} by ${x.s.developer}`, x.s.promotion ? ' · promotion' : '')), x.more]),
+    h('span', {}, h('strong', {}, permitLine(x.s)), ` · ${x.s.project} by ${x.s.developer}`, x.s.scope === 'unit' ? ` · unit ${x.s.unit}` : '', x.s.promotion ? ' · promotion' : '')), x.more]),
   h('label', { class: 'check-line' }, h('input', { type: 'radio', name: 'permit-which', value: 'new', onchange: () => pickSaved('new') }), h('span', {}, 'Add a new permit'))) : null;
   if (saved.length) newForm.hidden = true;
   const qrPart = h('div', {}, m.promotion ? h('p', { class: 'notice info' }, 'This advert shows a promotion, so its permit must be for a promotion.') : null, which, newForm);
@@ -1924,35 +1957,56 @@ async function viewPermit(pid) {
   const noNumber = tick('exempt-no-number', 'No number either.', 'The confirmation says that no permit number is needed.');
   noNumber.el.addEventListener('change', () => { exNumber.row.hidden = noNumber.el.checked; });
   const exCovers = tick('exempt-covers', 'It covers this advert.', 'I read the written confirmation. It is for this very advert.');
-  const exempt = h('div', { hidden: true }, h('p', { class: 'notice info' }, 'Only with a written confirmation. A flyer without a QR code does not mean that none is needed.'), letter.row, ref.row, who.row, until.row, exNumber.row, noNumber.row, exCovers.row);
+  const waits = h('p', { class: 'notice info', hidden: true }, 'You can save this, but the advert will wait: we do not know yet what an off-plan advert without a QR code must still show.');
+  const exOff = yesNo('exempt-off', 'Is the project still being built (off-plan)?', null, (yes) => { waits.hidden = yes !== true; }, true), exExtra = extraAsk('exempt-extra');
+  const exempt = h('div', { hidden: true }, h('p', { class: 'notice info' }, 'Only with a written confirmation. A flyer without a QR code does not mean that none is needed.'), letter.row, ref.row, who.row, until.row, exNumber.row, noNumber.row, exOff.el, waits, exExtra.el, exCovers.row);
   const unsure = h('p', { class: 'notice info', hidden: true }, 'The deal is kept under “To finish”. It cannot be approved until this is settled.');
   const show = (c) => { qrPart.hidden = c !== 'qr'; exempt.hidden = c !== 'exempt'; unsure.hidden = c !== 'unsure'; done.textContent = c === 'unsure' ? 'Finish later' : 'Save the permit'; out.replaceChildren(); };
   const choice = h('fieldset', { class: 'offer-end' }, h('legend', {}, 'Choose one'), [['qr', 'Add our QR code'], ['exempt', 'QR code not required'], ['unsure', 'Not sure — finish later']].map(([id, t]) =>
     h('label', { class: 'check-line' }, h('input', { type: 'radio', name: 'permit-choice', value: id, checked: id === 'qr' || null, onchange: () => show(id) }), h('span', {}, t))));
+  // every question needs an answer; "Not sure" is an answer too, and then the deal waits
+  const unanswered = (list) => {
+    for (const q of list.filter(Boolean)) {
+      const a = q.value(), name = q.el.querySelector('legend').textContent;
+      if (a === null) { say('Please answer: ' + name, q.el.querySelector('input')); return true; }
+      if (a === 'unsure') { say(`“${name}” is still open, so the permit cannot be saved yet. Look at the permit or ask, or choose “Not sure — finish later” at the top.`, q.el.querySelector('input:checked')); return true; }
+    }
+    return false;
+  };
   const done = h('button', { type: 'button', class: 'btn primary big-btn', onclick: async () => {
     const c = choice.querySelector('input:checked').value, send = { version: v.version, choice: c };
     if (c === 'qr') {
       const w = which ? (which.querySelector('input[name=permit-which]:checked') || {}).value : 'new';
       if (!w) { say('Choose which permit to use.', which.querySelector('input')); return; }
       const x = saved.find((y) => y.s.id === w);
-      if (x) { if (x.again && !x.again.el.checked) { say('Compare the permit document with this advert, then tick that it covers it.', x.again.el); return; } Object.assign(send, { permit_id: w, covers: true }); } else {
+      if (x) {
+        if (unanswered([x.extra])) return;
+        if (x.same && !x.same.el.checked) { say('Check whether both names mean the same place, then tick it.', x.same.el); return; }
+        if (x.again && !x.again.el.checked) { say('Compare the permit document with this advert, then tick that it covers it.', x.again.el); return; }
+        Object.assign(send, { permit_id: w, covers: true, same_place: !!x.same }, x.extra ? { extra: x.extra.value() } : {});
+      } else {
         for (const [f, t] of [[qr, 'Add the permit’s QR code.'], [doc, 'Add a picture of the permit document.']]) if (!f.id) { say(t, f.el); return; }
-        for (const [f, t] of [[number, 'Type the permit number.'], [starts, 'Enter the start date.'], [ends, 'Enter the end date.']]) if (!f.el.value.trim()) { say(t, f.el); return; }
-        for (const f of [promo, off]) if (f.value() === null) { say('Please answer: ' + f.el.querySelector('legend').textContent, f.el.querySelector('input')); return; }
-        for (const t of [ours, newCovers]) if (!t.el.checked) { say('Compare the permit document with this advert, then tick both statements. Not sure? Choose “Not sure”.', t.el); return; }
-        Object.assign(send, { covers: true, new: { qr_asset: qr.id, doc_asset: doc.id, number: number.el.value, starts: starts.el.value, ends: ends.el.value, promotion: promo.value(), off_plan: off.value(),
-          location: place.el.value, project_no: projectNo.el.value, escrow_no: escrow.el.value, ours: true } });
+        for (const [f, t] of [[number, 'Type the permit number.'], [starts, 'Enter the start date.'], [ends, 'Enter the end date.'], [place, 'Type the location printed on the permit.']]) if (!f.el.value.trim()) { say(t, f.el); return; }
+        if (unanswered([off, scope, promo, newExtra])) return;
+        if (scope.value() === 'unit' && !unit.el.value.trim()) { say('Type the unit number.', unit.el); return; }
+        if (!numberChecked.row.hidden && !numberChecked.el.checked) { say('The number is not in the QR code’s address. Check it, or tick that both belong to this permit.', numberChecked.el); return; }
+        if (!match.el.checked) { say('Compare the document, the number and the page that opens, then tick that they match. Not sure? Choose “Not sure — finish later” at the top.', match.el); return; }
+        Object.assign(send, { covers: true, extra: newExtra.value(), same_place: newPlace.el.checked, new: { qr_asset: qr.id, doc_asset: doc.id, number: number.el.value, starts: starts.el.value, ends: ends.el.value, promotion: promo.value(), off_plan: off.value(),
+          location: place.el.value, project_no: projectNo.el.value, escrow_no: escrow.el.value, scope: scope.value(), unit: unit.el.value, number_checked: numberChecked.el.checked, ours: true, compared: true } });
       }
     } else if (c === 'exempt') {
       if (!letter.id) { say('Add the written confirmation. Without it, add the QR code or finish later.', letter.el); return; }
-      Object.assign(send, { doc_asset: letter.id, reference: ref.el.value, confirmed_by: who.el.value, ends: until.el.value || null, number: exNumber.el.value, no_number: noNumber.el.checked, covers: exCovers.el.checked });
+      if (unanswered([exOff, exExtra])) return;
+      Object.assign(send, { off_plan: exOff.value(), extra: exExtra.value(), doc_asset: letter.id, reference: ref.el.value, confirmed_by: who.el.value, ends: until.el.value || null, number: exNumber.el.value, no_number: noNumber.el.checked, covers: exCovers.el.checked });
     }
     done.disabled = true;
     try {
       await POST(`/api/deals/${pid}/permit`, send);
       if (c === 'unsure') { toast('Saved. It waits under “To finish”.', 4000); location.hash = '#/developer'; return; }
-      sessionStorage.setItem('gep_flash', 'The permit is on our advert. Now scan it and finish the checks.'); location.hash = back;
-    } catch (e) { done.disabled = false; if (e.status === 409) { await viewPermit(pid); toast(e.message, 5000); return; } done.parentElement.before(out); out.replaceChildren(errorBox(e)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      sessionStorage.setItem('gep_flash', c === 'exempt' ? 'The confirmation is saved.' : 'The permit is on our advert. Now scan it and finish the checks.'); location.hash = back;
+    } catch (e) { done.disabled = false; if (e.status === 409) { await viewPermit(pid); toast(e.message, 5000); return; }
+      if (/mean the same place, confirm it/.test(e.message)) { newPlace.row.hidden = false; newPlace.row.querySelector('span').replaceChildren(h('strong', {}, 'Both names mean the same place.')); say(e.message, newPlace.el); return; }
+      done.parentElement.before(out); out.replaceChildren(errorBox(e)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   } }, 'Save the permit');
   setView(...head, h('p', { class: 'lead' }, `${v.project} by ${v.developer}`),
     m.sample ? h('div', { class: 'notice bad' }, h('strong', {}, 'SAMPLE — NOT FOR POSTING. '), 'This is a demonstration. Use only the sample code.') : null,
@@ -2123,7 +2177,7 @@ async function viewSettings() {
     h('details', { class: 'section', open: true }, h('summary', {}, '🏢 Company details on posters'),
       h('div', { class: 'inner' }, inp('phone', 'Phone', 'tel'), inp('email', 'Email', 'email'), inp('website', 'Website'),
         inp('wordmark_1', 'Name line 1', 'text', 'Shown next to the logo'), inp('wordmark_2', 'Name line 2'), inp('wordmark_3', 'City line'),
-        inp('company_name', 'Full company name'),
+        inp('company_name', 'Full company name', 'text', `Property adverts always show ${S.status.legal_name}, whatever is typed here.`),
         h('button', { class: 'btn primary', onclick: saveCompany }, 'Save company details'))),
     brandSection(s),
     h('details', { class: 'section' }, h('summary', {}, '🦅 Logo'),
@@ -2365,6 +2419,7 @@ async function propertyIdeas(id, meta) {
     h('h1', {}, `${li.area}: ${li.property_type || 'property'}`),
     h('p', { class: 'lead' }, li.status === 'available' ? 'Here are posts made from your photos. Choose one, check it, then post it yourself.'
       : `Marked as ${(meta.statuses[li.status] || '').toLowerCase()}. Ask the client before you post about it.`),
+    h('div', { class: 'notice info' }, 'You can prepare and save these posts, but they wait for now. We are still finding out what our own property adverts must show.'),
     h('div', { class: 'ideas' }, r.ideas.map(ideaCard)),
     h('details', { class: 'section' }, h('summary', {}, 'Has it sold or been rented?'),
       h('div', { class: 'inner' }, h('div', { class: 'choice-grid' }, Object.entries(meta.statuses).map(([k, v]) =>
@@ -3039,6 +3094,42 @@ function offerQuestion(offer, fix) {
   return { el, value, matches, terms: () => terms || end.terms_asset || null };
 }
 
+// An older flyer post has no project and developer of its own yet; with them it can be given a permit.
+function namesForm(p) {
+  const out = h('div', { 'aria-live': 'polite' });
+  const inp = (id, value) => h('input', { type: 'text', id, maxlength: '120', autocomplete: 'off', value });
+  const project = inp('names-project', p.title === 'Developer poster' ? '' : p.title || ''), developer = inp('names-developer', '');
+  const save = h('button', { type: 'button', class: 'btn primary big-btn', onclick: async () => {
+    for (const [el, t] of [[project, 'Type the project name.'], [developer, 'Type the developer name.']]) if (!el.value.trim()) { out.replaceChildren(h('p', { class: 'notice warn', role: 'alert' }, t)); el.focus(); return; }
+    save.disabled = true;
+    try { await POST(`/api/deals/${p.id}/names`, { version: p.version, project: project.value, developer: developer.value }); location.hash = '#/permit/' + p.id; }
+    catch (e) { save.disabled = false; out.replaceChildren(errorBox(e)); }
+  } }, 'Next: the permit →');
+  const original = (p.source || {}).asset_id;
+  return h('div', { class: 'grid2 finish' }, original ? h('figure', {}, h('img', { class: 'review-img', src: `/api/developer/${original}/original?w=900`, alt: 'Original developer file' }), h('figcaption', { class: 'small' }, 'The developer’s original (private, never posted)')) : h('div'),
+    h('div', {}, h('label', { class: 'field' }, 'Project name', h('span', { class: 'hint' }, 'As printed on the original.'), project), h('label', { class: 'field' }, 'Developer name', h('span', { class: 'hint' }, 'As printed on the original.'), developer), out, save));
+}
+
+// What is this post for? Asked only when its words or picture may be about a property; adverts that wait say why.
+function finishPurpose(p, back) {
+  const out = h('div', { 'aria-live': 'polite' }), asks = p.hold.action === 'Say what this post is for';
+  const pick = (kind, title, text) => h('button', { type: 'button', class: 'btn big purpose-btn', onclick: async (e) => {
+    const all = e.currentTarget.parentElement.querySelectorAll('button');
+    all.forEach((b) => { b.disabled = true; });
+    try {
+      const q = await POST(`/api/posts/${p.id}/purpose`, { version: p.version, kind });
+      if (kind === 'unsure') { toast('Saved. The post waits until someone decides.', 4000); location.hash = back[0]; return; }
+      if (!q.hold) toast('Saved ✓');
+      if (q.hold) await viewFinish(p.id); else location.hash = '#/post/' + p.id;
+    } catch (err) { all.forEach((b) => { b.disabled = false; }); out.replaceChildren(errorBox(err)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  } }, h('strong', {}, title), h('span', { class: 'small' }, text));
+  setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), h('div', { class: 'notice warn', role: 'status' }, p.hold.reason),
+    h('div', { class: 'grid2 finish' }, h('figure', {}, h('img', { class: 'review-img', src: `/api/posts/${p.id}/preview?w=720&v=${p.thumb_v}`, alt: 'Our poster' }), h('figcaption', { class: 'small' }, 'Our poster')),
+      h('div', {}, h('h2', {}, 'Caption'), h('div', { class: 'caption-box' }, p.caption || '(no caption)'),
+        asks ? [h('h2', {}, 'What is this post for?'), h('div', { class: 'purpose-list' }, pick('general', 'General information', 'A guide, an area or the news. It offers no particular property.'), pick('property', 'A specific property', 'A project, home or offer that people can buy or rent.'), pick('unsure', 'Not sure', 'It waits until someone decides.'))] : null, out,
+        h('div', { class: 'review-actions' }, p.hold.code === 'purpose' ? h('a', { class: 'btn', href: '#/developer' }, 'Go to Developer deals') : null, h('a', { class: 'btn', href: '#/edit/' + p.id }, 'Change the words'), h('a', { class: 'btn', href: '#/post/' + p.id }, 'Go to this post')))));
+}
+
 // The one place to finish a held post: its words, its own checks and the material to compare them with.
 // Anyone who has done the checks can press the button. Checking never approves: the post returns to Today.
 async function viewFinish(pid) {
@@ -3061,10 +3152,13 @@ async function viewFinish(pid) {
     return;
   }
   if (p.hold.code.startsWith('permit')) {      // the permit comes first; the other checks follow
-    setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), h('div', { class: 'notice warn', role: 'status' }, p.hold.reason),
-      p.deal_route ? h('p', {}, h('a', { class: 'btn primary big-btn', href: '#/permit/' + pid }, 'Settle the permit →')) : null);
+    const c = p.composition || {}, needsNames = S.status.permits && !p.deal_route && c.layout === 'developer' && !c.slides;
+    setView(backLink(back[0], back[1]), h('h1', {}, p.title || 'Finish this post'), flashLine(), h('div', { class: 'notice warn', role: 'status' }, p.hold.reason),
+      needsNames ? namesForm(p) : p.deal_route && S.status.permits ? h('p', {}, h('a', { class: 'btn primary big-btn', href: '#/permit/' + pid }, 'Settle the permit →')) : null,
+      h('p', {}, h('a', { class: 'btn', href: '#/post/' + pid }, 'Go to this post')));
     return;
   }
+  if (p.hold.code === 'purpose' || p.hold.code.startsWith('policy')) { finishPurpose(p, back); return; }
   const general = new Set(['contacts', 'spelling', 'logo', 'images', 'whatsapp', 'permit_needed', 'all_slides']);
   const boxes = cl.items.filter((i) => !general.has(i.id)).map((i) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', value: i.id }), h('span', {}, i.text)));
   const flyer = (p.composition || {}).layout === 'developer';       // the flyer editor opens only a flyer; slides have their own

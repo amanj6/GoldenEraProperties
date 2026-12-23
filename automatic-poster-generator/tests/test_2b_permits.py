@@ -74,7 +74,7 @@ def new_permit(client, text=OURS, **kw):
     a, d = upload(client, "code", code_file(text)), upload(client, "document", flyer(900, 5))
     assert a.status_code == 200 and d.status_code == 200, a.text + d.text
     return {"qr_asset": a.json()["id"], "doc_asset": d.json()["id"], "number": "7100000001", "starts": "2026-12-01", "ends": "2027-03-31",
-            "promotion": False, "off_plan": False, "ours": True} | kw
+            "promotion": False, "off_plan": False, "ours": True, "compared": True, "location": "Dubai Marina", "scope": "project"} | kw
 
 
 def decide(client, pid, **kw):
@@ -82,7 +82,7 @@ def decide(client, pid, **kw):
 
 
 def settle(client, pid, **kw):
-    r = decide(client, pid, choice="qr", covers=True, new=new_permit(client, **kw))
+    r = decide(client, pid, choice="qr", covers=True, extra=kw.get("promotion", False), new=new_permit(client, **kw))
     assert r.status_code == 200, r.text
     return posts.get(pid)["review"]["deal"]["permit"]["permit_id"]
 
@@ -159,7 +159,7 @@ def test_a_deal_with_our_permit_is_approved_and_the_saved_picture_carries_the_ex
 
 def test_the_strip_sits_above_the_footer_and_covers_nothing(client):
     pid = start(client)
-    settle(client, pid, off_plan=True, location="Dubai Marina", project_no="2345", escrow_no="AE-123456")
+    settle(client, pid, off_plan=True, location="Dubai Marina", project_no="2345", escrow_no="AE-70412986")
     for style in ("flyer", "clean"):
         assert client.post(f"/api/deals/{pid}/design", json={"version": posts.get(pid)["version"], "style": style}).status_code == 200
         with drawn_text() as words:
@@ -171,7 +171,7 @@ def test_the_strip_sits_above_the_footer_and_covers_nothing(client):
         for name, b in info["boxes"]:
             assert name in ("permit", "qr:permit") or b[3] <= strip[1], name
         said = " ".join(words)
-        for x in ("Advert permit 7100000001", "Demo Tower by Sample Developers, Dubai Marina", "Project no. 2345", "Escrow account AE-123456"):
+        for x in ("Advert permit 7100000001", "Demo Tower by Sample Developers, Dubai Marina", "Project no. 2345", "Escrow account AE-70412986"):
             assert x in said
         assert not {w["code"] for w in info["warnings"]} & set(posts.BLOCKER_CODES)
 
@@ -179,7 +179,7 @@ def test_the_strip_sits_above_the_footer_and_covers_nothing(client):
 def test_off_plan_details_are_required_together(client):
     pid = start(client)
     for missing in ("location", "project_no", "escrow_no"):
-        full = {"off_plan": True, "location": "Dubai Marina", "project_no": "2345", "escrow_no": "123456"} | {missing: ""}
+        full = {"off_plan": True, "location": "Dubai Marina", "project_no": "2345", "escrow_no": "70412986"} | {missing: ""}
         r = decide(client, pid, choice="qr", covers=True, new=new_permit(client, **full))
         assert r.status_code == 400
     assert db.query("SELECT * FROM permits") == [] and hold(pid) == "permit"
@@ -209,7 +209,7 @@ def test_a_permit_is_saved_once(client):
     settle(client, pid)
     for kw in ({}, {"text": OTHER_CODE}, {"number": "7100000009"}):          # same number, or the same code
         assert decide(client, pid, choice="qr", covers=True, new=new_permit(client, **kw)).status_code == 400
-    assert decide(client, pid, choice="qr", covers=True, new=new_permit(client, text=OTHER_CODE, number="7100000002")).status_code == 200
+    assert decide(client, pid, choice="qr", covers=True, extra=False, new=new_permit(client, text=OTHER_CODE, number="7100000002")).status_code == 200
 
 
 def test_the_last_day_counts_in_dubai_and_the_day_after_does_not(client, clock):
@@ -248,7 +248,7 @@ def test_reuse_is_offered_for_the_same_project_and_asks_only_when_something_chan
     other = start(client, **FACTS | {"price": "Starting from AED 1.3 million*"})
     assert view(client, other)["permit"]["suggestions"][0]["known"] is False
     assert decide(client, other, choice="qr", permit_id=m).status_code == 400
-    assert decide(client, other, choice="qr", permit_id=m, covers=True).status_code == 200
+    assert decide(client, other, choice="qr", permit_id=m, covers=True, extra=False).status_code == 200
 
 
 @pytest.mark.parametrize("names", [{"project": "Demo Tower 2"}, {"developer": "Another Developer"}])
@@ -283,13 +283,13 @@ def test_changing_the_deal_afterwards_asks_about_the_permit_again(client, change
 
 def test_a_promotion_needs_a_permit_for_a_promotion(client):
     pid = start(client, **FACTS | {"offer": "10% discount"})
-    r = decide(client, pid, choice="qr", covers=True, new=new_permit(client))
+    r = decide(client, pid, choice="qr", covers=True, extra=True, new=new_permit(client))
     assert r.status_code == 400 and "promotion" in r.json()["detail"] and db.query("SELECT * FROM permits") == []
     settle(client, pid, promotion=True)
     assert hold(pid) == "deal"
     plain = start(client)
     m = db.query("SELECT id FROM permits")[0]["id"]
-    assert decide(client, plain, choice="qr", permit_id=m, covers=True).status_code == 200
+    assert decide(client, plain, choice="qr", permit_id=m, covers=True, extra=False).status_code == 200
 
 
 def test_promotion_words_in_the_caption_count_too(client):
@@ -322,7 +322,7 @@ def test_changed_permit_files_are_noticed(client):
 
 def exempt(client, **kw):
     return {"choice": "exempt", "doc_asset": upload(client, "document", flyer(700, 9)).json()["id"], "reference": "DLD case 12345",
-            "confirmed_by": "DLD advertising desk", "number": "7100000001", "covers": True} | kw
+            "confirmed_by": "DLD advertising desk", "number": "7100000001", "covers": True, "off_plan": False, "extra": False} | kw
 
 
 def test_no_qr_only_with_a_written_confirmation(client, clock):
@@ -345,7 +345,7 @@ def test_no_qr_only_with_a_written_confirmation(client, clock):
 def test_an_exemption_is_for_one_advert_only(client):
     pid = start(client)
     assert decide(client, pid, **exempt(client, number="", no_number=True)).status_code == 200
-    assert "permit" not in posts.get(pid)["composition"] and hold(pid) == "deal"
+    assert posts.get(pid)["composition"]["permit"] == {"lines": ["Demo Tower by Sample Developers, Dubai Marina"]} and hold(pid) == "deal"
     q = posts.duplicate(pid)
     assert "permit" not in q["review"]["deal"] and "permit" not in q["composition"] and hold(q["id"]) == "permit"
     save(client, pid, facts={"price": "From AED 2 million"})
@@ -594,7 +594,8 @@ def test_a_design_cannot_carry_its_own_permit(client):
     assert hold(pid) == "permit"
     for extra in ({"permit": fake}, {"style": "clean", "text": {"project": "X", "price": "AED 1"}}):
         p = client.post("/api/posts", json={"kind": "create", "title": "x", "caption": "Hello", "composition": comp_for("editorial") | extra}).json()
-        assert p["hold"]["code"] == "permit"
+        assert p["hold"]["code"] in ("permit", "purpose")                   # a typed price is named first ...
+        assert posts.permit_hold(posts.get(p["id"]), None)["code"] == "permit"      # ... and the permit rule holds it by itself
 
 
 def test_other_layouts_and_slides_cannot_drop_the_permit(client):
@@ -620,7 +621,7 @@ def test_the_usual_steps_need_the_permit_as_well(client):
     p = posts.get(pid)
     deals._write(p, dict(p["review"]["deal"], attention={"kind": "cover", "look_for": ["A phone number"], "artwork": posts.artwork({})}))
     assert client.post(f"/api/deals/{pid}/usual-steps", json={"version": posts.get(pid)["version"]}).status_code == 200
-    check_deal(client, pid)
+    check_deal(client, pid, settle=False)
     assert hold(pid) in ("permit", "cover") and posts.get(pid)["status"] == "draft"
     nothing_gets_out(client, pid)
     settle(client, pid)
@@ -665,17 +666,20 @@ def test_switching_off_never_clears_a_deal(client, monkeypatch):
     assert hold(done) == "permit_ended"
 
 
-def test_with_the_switch_off_nothing_changes(client, monkeypatch):
+def test_with_the_switch_off_a_deal_is_kept_but_waits(client, monkeypatch):
+    """Changed on 23 Dec 2026 (regulatory correction): the switch hides the permit screens; it never lifts the rule."""
     monkeypatch.setattr(config, "DEAL_PERMITS", False)
     r = client.post("/api/deals", files={"file": ("f.jpg", flyer(1080, 1), "image/jpeg")}).json()
     pid = r["id"]
-    assert "permit_rule" not in r["review"]["deal"] and set(r["composition"]) == set(__import__("app.render.developer", fromlist=["x"]).flyer_comp("x"))
+    assert r["review"]["deal"]["permit_rule"] and set(r["composition"]) == set(__import__("app.render.developer", fromlist=["x"]).flyer_comp("x"))
     assert save(client, pid, facts=FACTS).status_code == 400            # details stay switched off as well
     assert save(client, pid, **NAMES).status_code == 200
     v = view(client, pid)
-    assert v["permit"] is None and v["design"] is None and v["details"] is False
+    assert v["permit"]["on"] is False and v["permit"]["hold"]["code"] == "permit" and v["design"] is None and v["details"] is False
     monkeypatch.setattr(permit_qr, "READER", lambda im: pytest.fail("read"))
-    assert press(client, pid, v).status_code == 200
+    r = press(client, pid, v)
+    assert r.status_code == 400 and permits.NOW_OFF in r.json()["detail"]
+    nothing_gets_out(client, pid)
     assert client.post(f"/api/deals/{pid}/design", json={"version": 1, "style": "clean"}).status_code == 400
 
 
@@ -688,7 +692,7 @@ def test_a_deal_from_before_needs_a_permit_once_it_is_switched_on(client, monkey
     monkeypatch.setattr(config, "DEAL_PERMITS", False)
     pid = client.post("/api/deals", files={"file": ("f.jpg", flyer(1080, 1), "image/jpeg")}).json()["id"]
     save(client, pid, **NAMES)
-    assert press(client, pid).status_code == 200
+    assert press(client, pid).status_code == 400 and hold(pid) == "permit"           # it waited before, too
     monkeypatch.setattr(config, "DEAL_PERMITS", True)
     assert hold(pid) == "permit"
     nothing_gets_out(client, pid)
@@ -796,7 +800,7 @@ def test_the_clean_advert_follows_the_details(client):
 def test_too_many_words_are_held_never_shortened(client):
     pid = start(client, location="A" + "a long place name " * 6, price="From AED 1 million " + "with many words " * 8, plan="60/40 " + "over many months " * 8, offer="Offer " + "of many things " * 12,
                 conditions="Only for selected homes and buyers. " * 13)
-    settle(client, pid, promotion=True)
+    settle(client, pid, promotion=True, location=posts.get(pid)["review"]["deal"]["facts"]["location"])
     _, info, words = clean(client, pid)
     assert "truncated" in {w["code"] for w in info["warnings"]}
     v = view(client, pid)

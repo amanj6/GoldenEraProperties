@@ -50,7 +50,9 @@ Help, Settings and the family's tools are under **Help & settings**.
      the developer gives one.
    * **I checked: no end date is stated.** Words like "last day" always need a real date.
    * **Not sure — finish later:** the deal waits here.
-4. Press **✓ Checked – put it in Today**, then keep and approve it like any other post. Whoever
+4. Every developer advert also needs **Golden Era's own advert permit** (see below). Without it the deal is kept safely
+   under **To finish**, but it cannot be approved, copied or saved. The permit screens are normally switched off for now.
+5. Press **✓ Checked – put it in Today**, then keep and approve it like any other post. Whoever
    has the information can do all of this; nobody else has to check it again.
 
 **One-screen approval (being tested, normally switched off).** With it on, the button says **＋ Add developer
@@ -66,18 +68,27 @@ deal** and one picture is checked and approved on a single screen:
   says so and offers **Add current terms** or **Use the usual steps**, starting again, or removing the deal.
 * Approving does not post anything. Download the picture, copy the caption and post it in Meta as usual.
 
-**Our own advert permit (being tested, normally switched off).** With it on, a developer deal also needs Golden Era's
-own Trakheesi permit. A developer's permit is not enough. Press **Add our permit QR code** on the deal and choose one:
+**Our own advert permit (screens being tested, normally switched off).** Every developer deal needs Golden Era's
+own Trakheesi permit, also while these screens are off: it then waits. A developer's permit is not enough. Press **Add our permit QR code** on the deal and choose one:
 
 * **Add our QR code.** Pick a saved permit for the same project, or add a new one: its QR code, a picture of the
-  document, its number and dates. The app puts the code and number above our contact bar. Then **scan the code on our
+  document, its number, dates and location. Say whether the project is still being built, whether the permit covers the
+  whole project or one unit, and whether the advert offers something extra (an ordinary payment plan is not extra). Then
+  compare everything once and tick **Yes, they all match**. The app puts the details above our contact bar. Then **scan the code on our
   advert with a phone** and tick that it opened our own permit. The app never opens the code itself.
 * **QR code not required.** Only with a written confirmation from DLD or RERA. A flyer without a code proves nothing.
+  If the project is still being built, the advert waits for now, even with that confirmation.
 * **Not sure — finish later.** The deal waits under **To finish**.
 
-If the price, terms or project change, the app asks whether the permit still covers the advert. After the permit's last
+If any word, price or name changes, the app asks whether the permit still covers the advert. After the permit's last
 day the advert can no longer be copied or saved. **Stop using this permit** stops every advert that uses it. The app
 cannot check a permit with DLD, or take down something already posted: a person does both.
+
+**Posts that wait for now.** Posts that advertise our own services, and posts about homes we have for sale or rent, can be
+made, saved and edited, but not used yet. This is our own caution until we know what Dubai Land Department needs. If the app
+cannot tell what a post is for, it asks once: general information, a specific property, or not sure. The app's own guides, and news stories it found itself, go on
+as usual while nobody changes their words. Anything you type or change is asked about once, and again only if the post changes. A price or special offer
+always belongs in Developer deals; if it is a fee, an average or an example, say so next to the price.
 
 **The clean advert** shows only the names and details typed on the deal, in our own design, with a genuine picture if you
 add one. The app says when it suggests it; one button switches, and one goes back to the flyer.

@@ -64,7 +64,7 @@ def test_suggestions_use_distinct_real_photos():
 def test_caption_gets_photographer_credit_on_approval(client):
     comp = suggest.base_comp("skyline", "navy_gold", "skyline_dusk", 1, {"headline": "Test", "cta": "Ask us"})
     comp["background"] = {"kind": "photo", "photo_id": "burj-khalifa-sunset"}
-    p = posts.create({"kind": "topic", "title": "T", "category": "company", "composition": comp,
+    p = posts.create({"kind": "topic", "title": "T", "category": "education", "composition": comp,
                       "caption": "Our words.", "hashtags": []})
     items = [i["id"] for i in posts.checklist(p["id"])["items"]]
     done = posts.approve(p["id"], items)
