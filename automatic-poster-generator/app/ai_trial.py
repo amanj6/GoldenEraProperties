@@ -13,6 +13,7 @@ import binascii
 import io
 import json
 import os
+import sqlite3
 import uuid
 from pathlib import Path
 
@@ -81,6 +82,28 @@ def results(target: str | None = None) -> list[dict]:
         return [dict(r) for r in c.execute(sql, (target,) if target else ())]
     finally:
         c.close()
+
+
+def origin(item_id) -> dict | None:
+    """What the ledger itself recorded about one creative request (2C) and its result, or None when that is not certain.
+    ``genuine`` only for a request that was recorded as live when it was made, in this installation's trusted live ledger.
+    Everything else is a stand-in. Opened for reading only; the files beside a result are never asked."""
+    try:
+        if not isinstance(item_id, str) or ai_budget.ledger_state()["state"] != "ok":
+            return None
+        c = ai_budget._open(ai_budget.db_path(), "ro")
+        try:
+            r = c.execute("SELECT i.target, i.target_version, i.spend_id, i.created_at, r.kind, r.file, r.data FROM ai_job_items i "
+                          "JOIN ai_trial_results r ON r.item_id = i.id WHERE i.id=?", (item_id,)).fetchone()
+            if not r:
+                return None
+            how = [e["detail"] for e in c.execute("SELECT detail FROM ai_events WHERE kind='creative_origin' AND spend_id=?", (r["spend_id"],))]
+            live = ai_budget._identity_of(c)["kind"] == "live"
+            return dict(r) | {"item_id": item_id, "data": json.loads(r["data"] or "{}"), "genuine": live and how == ["live"]}
+        finally:
+            c.close()
+    except (sqlite3.Error, ValueError, TypeError, ai_budget.BudgetRefused):
+        return None
 
 
 def result_for(target: str, target_version: str) -> dict | None:

@@ -14,10 +14,10 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import config, db, permit_qr, permits, storage
+from . import config, creative, db, permit_qr, permits, storage
 from .content import claims, deal_facts, offers
 from .content.checks import DEVELOPER_CHECKS, checklist_for
-from .render import engine
+from .render import deal_design, engine
 
 EDITABLE = {"title", "category", "composition", "caption", "hashtags", "planned_date", "note", "source"}
 
@@ -384,7 +384,7 @@ BLOCKER_CODES = {"missing_background": "missing_image", "missing_source": "missi
                  "logo_placeholder": "logo_placeholder", "footer_incomplete": "contacts",
                  "footer_too_long": "contacts", "truncated": "truncated", "content_dropped": "content_dropped",
                  "content_omitted": "content_omitted", "trial_background": "trial_background",
-                 "qr_missing": "qr_missing"}
+                 "qr_missing": "qr_missing", "design_unknown": "design"}
 ADVICE_CODES = ("small_text", "long_headline", "low_res")
 MIN_SLIDES, MAX_SLIDES = 2, 20       # Instagram's limits for a swipe post
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
@@ -457,6 +457,9 @@ def validate_rendered(p: dict, settings: dict, images: list, info: dict) -> dict
                     ("truncated", "content_omitted", "content_dropped", "missing_background", "qr_missing") else "") + msg, slide)
             elif w["code"] in ADVICE_CODES:
                 add(advice, w["code"], (f"Slide {i}: " if slide else "") + w["message"], slide)
+        part = comp["slides"][i - 1] if carousel and i <= len(comp["slides"]) else comp
+        if creative.is_scene(part.get("background") or comp.get("background")) and not any(n == "tag" for n, _ in inf.get("boxes") or []):
+            add(blockers, "scene", "The words “Illustrative image” are missing from a made-up scene. Choose another design.", slide)
         if not developer and inf.get("own_words_drawn", 1) == 0:
             add(blockers, "blank", (f"Slide {i} has" if slide else "The poster has") +
                 " no words of its own on it. Add its text, or remove the slide.", slide)
@@ -1055,6 +1058,9 @@ def clearance_hold(p: dict | None, ended_ok: bool = False, deal: bool = False, s
     if not p or p.get("status") not in ("draft", "ready"):
         return None
     h = wording_hold(p)
+    art = creative.hold(p, ended_ok)
+    if art:
+        return h or _hold(*art, creative.ACTION)
     fp = clearance_fp(p)
     compared = (p.get("review") or {}).get("claims_cfp") == fp
     if h and h["code"] == "source" and p["status"] == "ready" and (compared or cleared(p)):
@@ -1236,12 +1242,16 @@ def _save_image(im: Image.Image, path: Path, ext: str) -> None:
         im.save(path, "JPEG", quality=95, subsampling=0)
 
 
-def _read_back(p: dict, path: Path) -> None:
-    """The permit's QR code is read on the very file that would be posted. Unreadable, or not checkable here: not saved."""
+def _read_back(p: dict, path: Path, info: dict) -> None:
+    """The very file that would be posted is looked at again: the permit's QR code, and on a clean advert every detail of
+    the deal and its property picture. Unreadable, not the same, or not checkable here: not saved."""
+    comp, d = p["composition"], claims.deal_of(p)
     try:
         with Image.open(path) as im:
-            permits.check_picture(im, claims.deal_of(p))
-    except permit_qr.QrError as e:
+            permits.check_picture(im, d)
+            if d and comp.get("style") == "clean":
+                deal_design.verify(im.convert("RGB"), comp, info, {"project": d.get("project"), "developer": d.get("developer")} | (d.get("facts") or {}))
+    except (permit_qr.QrError, deal_design.DesignError) as e:
         raise NotReady(str(e)) from e
 
 
@@ -1273,7 +1283,7 @@ def render_export(pid: str, fmt: str | None = None) -> str:
     tmp = config.data_path("exports", f".tmp-{db.new_id()}.{ext}")
     try:
         _save_image(im, tmp, ext)
-        _read_back(p, tmp)
+        _read_back(p, tmp, info)
         tmp.rename(config.DATA_DIR / "exports" / name)
     finally:
         tmp.unlink(missing_ok=True)

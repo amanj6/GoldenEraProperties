@@ -23,6 +23,15 @@ Reading one developer flyer (2A; both deal switches must be set in this window a
     python scripts/openai_trial.py read-tidy DEAL                    # deletes the private files once all costs are settled
 The suggestions appear on the deal's own screen. Live use is refused in code: the amounts are provisional too.
 
+Artwork and designs (2C; GEP_CREATIVE_DESIGN=1 in this window as well). None of it is approved for live use:
+    python scripts/openai_trial.py [--mock] art-ask art|scene THEME PALETTE [--variant N]   # reuses artwork that exists
+    python scripts/openai_trial.py [--mock] art-recover              # finished pictures start waiting; never sends
+    python scripts/openai_trial.py [--mock] design-ask deal|regular ID     # one suggestion per kind of advert
+    python scripts/openai_trial.py clean-prepare DEAL                # saves the exact picture to look at; sends nothing
+    python scripts/openai_trial.py [--mock] clean-ask DEAL --picture FINGERPRINT
+    python scripts/openai_trial.py clean-tidy DEAL
+A person accepts artwork under Family tools, and compares a cleaned area on the deal's own screen.
+
 Live work stays refused in code (LIVE_AUTHORISED = False, PILOT_MANIFEST = None): no switch, key
 or command here can enable it. A missing ledger is reported, never recreated.
 
@@ -42,7 +51,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app import ai_budget, ai_copy, ai_jobs, ai_trial, config, db, deals, flyer_openai, posts  # noqa: E402
+from app import ai_budget, ai_copy, ai_jobs, ai_trial, cleanup_ai, config, creative, creative_ai, db, deals, flyer_openai, posts  # noqa: E402
 from app.providers import openai_mock, secrets  # noqa: E402
 
 PILOT_PROMPT = ("Golden-hour view across a modern Dubai waterfront skyline, calm water, no text, no logos, "
@@ -205,6 +214,8 @@ def main(argv=None) -> int:
     ap.add_argument("--mock", action="store_true", help="synthetic stand-in, isolated folders only")
     ap.add_argument("command")
     ap.add_argument("arg", nargs="?")
+    ap.add_argument("more", nargs="*")
+    ap.add_argument("--variant", type=int, default=1, help="with art-ask: another version, on purpose")
     ap.add_argument("--actual-usd", type=float)
     ap.add_argument("--unbilled", action="store_true")
     ap.add_argument("--note", help="with reconcile: what you checked and when; kept with the amount (no names or keys)")
@@ -239,7 +250,7 @@ def main(argv=None) -> int:
     except ai_budget.BudgetRefused as e:
         print(f"Refused: {e.message}", file=sys.stderr)
         return 2
-    except (deals.DealError, posts.Conflict) as e:
+    except (deals.DealError, creative.CreativeError, posts.Conflict) as e:
         print(f"Refused: {e}", file=sys.stderr)
         return 2
     except KeyError:
@@ -260,6 +271,47 @@ def _read_flyer(cmd: str, args, transport) -> int:
         return 2
     else:
         _print((flyer_openai.count if cmd == "read-count" else flyer_openai.read_deal)(args.arg, args.picture, transport))
+    return 0
+
+
+# Made-up suggestions for --mock only: known parts, not chosen by any AI.
+MOCK_DESIGNS = {"deal": [{"layout": "story", "frame": "double", "art": "rays", "palette": "burgundy_cream"}, {"layout": "framed", "frame": "corners", "art": "library", "palette": "navy_gold"}]}
+
+
+def _creative(cmd: str, args, fake, transport) -> int:
+    if cmd == "art-recover":
+        _print(creative_ai.recover(transport))
+    elif not args.arg:
+        print("Refused: say what it is for (see --help).", file=sys.stderr)
+        return 2
+    elif cmd == "art-ask":
+        role = {"art": creative.ART, "scene": creative.SCENE}.get(args.arg, "")
+        theme, palette = (args.more + ["", ""])[:2]
+        _print(creative_ai.ask_picture(role, theme, palette, variant=args.variant, transport=transport))
+    elif cmd == "design-ask":
+        p = posts.get((args.more or [""])[0])
+        if not p or args.arg not in ("deal", "regular"):
+            raise KeyError
+        if args.arg == "deal":
+            d, comp = deals._deal(p["id"])[1], p["composition"]
+            shape = creative.shape_of(d, comp.get("picture") if comp.get("style") == "clean" else None)
+        else:
+            if creative.regular_ok(p):
+                raise creative.CreativeError(creative.regular_ok(p))
+            shape = creative.regular_shape(p)
+        if fake:
+            fake.copy_output = {"designs": MOCK_DESIGNS["deal"] if args.arg == "deal" else
+                                [{"layout": shape["layouts"][0], "palette": "burgundy_cream", "background": "keep" if shape["photo"] else "library"}]}
+        _print(creative_ai.ask_recipe(args.arg, shape, transport=transport))
+    elif cmd == "clean-prepare":
+        _print(cleanup_ai.prepare(args.arg))
+    elif cmd == "clean-tidy":
+        _print(cleanup_ai.tidy(args.arg))
+    elif not args.picture:
+        print("Refused: look at the picture from clean-prepare first, then give its fingerprint with --picture.", file=sys.stderr)
+        return 2
+    else:
+        _print(cleanup_ai.ask(args.arg, args.picture, transport=transport))
     return 0
 
 
@@ -309,6 +361,10 @@ def _run(cmd: str, args) -> int:
             fake.copy_output = MOCK_READING if cmd == "read-flyer" else MOCK_DRAFT
         if cmd in ("read-prepare", "read-count", "read-flyer", "read-recover", "read-tidy"):
             return _read_flyer(cmd, args, t)
+        if cmd in ("art-ask", "art-recover", "design-ask", "clean-prepare", "clean-ask", "clean-tidy"):
+            if fake:
+                fake.draw = openai_mock.stand_in_picture
+            return _creative(cmd, args, fake, t)
         if cmd in ("submit", "edit"):
             _print(ai_jobs.submit_batch("generate" if cmd == "submit" else "edit", specs("generate" if cmd == "submit" else "edit"),
                                         envelope="pilot", settings=s, transport=t, quality=args.quality, label="pilot"))
@@ -325,10 +381,11 @@ def _run(cmd: str, args) -> int:
         elif cmd == "mock-finish" and fake:
             for b in list(fake.batches):
                 if fake.batches[b]["status"] not in ai_jobs.TERMINAL_BATCH:
+                    fake.draw = openai_mock.stand_in_picture if creative.on() else None
                     fake.finish(b)
             print("Synthetic batches finished.")
         elif cmd == "render":
-            r = next((x for x in reversed(ai_trial.results()) if x["file"] and not x["stale"]), None)
+            r = next((x for x in reversed(ai_trial.results()) if x["file"] and not x["stale"] and not str(x["target"]).startswith("creative")), None)
             if not r:
                 sys.exit("No fresh trial picture yet: the app keeps using local designs.")
             out, images, info = ai_trial.render_trial(r["id"], trial_comp(), s)

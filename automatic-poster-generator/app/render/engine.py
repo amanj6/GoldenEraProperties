@@ -361,13 +361,31 @@ def _maybe_under(ctx: Ctx, im: Image.Image, size, focus) -> Image.Image:
     return out
 
 
-def background_is_ai(ctx: Ctx) -> bool:
+def _background_asset(ctx: Ctx) -> dict:
     bg = ctx.comp.get("background") or {}
     if bg.get("kind") != "asset" or not bg.get("asset_id"):
-        return False
+        return {}
     from .. import db
-    a = db.one("SELECT kind FROM assets WHERE id=?", (bg["asset_id"],))
-    return bool(a and a["kind"] == "ai")
+    return db.one("SELECT kind, meta FROM assets WHERE id=?", (bg["asset_id"],)) or {}
+
+
+def _background_kind(ctx: Ctx) -> str | None:
+    return _background_asset(ctx).get("kind")
+
+
+def background_is_ai(ctx: Ctx) -> bool:
+    return _background_kind(ctx) in ("ai", "scene")
+
+
+def draw_stand_in(ctx: Ctx) -> None:
+    """Offline demonstration artwork says so across the picture (and can never be approved)."""
+    a = _background_asset(ctx)
+    if a.get("kind") not in ("deco_art", "scene") or (a.get("meta") or {}).get("stand_in") is False:
+        return
+    y = ctx.H // 2
+    ImageDraw.Draw(ctx.canvas).rectangle([0, y - 40, ctx.W, y + 40], fill=(176, 22, 22))
+    text_box(ctx, "STAND-IN ARTWORK — NOT FOR POSTING", "sans_k", (20, y - 34, ctx.W - 40, 68), max_size=48, min_size=30, color=(255, 255, 255),
+             align="center", valign="middle", max_lines=1, auto_contrast=False)
 
 
 def vertical_fade(size, top_alpha: int, bottom_alpha: int, color) -> Image.Image:
@@ -763,7 +781,15 @@ def draw_qr(ctx: Ctx) -> None:
 
 
 def draw_illustrative_tag(ctx: Ctx) -> None:
-    if not ctx.comp.get("illustrative_tag", True) or not background_is_ai(ctx):
+    scene = _background_kind(ctx) == "scene"          # an accepted made-up scene always says so; no setting hides it
+    if not scene and (not ctx.comp.get("illustrative_tag", True) or not background_is_ai(ctx)):
+        return
+    if scene:                                          # on its own dark label beside the logo, where no design puts words
+        x = ctx.M if float((ctx.comp.get("logo") or {}).get("x") or 0) > 0.5 else ctx.W - ctx.M - 290
+        ImageDraw.Draw(ctx.canvas).rounded_rectangle([x, 44, x + 290, 96], radius=10, fill=(20, 20, 20))
+        text_box(ctx, "Illustrative image", "sans_b", (x + 10, 48, 270, 44), max_size=28, min_size=26, color=(255, 255, 255), align="center",
+                 valign="middle", max_lines=1, auto_contrast=False)
+        ctx.boxes.append(("tag", (x, 44, x + 290, 96)))
         return
     text_box(ctx, "Illustrative image", "sans_i", (ctx.M, ctx.content_bottom - 44, 360, 32),
              max_size=22, min_size=20, color=(255, 255, 255))
@@ -1731,6 +1757,7 @@ def _render_one(comp: dict, settings: dict, size) -> tuple[Image.Image, dict, Ct
         draw_whatsapp_corner(ctx)
         draw_illustrative_tag(ctx)
         draw_photo_credit(ctx)
+        draw_stand_in(ctx)
     finally:
         _DRAWN.log = None
     draw_footer(ctx)
