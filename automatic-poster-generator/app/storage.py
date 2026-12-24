@@ -55,7 +55,7 @@ def read_upload(data: bytes) -> Image.Image:
 
 def save_asset(im: Image.Image, kind: str, *, source: str = "", license: str = "",
                permission: bool = False, prompt: str = "", label: str = "",
-               meta: dict | None = None, keep_alpha: bool = False, original_bytes: bytes | None = None) -> dict:
+               meta=None, keep_alpha: bool = False, original_bytes: bytes | None = None) -> dict:
     """Store an image under data/assets (and the untouched upload under data/originals)."""
     asset_id = db.new_id()
     sub = "originals" if kind == "developer_original" else "assets"
@@ -74,7 +74,7 @@ def save_asset(im: Image.Image, kind: str, *, source: str = "", license: str = "
         "id": asset_id, "kind": kind, "filename": f"{sub}/{fname}",
         "width": im.width, "height": im.height, "source": source, "license": license,
         "permission": 1 if permission else 0, "prompt": prompt, "label": label,
-        "created_at": db.now_iso(), "meta": meta or {},
+        "created_at": db.now_iso(), "meta": meta(path) if callable(meta) else meta or {},      # callable: facts about the finished file
     }
     db.insert("assets", row)
     return db.one("SELECT * FROM assets WHERE id=?", (asset_id,))

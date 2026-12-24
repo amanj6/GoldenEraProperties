@@ -137,6 +137,27 @@ def picture(key: str) -> bytes:
     return data
 
 
+ELSEWHERE = ("This artwork was asked for from another data folder. Open the app with that folder and decide there, so that the picture is kept "
+             "where your posts are. Nothing was changed.")
+
+
+def _at_home(about: dict) -> bool:
+    """Is this the data folder from which this picture was asked for? The decision is kept beside the ledger, the picture in the
+    app's data, so a yes in a throwaway folder would lose it and a no would delete it."""
+    from . import ai_trial
+    return (ai_trial.origin(about["request_ref"]) or {}).get("folder") == config.data_folder_mark()
+
+
+def look_again(about: dict, png: bytes) -> bool:
+    """Command window only: artwork that was accepted here and is missing from this app's library (an older backup was put
+    back) waits for a person once more. Not for artwork that was turned down or stopped. Asks nobody and costs nothing."""
+    if decision(about["key"]) != "accepted" or creative.find(about["key"]) or not _at_home(about) or hashlib.sha256(png).hexdigest() != about["sha256"]:
+        return False
+    _safely("private_delete", _path(about["key"], "decided", "json"))
+    put(about, png)
+    return True
+
+
 def decide(key: str, use: bool, confirmed=(), sha256: str | None = None) -> dict | None:
     """A person's decision about exactly the picture that was shown. Turned down: the picture is deleted."""
     creative._need_on()
@@ -144,6 +165,8 @@ def decide(key: str, use: bool, confirmed=(), sha256: str | None = None) -> dict
         raise CreativeError("Artwork is accepted on the laptop.")
     with db._lock:
         about = _about(key)
+        if about["stand_in"] is False and not _at_home(about):
+            raise CreativeError(ELSEWHERE)
         a = None
         if use is True:
             data = picture(key)

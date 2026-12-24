@@ -267,11 +267,10 @@ def accept(png: bytes, about: dict, confirmed) -> dict:
             return old
         clean = Image.new("RGB", im.size)
         clean.paste(im)                                     # pixels only, nothing hidden in the file
-        a = storage.save_asset(clean, role, keep_alpha=True, source="Stand-in, not AI" if about.get("stand_in") is not False else "AI artwork, accepted by a person",
-                               label=THEMES[role][about["theme"]])
-        meta = {k: about.get(k) for k in ("role", "theme", "palette", "shape", "version", "key", "request_ref", "requested_at")}
-        db.update("assets", "id", a["id"], {"meta": meta | {"stand_in": about.get("stand_in") is not False, "sha256": file_hash(a), "accepted_at": db.now_iso(),
-                                                            "confirmed": sorted(CONFIRM[role])}})
+        meta = {k: about.get(k) for k in ("role", "theme", "palette", "shape", "version", "key", "request_ref", "requested_at")} | {
+            "stand_in": about.get("stand_in") is not False, "accepted_at": db.now_iso(), "confirmed": sorted(CONFIRM[role])}
+        a = storage.save_asset(clean, role, keep_alpha=True, source="Stand-in, not AI" if meta["stand_in"] else "AI artwork, accepted by a person",      # one step: never half accepted
+                               label=THEMES[role][about["theme"]], meta=lambda f: meta | {"sha256": hashlib.sha256(f.read_bytes()).hexdigest()})
         return _row(a["id"])
 
 

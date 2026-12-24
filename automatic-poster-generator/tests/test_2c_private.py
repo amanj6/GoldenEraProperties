@@ -17,7 +17,7 @@ from app.creative import ART
 from app.providers import openai_mock
 from tests.creative_helpers import art_png, fake_ai, ledger
 from tests.test_2a_private_files import broad_files, no_chmod
-from tests.test_2a_recovery import UNSAFE, spoil
+from tests.test_2a_recovery import foreign, spoil, UNSAFE
 from tests.test_2b_permits import nothing_gets_out, press, start, switches_on
 from tests.test_2c_artwork import ROW, SHAPE, TICKS, billable, deal_with, made, use
 from tests.test_2c_cleanup import accept, cleaned, look, planned
@@ -383,7 +383,7 @@ def test_nothing_is_sent_when_the_answer_could_not_be_kept_private(client, ai, m
     ai.copy_output = {"designs": [ROW]}
     with monkeypatch.context() as m:
         if why == "folder":
-            m.setattr(os, "getuid", lambda real=os.getuid(): real + 1)
+            foreign(m)
         else:
             m.setattr(fo, "PRIVATE_STORAGE", False)
         r = ask()

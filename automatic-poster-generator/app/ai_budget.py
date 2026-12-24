@@ -44,6 +44,7 @@ import json
 import math
 import os
 import sqlite3
+import stat
 import struct
 import time
 import uuid
@@ -379,7 +380,8 @@ def _create(p: Path, identity: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex}.init")
     try:
-        c = _open(tmp, "rwc")
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))      # private before anything is in it
+        c = _open(tmp, "rw")
         try:
             c.execute("PRAGMA journal_mode=DELETE")
             c.executescript(SCHEMA)
@@ -391,17 +393,47 @@ def _create(p: Path, identity: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+NOT_PRIVATE = ("The spending ledger or its folder is not certainly private to this user (a link, another owner, or rights that could not be "
+               "put right), so it was not opened and new spending is blocked.")
+
+
+def _keep_private(p: Path, change: bool = True) -> None:
+    """Before the ledger is opened: its folder, the ledger and SQLite's helper files (-wal, -shm, -journal) must be real, this
+    user's own, and not open to others. Too open rights are put right and looked at again; anything else is refused. A missing
+    file is fine: SQLite gives a new helper file the rights of the ledger. ``change=False`` (looking) corrects nothing and
+    refuses only links, other kinds of file and other owners. Works by name, never by opening: closing a database file would
+    drop this process's own SQLite locks on it. Not on Windows, which has no such rights."""
+    if os.name != "posix":
+        return
+    for f, kind, others in ((p.parent, stat.S_ISDIR, 0o022), *((p.with_name(p.name + x), stat.S_ISREG, 0o077) for x in ("", "-wal", "-shm", "-journal"))):
+        try:
+            for last in (False, True):
+                s = os.lstat(f)
+                if not kind(s.st_mode) or s.st_uid != os.getuid():
+                    raise LedgerUntrusted(NOT_PRIVATE)
+                if not s.st_mode & others or not change:
+                    break
+                if last:                                          # a computer may accept a change and ignore it
+                    raise LedgerUntrusted(NOT_PRIVATE)
+                os.chmod(f, stat.S_IMODE(s.st_mode) & ~others)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise LedgerUntrusted(NOT_PRIVATE)
+
+
 def connect() -> sqlite3.Connection:
     """Opens the existing ledger. Never creates one (except a synthetic one in tests or isolated
     --mock runs) and never writes to a file without a valid identity."""
     p = db_path()
-    if not p.exists():
+    if not os.path.lexists(p):
         if not AUTO_MOCK_LEDGER:
             raise LedgerMissing()
         try:
             _create(p, {"kind": "mock", "ledger_id": uuid.uuid4().hex, "created_at": _iso()})
         except FileExistsError:
             pass                        # another session made it a moment ago
+    _keep_private(p)
     try:
         c = _open(p, "rw")
     except sqlite3.DatabaseError:
@@ -431,6 +463,8 @@ def init_ledger(kind: str) -> dict:
     p = db_path()
     if p.exists() or p.with_name(p.name + "-wal").exists():
         raise LedgerUntrusted("A spending ledger already exists here; it is never replaced.")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _keep_private(p)                      # before the installation record, which is written only once
     ident = {"kind": kind, "ledger_id": uuid.uuid4().hex, "created_at": _iso()}
     if kind == "live":
         inst = installation_file()
@@ -489,6 +523,7 @@ IN_USE = ("The spending ledger could not be looked at without changing it: it is
 def inspect(fn):
     """fn(connection) on the existing ledger, exactly as it lies there. Creates, repairs and writes nothing, not even helper files."""
     for attempt in range(3):
+        _keep_private(db_path(), change=False)
         try:
             with readonly.opened(db_path()) as c:
                 return fn(c)
@@ -729,6 +764,7 @@ def mark_unresolved(c, sid: str, reason: str) -> None:
 
 
 MIN_NOTE = 15          # characters. It makes a person say what was checked; it cannot prove that they did
+BATCH_HOURS = 25           # a batch ends within 24 hours; before that nobody closes its amount at zero
 
 
 def reconcile_manually(sid: str, actual: int | None, confirmed_unbilled: bool = False, note: str = "") -> dict:
@@ -741,10 +777,16 @@ def reconcile_manually(sid: str, actual: int | None, confirmed_unbilled: bool = 
             raise BudgetRefused("not_unresolved", "Only an unresolved amount can be reconciled by hand.")
         if confirmed_unbilled and actual is not None:
             raise BudgetRefused("bad_request", "Give either the billed amount or 'not billed', not both.")
-        flyer = c.execute("SELECT i.status FROM ai_job_items i JOIN ai_jobs j ON j.id=i.job_id WHERE i.spend_id=? AND j.kind IN ('count','read')", (sid,)).fetchone()
-        if flyer and (not actual or flyer["status"] != "imported") and len(note.strip()) < MIN_NOTE:
-            raise BudgetRefused("no_evidence", "Closing a flyer request at zero, or one that brought no usable answer, needs --note: what you "
+        asked = c.execute("SELECT i.status, j.mode FROM ai_job_items i JOIN ai_jobs j ON j.id=i.job_id WHERE i.spend_id=? AND (j.kind IN ('count','read') "
+                          "OR i.target LIKE 'creative%')", (sid,)).fetchone()
+        if asked and (not actual or asked["status"] != "imported") and len(note.strip()) < MIN_NOTE:
+            raise BudgetRefused("no_evidence", "Closing a flyer or artwork request at zero, or one that brought no usable answer, needs --note: what you "
                                                "checked (OpenAI's usage page and its statement about counting), and when. Nothing was changed.")
+        if asked and not actual and asked["mode"] == "batch" and asked["status"] != "imported":
+            sent = c.execute("SELECT max(at) FROM ai_events WHERE kind='creative_attempt' AND spend_id=?", (sid,)).fetchone()[0]
+            if sent and (now() - datetime.fromisoformat(sent)).total_seconds() < BATCH_HOURS * 3600:
+                raise BudgetRefused("still_running", "This batch may still be running and be billed until a day after it was sent, so it cannot be closed "
+                                                     "at zero yet. Its amount stays held.")
         if confirmed_unbilled:
             release(c, sid, "family confirmed unbilled. " + note)
         elif _count(actual) is None:

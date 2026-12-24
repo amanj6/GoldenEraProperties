@@ -3,6 +3,7 @@ folder next to the app called ``data``), except the optional Cloudflare token wh
 is kept in the user's private settings folder outside the project."""
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -54,6 +55,11 @@ def ai_trial_dir() -> Path:
     downloads, and a restored backup can never roll the ledger back or lose a reservation."""
     override = os.environ.get("GEP_AI_TRIAL_DIR")
     return Path(override) if override else secrets_dir() / "ai-trial"
+
+
+def data_folder_mark() -> str:
+    """A fingerprint of where this app keeps its data (the folder's place, not its contents), so that a request can remember it."""
+    return hashlib.sha256(str(DATA_DIR.resolve()).encode()).hexdigest()[:24]
 
 
 def data_path(*parts: str) -> Path:

@@ -78,10 +78,11 @@ def _item(c, i) -> tuple[list[str], list[str]]:
     kind = i.get("kind")
     if kind in ("count", "read"):
         return [NAME_IT.format(kind=kind)], [] if ai_budget.READING_APPROVED is True else [ai_jobs.PROVISIONAL]
+    forbidden = [ai_jobs.CREATIVE_LOCK] if (kind in ("recipe", "clean") or ai_jobs._creative(i.get("target"))) and ai_budget.CREATIVE_APPROVED is not True else []
     todo = _money(c, i.get("purpose"), i.get("max_micro"))
     if ai_jobs.attempted_key(c, ai_jobs.record_key(str(i.get("mode")), str(i.get("endpoint")), {"payload_sha256": i.get("payload_sha256")})):
         todo.append("This approved request was already sent once.")
-    return todo, []
+    return todo, forbidden
 
 
 def report(s: dict, kind: str | None = None, pid: str = "", picture: str = "") -> dict:
@@ -96,6 +97,7 @@ def report(s: dict, kind: str | None = None, pid: str = "", picture: str = "") -
            "pilot_manifest": {"id": m.get("id"), "items": [i.get("name") if isinstance(i, dict) else None for i in items]} if isinstance(m, dict) else None,
            "live_setting": switch(s, "openai_live"), "live_env": os.environ.get("GEP_OPENAI_LIVE") == "1", "key": key,
            "spending_enabled": switch(s, "openai_enabled"), "flyer_reading_amounts_approved": ai_budget.READING_APPROVED,
+           "creative_amounts_approved": ai_budget.CREATIVE_APPROVED, "collecting_permitted_in_code": openai_api.may_collect(),
            "flyer_reading_switches": flyer_reading.on()}
     if req:
         out["request"] = {k: req["record"][k] for k in ("payload_sha256", "picture", "model", "prompt_version")} | \

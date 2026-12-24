@@ -387,7 +387,9 @@ GEP_NO_BROWSER=1 .venv/bin/python -m app.run
     `python scripts/openai_trial.py status`, `preflight` and `ledger-identity` only look
     (`app/ai_preflight.py`, `app/readonly.py`): offline, no file is created, repaired or changed,
     and the key file is never opened. `count-recover` finishes an interrupted token count without
-    sending anything; `--mock` commands run only
+    sending anything. `art-approval` prints the exact approval entry for one artwork and opens
+    nothing; `art-recover` finishes artwork from what is saved here and contacts OpenAI only with
+    `--retrieve` (never to send; steps in `docs/PROJECT_CONTEXT.md`, section 14). `--mock` commands run only
     with `GEP_DATA_DIR`, `GEP_SECRETS_DIR` and `GEP_AI_TRIAL_DIR` inside `.local/tmp`.
   * `app/content/`: the 40 topics, 12 swipe posts (`carousels.py`), reply templates and checklists.
   * `app/trust.py`: client stories, team and deals.
