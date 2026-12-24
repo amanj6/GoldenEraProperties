@@ -27,6 +27,8 @@ Rules:
   before the upload, the batch creation and a standard request. A dispatch attempt is recorded
   before sending; an attempted request never gets another paid attempt (even after a release,
   expiry or cancellation), while a proven pre-send stop leaves it eligible.
+* Artwork (2C): its window holds a mark while it can still send, so recovery cannot write it off meanwhile, and every
+  condition is asked once more after the attempt was recorded (the laptop may have slept there).
 """
 from __future__ import annotations
 
@@ -133,31 +135,36 @@ def _png_of(body: dict) -> bytes | None:
 
 
 def _approved_item(kind: str, mode: str, endpoint: str, model: str, purpose: str, envelope: str, body: dict,
-                   amount: int) -> dict:
+                   amount: int, target=None, version=None) -> dict:
     """The one reviewed approval that covers exactly this outgoing request, or a refusal."""
     m = openai_api.PILOT_MANIFEST
     if not openai_api.LIVE_AUTHORISED or not isinstance(m, dict) or not m.get("items"):
         raise LiveRefused("There is no approved pilot request, so nothing may be sent.")
     if envelope != "pilot":
         raise BudgetRefused("pilot_only", "Live work uses only the pilot allowance.")
-    if (kind in ("recipe", "clean")) and ai_budget.CREATIVE_APPROVED is not True:
-        raise BudgetRefused("provisional", "Creative requests are not approved, so nothing may be sent.")
+    if (kind in ("recipe", "clean") or _creative(target)) and ai_budget.CREATIVE_APPROVED is not True:
+        raise BudgetRefused("provisional", CREATIVE_LOCK)
     if kind in ("count", "read") and ai_budget.READING_APPROVED is not True:
         raise BudgetRefused("provisional", PROVISIONAL)
-    return covering_item(m["items"], kind, mode, endpoint, model, purpose, envelope, body, amount)
+    return covering_item(m["items"], kind, mode, endpoint, model, purpose, envelope, body, amount, target, version)
 
 
+CREATIVE_LOCK = "Creative requests are not approved, so nothing may be sent."
 PROVISIONAL = "The amounts for reading a flyer are provisional and not approved, so nothing may be sent."
 
 
-def covering_item(items: list, kind: str, mode: str, endpoint: str, model: str, purpose: str, envelope: str, body: dict, amount: int) -> dict:
-    """The one approval on this list for exactly this request and amount, or a refusal. Grants nothing by itself."""
+def covering_item(items: list, kind: str, mode: str, endpoint: str, model: str, purpose: str, envelope: str, body: dict, amount: int,
+                  target=None, version=None) -> dict:
+    """The one approval on this list for exactly this request and amount, or a refusal. Grants nothing by itself. An artwork's
+    approval also names the artwork, so the same words cannot go out as something else."""
     digest = payload_digest(body)
     item = next((i for i in items if isinstance(i, dict) and i.get("payload_sha256") == digest
                  and i.get("mode") == mode and i.get("endpoint") == endpoint), None)
     if item is None:
         raise BudgetRefused("not_approved", "This exact request is not on the approved pilot list.")
     expect = {"envelope": envelope, "purpose": purpose, "kind": kind, "model": model}
+    if _creative(target) or item.get("target") is not None:
+        expect |= {"target": target, "target_version": version}
     if any(item.get(k) != v for k, v in expect.items()) or item.get("count") != 1 \
             or int(body.get("n") or 1) != 1:
         raise BudgetRefused("not_approved", "The request does not match its approval.")
@@ -189,15 +196,16 @@ def _pilot_check(c, kind: str, mode: str, endpoint: str, model: str, prepared: l
         raise BudgetRefused("one_request", "A pilot batch carries exactly one approved request.")
     p = prepared[0]
     if str(p["spec"]["target"]).startswith("creative") and ai_budget.CREATIVE_APPROVED is not True:
-        raise BudgetRefused("provisional", "Creative requests are not approved, so nothing may be sent.")
+        raise BudgetRefused("provisional", CREATIVE_LOCK)
     png = (p["spec"].get("source") or {}).get("png")
     if kind == "edit" and png and png != _png_of(p["body"]):
         raise BudgetRefused("not_approved", "The source picture is not the approved one.")
-    _approved_item(kind, mode, endpoint, model, purpose, envelope, p["body"], p["authorised"])
+    _approved_item(kind, mode, endpoint, model, purpose, envelope, p["body"], p["authorised"], p["spec"]["target"], p["spec"]["target_version"])
     if c.execute("SELECT 1 FROM ai_spend WHERE envelope='pilot' AND state IN ('reserved','submitted','unresolved')"
                  ).fetchone():
         raise BudgetRefused("pilot_busy", "Another pilot request is still open; reconcile it first.")
-    if _attempted(c, mode, endpoint, p["body"]):
+    ways = ("batch", "standard") if _creative(p["spec"]["target"]) else (mode,)      # one picture, whichever way and version number
+    if any(_attempted(c, m, endpoint, p["body"]) for m in ways):
         raise BudgetRefused("already_attempted", "This approved request was already sent once; it never gets "
                                                  "another paid attempt.")
 
@@ -288,6 +296,7 @@ def _open_job(c, kind: str, mode: str, endpoint: str, model: str, prepared: list
         items.append({"id": iid, "custom_id": iid, "spend_id": sid, "body": p["body"]})
         if _creative(p["spec"]["target"]):                      # genuine or stand-in: settled here, with the request itself
             ai_budget.event(c, "creative_origin", sid, "live" if live else "stand-in")
+            ai_budget.event(c, "creative_folder", sid, config.data_folder_mark())           # and where it will be accepted
     return job_id, items
 
 
@@ -303,7 +312,9 @@ def _set_item(c, item_id: str, status: str, note: str = "") -> None:
 
 def _release_job(job_id: str, reason: str, freeze: bool = False) -> None:
     with ai_budget.tx() as c:
-        for it in c.execute("SELECT id, spend_id FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall():
+        for it in c.execute("SELECT i.id, i.spend_id, s.state FROM ai_job_items i JOIN ai_spend s ON s.id=i.spend_id WHERE i.job_id=?", (job_id,)).fetchall():
+            if it["state"] in ("settled", "released"):               # already closed, perhaps by a person: left as it is
+                continue
             ai_budget.release(c, it["spend_id"], reason)
             _set_item(c, it["id"], "released", reason)
         _set_job(c, job_id, status="refused", note=reason)
@@ -325,10 +336,10 @@ def _unresolve_job(job_id: str, reason: str, status: str = "unknown", item_statu
 _TX = contextvars.ContextVar("ai_jobs_dispatch_tx", default=None)   # the attempt's own transaction
 
 
-def _live_recheck(client, job_id: str | None = None, c=None) -> str | None:
+def _live_recheck(client, job_id: str | None = None, c=None, mine: bool = False) -> str | None:
     """Every live condition again (switches, key, trusted ledger) and the exact approval of each
     outgoing request (payload, endpoint, mode, kind, category, source and cap), plus any earlier
-    attempt of the same operation. Mocks skip it."""
+    attempt of the same operation (unless ``mine``: this window has just recorded it). Mocks skip it."""
     if client is None or client.mock:
         return None
     ok, why = openai_api.live_gate(db.get_settings(), "dispatch", c)
@@ -340,7 +351,7 @@ def _live_recheck(client, job_id: str | None = None, c=None) -> str | None:
     c = c or ai_budget.read()
     try:
         job = c.execute("SELECT kind, mode, endpoint, model FROM ai_jobs WHERE id=?", (job_id,)).fetchone()
-        rows = c.execute("SELECT i.body, s.purpose, s.envelope, s.reserved FROM ai_job_items i "
+        rows = c.execute("SELECT i.body, i.target, i.target_version, s.purpose, s.envelope, s.reserved FROM ai_job_items i "
                          "JOIN ai_spend s ON s.id = i.spend_id WHERE i.job_id=?", (job_id,)).fetchall()
         if not job or len(rows) != 1:
             return "the request is not a single approved pilot request"
@@ -348,10 +359,10 @@ def _live_recheck(client, job_id: str | None = None, c=None) -> str | None:
             try:
                 body = _outgoing(json.loads(r["body"]))
                 _approved_item(job["kind"], job["mode"], job["endpoint"], job["model"], r["purpose"], r["envelope"],
-                               body, r["reserved"])
+                               body, r["reserved"], r["target"], r["target_version"])
             except (BudgetRefused, LiveRefused) as e:
                 return f"the approval no longer covers this request: {getattr(e, 'message', str(e))}"
-            if _attempted(c, job["mode"], job["endpoint"], body):
+            if not mine and _attempted(c, job["mode"], job["endpoint"], body):
                 return "this approved request was already attempted"
     finally:
         if own:
@@ -411,7 +422,22 @@ def _begin_dispatch(job_id: str, client) -> str | None:
             ai_budget.event(c, "dispatch_attempt", None, _stored_key(job["mode"], job["endpoint"], stored))
             if stored.get("private") == "read":
                 ai_budget.event(c, "flyer_read_attempt", None, stored["original_sha256"])      # one reading per original, ever
+        for it in c.execute("SELECT target, spend_id FROM ai_job_items WHERE job_id=?", (job_id,)).fetchall():
+            if _creative(it["target"]):
+                ai_budget.event(c, "creative_attempt", it["spend_id"])          # when: a batch is not closed at zero within a day
+        _set_job(c, job_id)                                       # the waiting time after a crash counts from here
     return None
+
+
+def _slept(job_id: str, client, target) -> str | None:
+    """Artwork only: once more, directly before the send. The laptop may have slept since the attempt was recorded, and a
+    permission may be gone. This window knows that it has not sent, so it can stop; the attempt stays recorded."""
+    return (_dispatch_allowed(job_id) or _live_recheck(client, job_id, mine=True)) if _creative(target) else None
+
+
+def _unforeseen(err: Exception) -> ApiError:
+    """A fault of the connection library or a broken encoding, in fixed words. It may have come after sending."""
+    return err if isinstance(err, ApiError) else ApiError("unexpected", "The connection to OpenAI failed in an unexpected way.", ambiguous=True)
 
 
 def _freeze_for(e: Exception, where: str) -> None:
@@ -425,6 +451,24 @@ def _freeze_for(e: Exception, where: str) -> None:
 def submit_batch(kind: str, specs: list[dict], *, envelope: str, settings: dict, transport=None,
                  model: str = BATCH_IMAGE_MODEL, quality: str = "medium", label: str = "") -> dict:
     """Reserve and submit one Batch of generations or of edits (never mixed)."""
+    from . import flyer_openai
+    with flyer_openai.Sending() as sending:                       # held for artwork only, as long as this window can still send
+        return _send_batch(sending, kind, specs, envelope, settings, transport, model, quality, label)
+
+
+def _hold(sending, job_id: str, target) -> str | None:
+    """Artwork: could its answer be kept private here, and from now on nobody may write this request off."""
+    stop = _not_ready(job_id, target)
+    if stop or not _creative(target):
+        return stop
+    try:
+        sending.hold(job_id)
+    except (BudgetRefused, OSError):
+        return "The request could not be marked as running on this laptop."
+    return None
+
+
+def _send_batch(sending, kind: str, specs: list[dict], envelope: str, settings: dict, transport, model: str, quality: str, label: str) -> dict:
     try:
         client = openai_api.Client(settings, transport)          # refused before anything is reserved
         endpoint, prepared = _prepare(kind, "batch", specs, model, quality)
@@ -434,26 +478,34 @@ def submit_batch(kind: str, specs: list[dict], *, envelope: str, settings: dict,
     except (LiveRefused, NoSafeBound, BudgetRefused, Duplicate) as e:
         return _fallback(_code(e), getattr(e, "message", str(e)))
     _checkpoint("after_reserve")
-    stop = next(filter(None, (_not_ready(job_id, s["target"]) for s in specs)), None) or _dispatch_allowed(job_id) or _live_recheck(client, job_id)
+    target = next((s["target"] for s in specs if _creative(s["target"])), specs[0]["target"])
+    stop = _hold(sending, job_id, target) or _dispatch_allowed(job_id) or _live_recheck(client, job_id)
     if stop:                                                      # before the upload: nothing was sent
         _release_job(job_id, stop + "; nothing was sent")
         return _fallback("stopped", stop) | {"job_id": job_id}
     lines = [{"custom_id": it["custom_id"], "method": "POST", "url": endpoint, "body": it["body"]} for it in items]
     try:
         f = client.upload_batch_file(openai_api.jsonl(lines))
-    except ApiError as e:            # no batch exists, so nothing can have run
+        f["id"]
+    except Exception as err:         # no batch exists, so nothing can have run
+        e = _unforeseen(err)
         _release_job(job_id, f"input upload failed ({e.code}); nothing ran", freeze=e.freeze)
         return _fallback(e.code, e.message) | {"job_id": job_id}
     with ai_budget.tx() as c:
         _set_job(c, job_id, input_file_id=f["id"])
     _checkpoint("before_create")
     stop = _begin_dispatch(job_id, client)
+    if not stop:
+        _checkpoint("after_attempt")
+        stop = _slept(job_id, client, target)
     if stop:                                                      # never dispatched: safe to release
         _release_job(job_id, stop + "; nothing was sent")
         return _fallback("stopped", stop) | {"job_id": job_id}
     try:
         b = client.create_batch(f["id"], endpoint, {"local_job": job_id})
-    except ApiError as e:
+        b["id"]
+    except Exception as err:
+        e = _unforeseen(err)
         if e.refused:
             _release_job(job_id, f"batch creation refused ({e.code}); nothing ran", freeze=e.freeze)
             return _fallback(e.code, e.message) | {"job_id": job_id}
@@ -583,6 +635,9 @@ def _import_picture(job: dict, item: dict, body: dict) -> None:
     data = None
     if _creative(item["target"]):
         from . import flyer_openai
+        if item_cost_state(item["id"])["state"] == "released":            # closed as "not billed", and yet it brought a picture
+            with ai_budget.tx() as c:
+                ai_budget.freeze(c, "an artwork that was closed as not billed did bring a picture; check its amount on OpenAI's usage page")
         rel, data = f"results/{item['id']}.png", {"sha256": hashlib.sha256(png).hexdigest()}
         try:
             flyer_openai.private_write(config.ai_trial_dir() / rel, png)
@@ -659,17 +714,22 @@ def _hold_unsafe(jid: str, e: BudgetRefused) -> str:
     return _job(jid)["status"]
 
 
-def _resume_private(job: dict) -> str | None:
-    """A flyer request whose sending did not finish here. Provably never sent: released. Answer saved: carried on.
+def _young(job: dict) -> bool:
+    """So recent that an answer (or OpenAI's list of batches) may still be on its way."""
+    return (ai_budget.now() - datetime.fromisoformat(job["updated_at"])).total_seconds() < WAIT_SECONDS
+
+
+def _resume_private(job: dict) -> dict | None:
+    """A flyer or artwork request whose sending did not finish here. Provably never sent: released. Answer saved: carried on.
     Perhaps still waiting in another window: left alone. None: carry on with the ordinary steps."""
     from . import flyer_openai
     jid = job["id"]
     if flyer_openai.is_sending(jid):          # however old: that window is alive (the laptop may have slept) and could still send
-        return "waiting"
+        return {"state": "waiting"}
     try:
-        saved = saved_answer(jid, job["items"][0]["custom_id"])
+        saved = saved_answer(jid, job["items"][0]["custom_id"]) if job["mode"] == "standard" else None
     except BudgetRefused as e:
-        return _hold_unsafe(jid, e)
+        return {"state": _hold_unsafe(jid, e)} if job["kind"] in PRIVATE else _keep_open(jid, e)
     if saved is not None:
         with ai_budget.tx() as c:
             _mark_submitted(c, jid, "standard")
@@ -682,14 +742,63 @@ def _resume_private(job: dict) -> str | None:
             ai_budget.release(c, it["spend_id"], "stopped before sending; nothing was sent")
             _set_item(c, it["id"], "released", "nothing was sent")
             _set_job(c, jid, status="refused", note="nothing was sent")
-            return "refused"
-    age = (ai_budget.now() - datetime.fromisoformat(job["updated_at"])).total_seconds()
-    return "waiting" if age < WAIT_SECONDS else None
+            return {"state": "refused"}
+    return {"state": "waiting"} if job["mode"] == "standard" and _young(job) else None       # a batch can be looked up
 
 
 def _keep_open(jid: str, e: BudgetRefused) -> dict:
     """A creative answer that is not certainly private is not used. Its amount stays reserved, and nothing is asked again."""
     return {"job_id": jid, "state": "not_checked", "reason": f"{e.message} The answer was not used; its amount stays held."}
+
+
+AT_OPENAI = "at OpenAI"
+
+
+def recover_creative(client, by_hand: bool = False) -> list[dict]:
+    """Every open artwork, suggestion or clean-up request. Without a client it works from the ledger and the saved answers alone
+    and contacts nobody. Never sends. Only a request that provably never left, or one that OpenAI says did not run, is given
+    back; every other amount stays held. ``by_hand``: a batch that must have ended is handed to a person to settle."""
+    out = []
+    for job in jobs(open_only=True):
+        item = job["items"][0]
+        if not _creative(item["target"]):
+            continue
+        cost = item_cost_state(item["id"])
+        if job["mode"] == "standard" and job["status"] == "unknown" and cost["state"] in ("settled", "released"):
+            continue                                              # a person has closed it; nothing can be looked up
+        got = _resume_one(job, client)
+        ended = (ai_budget.now() - datetime.fromisoformat(job["updated_at"])).total_seconds() > ai_budget.BATCH_HOURS * 3600
+        if by_hand and got["state"] == AT_OPENAI and ended and cost["state"] not in ("settled", "released"):
+            _unresolve_job(job["id"], "handed to a person; may be billed; reconcile")
+            got["state"] = "unknown"
+        cost = item_cost_state(item["id"])
+        got |= {"spend_id": cost["id"], "held": ai_budget.usd(cost["reserved"] if cost["state"] not in ("settled", "released") else 0)}
+        if cost["state"] == "unresolved":
+            got["next"] = (f"Its amount stays held until a person has looked on OpenAI's usage page: then reconcile {cost['id']} with --actual-usd AMOUNT or "
+                           "--unbilled, and --note \"what you checked, and when\". It is never sent again.")
+        elif got["state"] == AT_OPENAI:
+            got["next"] = ("Nobody was asked. art-recover --retrieve collects it (that needs a permission in the app's code and never sends). To settle the cost by hand "
+                           "instead, art-recover --by-hand, a day after it was sent.")
+        elif got["state"] == "waiting":
+            got["next"] = "It may still be running in another window. Ask again after 15 minutes."
+        out.append(got)
+    return out
+
+
+def _saved_batch(job: dict) -> dict:
+    """A batch without contact: what was already collected is finished, everything else stays as it is."""
+    from . import flyer_openai
+    jid, cid, found = job["id"], job["items"][0]["custom_id"], []
+    try:
+        for name in ("output.jsonl", "errors.jsonl"):
+            found.append(_lines(flyer_openai.private_read(ai_trial.jobs_dir() / jid / name)))
+    except BudgetRefused as e:
+        return _keep_open(jid, e)
+    if not any(cid in lines for lines in found):
+        return {"job_id": jid, "state": AT_OPENAI}
+    _apply_files(job, *found)
+    _finish_job(jid, "finished from the saved answer")
+    return {"job_id": jid, "state": _job(jid)["status"], "items": {i["id"]: i["status"] for i in _job(jid)["items"]}}
 
 
 def finish_creative() -> None:
@@ -740,21 +849,12 @@ def _resume_one(job: dict, client) -> dict:
     jid = job["id"]
     if job["status"] in ("done", "refused"):
         return {"job_id": jid, "state": job["status"]}
-    if job["kind"] in PRIVATE and job["status"] == "submitting":
+    if job["status"] == "submitting" and (job["kind"] in PRIVATE or _creative(job["items"][0]["target"])):
         early = _resume_private(job)
         if early:
-            return {"job_id": jid, "state": early}
+            return {"job_id": jid} | early
         job = _job(jid)
     if job["mode"] == "standard":
-        if job["status"] == "submitting" and job["kind"] not in PRIVATE and _creative(job["items"][0]["target"]):
-            from . import flyer_openai
-            try:
-                if flyer_openai.private_read(flyer_openai.answer_file(jid)) is not None:       # answered and kept, then stopped
-                    with ai_budget.tx() as c:
-                        _mark_submitted(c, jid, "standard")
-                    job = _job(jid)
-            except BudgetRefused as e:
-                return _keep_open(jid, e)
         if job["status"] == "submitting":     # the laptop stopped while waiting: no way to look it up
             _unresolve_job(jid, "standard request interrupted; reconcile from OpenAI usage", "unknown")
         elif job["status"] == "submitted":    # answered and kept, but not finished before a restart
@@ -777,12 +877,16 @@ def _resume_one(job: dict, client) -> dict:
             _finish_job(jid, "standard")
         return {"job_id": jid, "state": _job(jid)["status"],
                 "items": {i["id"]: i["status"] for i in _job(jid)["items"]}}
+    if client is None:
+        return _saved_batch(job)
     if not job["batch_id"]:
         try:
             found = [b for b in client.list_batches() if (b.get("metadata") or {}).get("local_job") == jid]
         except ApiError as e:
             _freeze_for(e, "listing")
             return {"job_id": jid, "state": "not_checked", "reason": f"listing refused ({e.code}); reservations kept"}
+        if not found and _creative(job["items"][0]["target"]) and _young(job):
+            return {"job_id": jid, "state": "waiting"}            # just asked for: the list may not show it yet
         if not found:
             _unresolve_job(jid, "batch id lost and not found by metadata; reconcile", "lost", "lost")
             return {"job_id": jid, "state": _job(jid)["status"]}
@@ -832,7 +936,7 @@ def cancel(job_id: str, *, settings: dict | None = None, transport=None) -> dict
 # ---------------------------------------------------------------- standard (synchronous)
 
 def run_standard_request(**request) -> tuple[dict, dict | None]:
-    """_send_standard, with a mark that lasts exactly as long as this window can still send (flyers only)."""
+    """_send_standard, with a mark that lasts exactly as long as this window can still send (flyers and artwork)."""
     from . import flyer_openai
     with flyer_openai.Sending() as sending:
         return _send_standard(sending, **request)
@@ -879,13 +983,15 @@ def _send_standard(sending, *, kind: str, endpoint: str, model: str, body: dict,
             stop = e.message
         except OSError:
             stop = "The request could not be saved on this laptop."
-    stop = stop or _not_ready(job_id, spec["target"]) or _begin_dispatch(job_id, client)
+    stop = stop or (_not_ready if record else lambda j, t: _hold(sending, j, t))(job_id, spec["target"]) or _begin_dispatch(job_id, client)
+    if not stop:
+        _checkpoint("after_attempt")
+        stop = _slept(job_id, client, spec["target"])
     if stop:                                                      # never dispatched: safe to release
         _release_job(job_id, stop + "; nothing was sent")
         if record:
             flyer_openai.forget(record)
         return _fallback("stopped", stop) | {"job_id": job_id, "item_id": item["id"], "sent": False}, None
-    _checkpoint("after_attempt")
     try:
         if kind == "clean":
             resp = client.image(endpoint, body)
@@ -897,7 +1003,7 @@ def _send_standard(sending, *, kind: str, endpoint: str, model: str, body: dict,
             resp = client.image(endpoint, body)
     except Exception as err:
         # Anything unforeseen (a broken encoding, a fault in the connection library) also came after sending: held, never repeated.
-        e = err if isinstance(err, ApiError) else ApiError("unexpected", "The connection to OpenAI failed in an unexpected way.", ambiguous=True)
+        e = _unforeseen(err)
         if record:                                                # even a refusal is held until OpenAI's usage page is checked
             e = openai_api.quiet(e)
             _freeze_for(e, "a flyer request")

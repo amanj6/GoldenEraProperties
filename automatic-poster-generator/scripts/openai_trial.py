@@ -27,8 +27,12 @@ Reading one developer flyer (2A; both deal switches must be set in this window a
 The suggestions appear on the deal's own screen. Live use is refused in code: the amounts are provisional too.
 
 Artwork and designs (2C; GEP_CREATIVE_DESIGN=1 in this window as well). None of it is approved for live use:
-    python scripts/openai_trial.py [--mock] art-ask art|scene THEME PALETTE [--variant N]   # reuses artwork that exists
-    python scripts/openai_trial.py [--mock] art-recover              # finished pictures start waiting; never sends
+    python scripts/openai_trial.py art-approval art|scene THEME PALETTE --mode batch|standard   # the exact approval entry; opens and sends nothing
+    python scripts/openai_trial.py [--mock] art-ask art|scene THEME PALETTE [--mode batch|standard]   # batch unless told; reuses artwork that exists
+    python scripts/openai_trial.py [--mock] art-recover              # finishes what is saved here; asks nobody, never sends
+    python scripts/openai_trial.py art-recover --retrieve            # also collects finished work from OpenAI (needs a permission in the code); never sends
+    python scripts/openai_trial.py art-recover --by-hand             # a batch from more than a day ago: hand its amount to a person (reconcile)
+    python scripts/openai_trial.py art-recover --look-again          # accepted artwork that is missing after an older backup waits again
     python scripts/openai_trial.py [--mock] design-ask deal|regular ID     # one suggestion per kind of advert
     python scripts/openai_trial.py clean-prepare DEAL                # saves the exact picture to look at; sends nothing
     python scripts/openai_trial.py [--mock] clean-ask DEAL --picture FINGERPRINT
@@ -206,7 +210,11 @@ def main(argv=None) -> int:
     ap.add_argument("command")
     ap.add_argument("arg", nargs="?")
     ap.add_argument("more", nargs="*")
-    ap.add_argument("--variant", type=int, default=1, help="with art-ask: another version, on purpose")
+    ap.add_argument("--variant", type=int, default=1, help="with --mock art-ask only: another version of a stand-in")
+    ap.add_argument("--mode", help="batch or standard, for art-approval and art-ask")
+    ap.add_argument("--retrieve", action="store_true", help="with art-recover: ask OpenAI for finished work")
+    ap.add_argument("--by-hand", action="store_true", help="with art-recover: settle an old batch by hand")
+    ap.add_argument("--look-again", action="store_true", help="with art-recover: accepted artwork that is missing here")
     ap.add_argument("--actual-usd", type=float)
     ap.add_argument("--unbilled", action="store_true")
     ap.add_argument("--note", help="with reconcile: what you checked and when; kept with the amount (no names or keys)")
@@ -269,16 +277,21 @@ def _read_flyer(cmd: str, args, transport) -> int:
 MOCK_DESIGNS = {"deal": [{"layout": "story", "frame": "double", "art": "rays", "palette": "burgundy_cream"}, {"layout": "framed", "frame": "corners", "art": "library", "palette": "navy_gold"}]}
 
 
+def _artwork(args) -> tuple[str, str, str]:
+    theme, palette = (args.more + ["", ""])[:2]
+    return {"art": creative.ART, "scene": creative.SCENE}.get(args.arg, ""), theme, palette
+
+
 def _creative(cmd: str, args, fake, transport) -> int:
     if cmd == "art-recover":
-        _print(creative_ai.recover(transport))
+        _print(creative_ai.recover(transport, retrieve=args.retrieve or args.mock, by_hand=args.by_hand, look_again=args.look_again))
     elif not args.arg:
         print("Refused: say what it is for (see --help).", file=sys.stderr)
         return 2
     elif cmd == "art-ask":
-        role = {"art": creative.ART, "scene": creative.SCENE}.get(args.arg, "")
-        theme, palette = (args.more + ["", ""])[:2]
-        _print(creative_ai.ask_picture(role, theme, palette, variant=args.variant, transport=transport))
+        if args.mode not in (None, "batch", "standard"):
+            raise creative.CreativeError("Use --mode batch or --mode standard.")
+        _print(creative_ai.ask_picture(*_artwork(args), variant=args.variant, transport=transport, batch=args.mode != "standard"))
     elif cmd == "design-ask":
         p = posts.get((args.more or [""])[0])
         if not p or args.arg not in ("deal", "regular"):
@@ -309,6 +322,11 @@ def _creative(cmd: str, args, fake, transport) -> int:
 def _run(cmd: str, args) -> int:
     if cmd in ("status", "preflight", "ledger-identity"):
         return _look(cmd, args)
+    if cmd == "art-approval":                                    # before the settings: nothing at all is opened
+        if args.variant != 1:
+            raise creative.CreativeError("Another version would be the very same request, so there is nothing more to approve.")
+        _print(creative_ai.approval(*_artwork(args), args.mode))
+        return 0
     s = db.get_settings()
     if cmd == "plan":
         _print(cmd_plan() | {"candidates": [{k: (v[:12] + "…" if k.endswith("sha256") else v) for k, v in r.items()}

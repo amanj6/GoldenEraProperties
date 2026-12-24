@@ -12,8 +12,10 @@ needs all of:
   * the trusted live ledger whose identity matches the manifest,
   * for a flyer (count or reading): approved amounts (``ai_budget.READING_APPROVED``, now False), and
   * not phone mode.
-A ``recover`` client (resume, cancel) may only look up, retrieve or cancel existing jobs; it can
-never upload, create a batch or send a request.
+A ``recover`` client (resume, cancel, art-recover --retrieve) may only look up, retrieve or cancel existing jobs; it can
+never upload, create a batch or send a request. It has a permission of its own, ``RETRIEVAL_IDENTITY``, so that finished
+work can be collected after every permission to send was withdrawn. These constants are read when a window starts: to stop a
+window that is already open, use the app's own switch, live-off or a freeze (asked again before every send), or close it.
 
 Error meaning for spending (callers decide what to do with the reservation):
   * ``refused``   a definite rejection (400/401/403/404/422, or an explicit spend-limit or
@@ -43,6 +45,10 @@ LIVE_AUTHORISED = False          # USD 0 authorised. Change only with the owner'
 #        "payload_sha256", "source_sha256" (edits), "count": 1, "max_micro": int}, ...]}
 # Never put a key or a raw installation id here.
 PILOT_MANIFEST: dict | None = None
+# Permission to collect (never to ask for) what this one ledger already asked for: its full fingerprint (ledger-identity), in a
+# reviewed commit. It allows no upload, no new request and no spending, also together with anything else on this page. (Permission
+# to send, above, includes collecting what was sent, for the same ledger. It never works the other way round.)
+RETRIEVAL_IDENTITY: str | None = None
 BASE_URL = "https://api.openai.com"
 TRANSPORT: httpx.BaseTransport | None = None     # tests inject a MockTransport
 TIMEOUT = 60.0
@@ -110,7 +116,8 @@ def live_blockers(settings: dict | None, purpose: str, no_key, identity):
     from .. import ai_budget
     if config.PHONE_MODE:
         yield "OpenAI is never used from the phone."
-    if not LIVE_AUTHORISED:
+    collect = purpose == "recover" and may_collect()
+    if not LIVE_AUTHORISED and not collect:
         yield "Live OpenAI work is not authorised (USD 0). Nothing was sent."
     if not (settings or {}).get("openai_live"):
         yield "The laptop setting for live OpenAI work is off."
@@ -121,7 +128,7 @@ def live_blockers(settings: dict | None, purpose: str, no_key, identity):
     why = no_key()
     if why:
         yield why
-    m = PILOT_MANIFEST
+    m = {"identity": RETRIEVAL_IDENTITY} if collect else PILOT_MANIFEST
     if not isinstance(m, dict) or not m.get("identity"):
         yield "There is no reviewed pilot approval, so nothing may be sent."
         return
@@ -134,6 +141,10 @@ def live_blockers(settings: dict | None, purpose: str, no_key, identity):
         return
     if digest != m.get("identity"):
         yield "The pilot approval belongs to another ledger or installation, so nothing may be sent."
+
+
+def may_collect() -> bool:
+    return isinstance(RETRIEVAL_IDENTITY, str) and bool(RETRIEVAL_IDENTITY)
 
 
 NO_KEY = "No OpenAI key is set up on this laptop."
@@ -158,13 +169,15 @@ class Client:
         self.mock = isinstance(t, httpx.MockTransport)
         if not self.mock:
             ok, why = live_gate(settings, purpose)
-            if not ok or not LIVE_AUTHORISED:       # belt and braces: fail closed
+            if not ok or not (LIVE_AUTHORISED or (purpose == "recover" and may_collect())):       # belt and braces: fail closed
                 raise LiveRefused(why)
         self.transport = t
         self.key = "mock-key-not-a-secret" if self.mock else secrets.load_openai_key()
 
     def _call(self, method: str, path: str, *, json_body=None, files=None, data=None, read: bool = False,
               timeout=TIMEOUT, request_id: str | None = None):
+        if method != "GET" and not (method == "POST" and re.fullmatch(r"/v1/batches/[A-Za-z0-9_-]+/cancel", path)):
+            self._sends()                              # whatever way it is called: collecting never sends
         try:
             with httpx.Client(base_url=BASE_URL, timeout=timeout, transport=self.transport) as c:
                 r = c.request(method, path, json=json_body, files=files, data=data,

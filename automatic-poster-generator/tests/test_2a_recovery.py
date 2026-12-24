@@ -41,6 +41,17 @@ def stopped(client, ai, monkeypatch, state, kind="read"):
     return pid, pic, ai_trial.jobs_dir() / job["id"] / "output.jsonl"
 
 
+def foreign(m):
+    """Every private file and folder that is opened now seems to belong to someone else. (The ledger is looked at by name, has its
+    own rule and its own tests, and stays this user's: otherwise it would stop everything first.)"""
+    real = os.fstat
+
+    def other(fd):
+        r = real(fd)
+        return os.stat_result((*r[:4], r.st_uid + 1, *r[5:10]))
+    m.setattr(os, "fstat", other)
+
+
 def spoil(m, f, how, elsewhere):
     """Make the saved answer unsafe; returns how the owner puts it right."""
     def move():
@@ -67,7 +78,7 @@ def spoil(m, f, how, elsewhere):
         os.mkfifo(f, 0o600)
         return back
     if how == "another user":
-        m.setattr(os, "getuid", lambda real=os.getuid(): real + 1)
+        foreign(m)
     else:
         m.setattr(fo, "PRIVATE_STORAGE", False)
     return lambda: None

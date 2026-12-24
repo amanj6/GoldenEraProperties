@@ -6,6 +6,8 @@ NOTHING HERE CAN SEND ANYTHING in the delivered app: live work is refused in cod
 stand-in answers. The model names, amounts and request formats are those of the earlier offline work; none of them is
 approved or known to be right for this purpose.
 
+* ``approval``  works out the exact entry for the reviewed approval list; it asks nobody and opens nothing
+* ``recover``   finishes what was already asked for. It never sends, and contacts OpenAI only when told and allowed to
 * Every request goes through the existing ledger, reservations, job handling and recovery (ai_budget, ai_jobs).
 * What a picture is (role, theme, palette, shape, wording version) is its identity. The same one is never asked for twice.
   No advert, caption, contact, price, code, layout, tick or date can lead to a new request, because none is part of it.
@@ -25,7 +27,7 @@ from .providers import openai_api
 
 VERSION = "creative-1"
 TEXT_MODEL = "gpt-6.1-terra"
-NOT_APPROVED = "Creative requests are not approved, so nothing may be sent."
+NOT_APPROVED = ai_jobs.CREATIVE_LOCK
 
 _LOOK = {"geometric": "thin interlocking geometric lines", "marble": "soft marble veins", "waves": "thin flowing parallel lines",
          "rays": "fine straight rays from one corner", "mosaic": "small plain mosaic tiles"}
@@ -60,6 +62,27 @@ def _refused(transport) -> dict | None:
     return None
 
 
+def _spec(role: str, theme: str, palette: str, variant: int) -> dict:
+    return {"target": f"creative:{role}:{theme}:{palette}:{variant}", "target_version": VERSION, "prompt": prompt(role, theme, palette)}
+
+
+def approval(role: str, theme: str, palette: str, mode: str) -> dict:
+    """The entry that a reviewed approval would have to contain for exactly this artwork, and the request itself to look at.
+    Pure arithmetic from the same code that sends: no ledger, settings, key, file or network. It approves nothing."""
+    if role not in (ART, SCENE) or theme not in creative.THEMES[role] or palette not in _COLOURS:
+        raise creative.CreativeError("This is not a kind of artwork the app keeps.")
+    if mode not in ("batch", "standard"):
+        raise creative.CreativeError("Say how it would be sent: --mode batch or --mode standard. Each needs an approval of its own.")
+    spec = _spec(role, theme, palette, 1)
+    endpoint, (p,) = ai_jobs._prepare("generate", mode, [spec], ai_jobs.BATCH_IMAGE_MODEL, "medium")
+    entry = {"name": f"artwork-{theme}-{palette}-{mode}", "envelope": "pilot", "purpose": "image", "kind": "generate", "mode": mode, "endpoint": endpoint,
+             "model": ai_jobs.BATCH_IMAGE_MODEL, "target": spec["target"], "target_version": VERSION, "payload_sha256": ai_jobs.payload_digest(p["body"]),
+             "count": 1, "max_micro": p["authorised"]}
+    return {"entry": entry, "reservation": ai_budget.usd(p["authorised"]), "typical": ai_budget.usd(p["estimate"]), "request": p["body"],
+            "note": "Nothing was sent, reserved or approved. Model, prices and format are unverified, and the reservation is our own allowance, not a "
+                    "maximum that OpenAI promises. An approval also needs the ledger's fingerprint (ledger-identity)."}
+
+
 def ask_picture(role: str, theme: str, palette: str, *, variant: int = 1, settings: dict | None = None, transport=None, batch: bool = True) -> dict:
     """One artwork, unless it already exists, waits, was turned down or is still open."""
     if role not in (ART, SCENE) or theme not in creative.THEMES[role] or palette not in _COLOURS or not isinstance(variant, int) or not 1 <= variant <= 9:
@@ -75,11 +98,14 @@ def ask_picture(role: str, theme: str, palette: str, *, variant: int = 1, settin
     if waits and not decided:
         return {"ok": True, "sent": False, "waiting": key, "key": key}
     if have or decided:
-        return _stop("decided", "This artwork was already made and is not used any more. It is not made again; ask for another version on purpose.") | {"key": key}
+        return _stop("decided", "This artwork was already made and is not used any more. It is not made again. Choose another theme or palette. "
+                     "If it was accepted here and is missing after an older backup was put back: art-recover --look-again.") | {"key": key}
+    if variant != 1 and not _mock(transport):
+        return _stop("variant", "Another version would be the very same request, paid for a second time, so it is not made. Choose another theme or palette.") | {"key": key}
     no = _refused(transport)
     if no:
         return no
-    spec = {"target": f"creative:{role}:{theme}:{palette}:{variant}", "target_version": VERSION, "prompt": prompt(role, theme, palette)}
+    spec = _spec(role, theme, palette, variant)
     settings = settings if settings is not None else db.get_settings()
     send = {"envelope": "pilot", "settings": settings, "transport": transport, "label": "artwork"}
     res = ai_jobs.submit_batch("generate", [spec], **send) if batch else ai_jobs.submit_standard("generate", spec, **send)
@@ -90,7 +116,7 @@ def ask_picture(role: str, theme: str, palette: str, *, variant: int = 1, settin
     return res | {"key": key}
 
 
-def collect() -> dict:
+def collect(look_again: bool = False) -> dict:
     """Finished pictures start waiting for a person. Never sends, and never puts anything into the library itself. A picture
     whose file or request is not certain is held: not used, and not asked for again."""
     n = {"now_waiting": 0, "held": 0}
@@ -99,6 +125,10 @@ def collect() -> dict:
             continue
         try:
             about = creative_box.about_of(r["item_id"])
+            if about and look_again and creative_box.decision(about["key"]) == "accepted":
+                png = flyer_openai.private_read(config.ai_trial_dir() / r["file"])
+                n["now_waiting"] += bool(png) and creative_box.look_again(about, png)
+                continue
             if about and (creative_box.decision(about["key"]) or creative_box.is_waiting(about["key"])):
                 continue
             png = flyer_openai.private_read(config.ai_trial_dir() / r["file"]) if about else None
@@ -164,11 +194,18 @@ def import_recipe(job: dict, item: dict, body: dict) -> None:
         ai_jobs._set_item(c, item["id"], "imported" if rows else "unusable", why)
 
 
-def recover(transport=None, settings: dict | None = None) -> dict:
-    """After a stop: finish what was already asked for. Never sends."""
-    jobs = ai_jobs.resume(settings=settings if settings is not None else db.get_settings(), transport=transport)
+def recover(transport=None, settings: dict | None = None, *, retrieve: bool = True, by_hand: bool = False, look_again: bool = False) -> dict:
+    """After a stop: finish what was already asked for. Never sends. The ledger and the saved answers need no permission at
+    all; OpenAI is only asked for finished work with ``retrieve`` and the separate permission for that (openai_api)."""
+    client, provider = None, "Not asked."
+    if retrieve:
+        try:
+            client, provider = openai_api.Client(settings if settings is not None else db.get_settings(), transport, purpose="recover"), "Asked for finished work only."
+        except openai_api.LiveRefused as e:
+            provider = f"Not asked: {e}"
+    jobs = ai_jobs.recover_creative(client, by_hand)
     ai_jobs.finish_creative()
-    return {"jobs": jobs} | collect()
+    return {"sent": False, "provider": provider, "jobs": jobs} | collect(look_again)
 
 
-__all__ = ["ask_picture", "ask_recipe", "collect", "recover", "BudgetRefused"]
+__all__ = ["approval", "ask_picture", "ask_recipe", "collect", "recover", "BudgetRefused"]
