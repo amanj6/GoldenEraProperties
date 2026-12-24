@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 import httpx
 
@@ -53,13 +54,33 @@ SPEND_LIMIT_CODES = {"api_key_spend_limit_exceeded", "project_spend_limit_exceed
 
 
 DEFINITE_REJECTIONS = {400, 401, 403, 404, 422}
-OWN_CODES = {"timeout", "network", "server", "bad_response"}
+OWN_CODES = {"timeout", "network", "server", "bad_response", "unexpected"}
+
+# What may be kept about a refused flyer request: the HTTP status, one of OUR OWN field names and one of these fixed reasons.
+# OpenAI's words, and anything that is not on these lists, are dropped. The reason names are unverified; an unknown one is lost.
+OUR_FIELDS = {"model", "instructions", "input", "input.role", "input.content", "input.content.type", "input.content.text",
+              "input.content.image_url", "input.content.detail", "reasoning", "reasoning.effort", "text", "text.format",
+              "text.format.type", "text.format.name", "text.format.strict", "text.format.schema", "max_output_tokens",
+              "service_tier", "prompt_cache_options", "prompt_cache_options.mode", "store"}
+REASONS = {"unknown_parameter", "unsupported_parameter", "unsupported_value", "invalid_value", "invalid_type",
+           "missing_required_parameter", "model_not_found", "invalid_api_key", "rate_limit_exceeded"}
+
+
+def our_field(param) -> str | None:
+    """The field of ours that OpenAI pointed at (or the nearest one around it), always in our own spelling."""
+    if not isinstance(param, str) or len(param) > 200:
+        return None
+    parts = [x for x in re.sub(r"\[\d{1,3}\]", "", param).split(".") if not re.fullmatch(r"[0-9]{1,3}", x)]
+    if parts[:1] and parts[0] not in OUR_FIELDS:
+        return None
+    return next((f for n in range(len(parts), 0, -1) for f in OUR_FIELDS if f == ".".join(parts[:n])), None)
 
 
 def quiet(e: "ApiError") -> "ApiError":
     """The same outcome in fixed words only: OpenAI's own text could repeat what was sent."""
     code = e.code if e.code in SPEND_LIMIT_CODES | OWN_CODES else ("spend_limit" if e.freeze else f"http_{e.status}")
-    return ApiError(code, "OpenAI did not give a usable answer.", e.status, refused=e.refused, ambiguous=e.ambiguous, freeze=e.freeze)
+    return ApiError(code, "OpenAI did not give a usable answer.", e.status, refused=e.refused, ambiguous=e.ambiguous, freeze=e.freeze,
+                    field=e.field, reason=e.reason)
 
 
 def is_spend_limit(err) -> bool:
@@ -76,39 +97,53 @@ class LiveRefused(Exception):
 
 class ApiError(Exception):
     def __init__(self, code: str, message: str, status: int | None = None, *, refused: bool = False,
-                 ambiguous: bool = False, freeze: bool = False):
+                 ambiguous: bool = False, freeze: bool = False, field: str | None = None, reason: str | None = None):
         super().__init__(message)
+        self.field, self.reason = field, reason              # only ever from OUR_FIELDS and REASONS
         self.code, self.message, self.status = code, message, status
         self.refused, self.ambiguous, self.freeze = refused, ambiguous, freeze
 
 
-def live_gate(settings: dict | None, purpose: str = "dispatch", c=None) -> tuple[bool, str]:
-    """Every live condition, checked again before each upload, batch creation or request."""
+def live_blockers(settings: dict | None, purpose: str, no_key, identity):
+    """Every live condition that is not met, in order. The one list for sending (which stops at the first) and for preflight
+    (which names them all). ``no_key()`` says why there is no usable key, or None; ``identity()`` is the ledger's fingerprint."""
     from .. import ai_budget
     if config.PHONE_MODE:
-        return False, "OpenAI is never used from the phone."
+        yield "OpenAI is never used from the phone."
     if not LIVE_AUTHORISED:
-        return False, "Live OpenAI work is not authorised (USD 0). Nothing was sent."
+        yield "Live OpenAI work is not authorised (USD 0). Nothing was sent."
     if not (settings or {}).get("openai_live"):
-        return False, "The laptop setting for live OpenAI work is off."
+        yield "The laptop setting for live OpenAI work is off."
     if os.environ.get("GEP_OPENAI_LIVE") != "1":
-        return False, "GEP_OPENAI_LIVE=1 is not set."
+        yield "GEP_OPENAI_LIVE=1 is not set."
     if os.environ.get("GEP_OPENAI_API_KEY"):
-        return False, "A key in the environment is never used for live work; store it with set-key."
-    if not secrets.load_openai_key():
-        return False, "No OpenAI key is set up on this laptop."
+        yield "A key in the environment is never used for live work; store it with set-key."
+    why = no_key()
+    if why:
+        yield why
     m = PILOT_MANIFEST
     if not isinstance(m, dict) or not m.get("identity"):
-        return False, "There is no reviewed pilot approval, so nothing may be sent."
+        yield "There is no reviewed pilot approval, so nothing may be sent."
+        return
     if purpose == "dispatch" and not m.get("items"):
-        return False, "The approved pilot list is empty, so nothing may be sent."
+        yield "The approved pilot list is empty, so nothing may be sent."
     try:
-        digest = ai_budget.verify_live(c)        # the caller's transaction connection, when given
+        digest = identity()
     except ai_budget.BudgetRefused as e:
-        return False, e.message
+        yield e.message
+        return
     if digest != m.get("identity"):
-        return False, "The pilot approval belongs to another ledger or installation, so nothing may be sent."
-    return True, "Live"
+        yield "The pilot approval belongs to another ledger or installation, so nothing may be sent."
+
+
+NO_KEY = "No OpenAI key is set up on this laptop."
+
+
+def live_gate(settings: dict | None, purpose: str = "dispatch", c=None) -> tuple[bool, str]:
+    """Every live condition, checked again before each upload, batch creation or request. ``c``: the caller's transaction."""
+    from .. import ai_budget
+    why = next(live_blockers(settings, purpose, lambda: None if secrets.load_openai_key() else NO_KEY, lambda: ai_budget.verify_live(c)), None)
+    return why is None, why or "Live"
 
 
 class Client:
@@ -142,16 +177,19 @@ class Client:
             raise ApiError("server", f"OpenAI server error {r.status_code}.", r.status_code, ambiguous=True)
         if r.status_code >= 400:
             try:
-                err = (r.json() or {}).get("error") or {}
+                err = r.json()
             except ValueError:
                 err = {}
+            err = err.get("error") if isinstance(err, dict) else {}
+            err = err if isinstance(err, dict) else {}
             code = str(err.get("code") or err.get("type") or f"http_{r.status_code}")
             spend = is_spend_limit(err)
             # Only a definite rejection proves the request never ran. Timeouts (408), conflicts,
             # "too early", generic rate limits and anything else stay uncertain.
             definite = spend or r.status_code in DEFINITE_REJECTIONS
             raise ApiError(code, str(err.get("message") or f"OpenAI answered {r.status_code}."), r.status_code,
-                           refused=definite, ambiguous=not definite, freeze=spend)
+                           refused=definite, ambiguous=not definite, freeze=spend, field=our_field(err.get("param")),
+                           reason=next((x for x in REASONS if x == err.get("code")), None))
         if read:
             return r.content
         try:

@@ -45,6 +45,7 @@ import math
 import os
 import sqlite3
 import struct
+import time
 import uuid
 from urllib.parse import quote
 from contextlib import contextmanager
@@ -52,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from . import config
+from . import config, readonly
 
 USD = 1_000_000
 MONTHLY_BUDGET = 15 * USD                # OpenAI budget (for information)
@@ -480,17 +481,47 @@ def verify_live(c: sqlite3.Connection | None = None) -> str:
             c.close()
 
 
+IN_USE = ("The spending ledger could not be looked at without changing it: it is in use, or the laptop stopped while it was open. "
+          "Nothing was changed. Close the app and other command windows and try again. If it stays like this, run count-recover DEAL once: "
+          "it sends nothing and closes the ledger properly.")
+
+
+def inspect(fn):
+    """fn(connection) on the existing ledger, exactly as it lies there. Creates, repairs and writes nothing, not even helper files."""
+    for attempt in range(3):
+        try:
+            with readonly.opened(db_path()) as c:
+                return fn(c)
+        except FileNotFoundError:
+            raise LedgerMissing()
+        except readonly.Busy:
+            time.sleep(0.05 * attempt)
+        except sqlite3.DatabaseError:
+            raise LedgerUntrusted("The spending ledger is damaged, so new spending is blocked.")
+    raise LedgerUntrusted(IN_USE)
+
+
+def live_identity() -> str:
+    """The full fingerprint that a reviewed approval has to name. Only for the trusted live ledger; read only."""
+    return inspect(verify_live)
+
+
 def ledger_state() -> dict:
     """Read-only description for status and preflight. Never creates or changes a file."""
-    p = db_path()
-    if not p.exists() and AUTO_MOCK_LEDGER:
+    if AUTO_MOCK_LEDGER and not db_path().exists():
         connect().close()                       # tests and isolated --mock runs: a synthetic ledger
-    if not p.exists():
-        return {"state": "missing", "kind": None, "detail": "No ledger: new spending is blocked."}
     try:
-        c = _open(p, "ro")
-    except sqlite3.DatabaseError:
-        return {"state": "untrusted", "kind": None, "detail": "The ledger cannot be opened."}
+        return inspect(describe)
+    except LedgerMissing:
+        return dict(NO_LEDGER)
+    except BudgetRefused as e:
+        return {"state": "untrusted", "kind": None, "detail": e.message}
+
+
+NO_LEDGER = {"state": "missing", "kind": None, "detail": "No ledger: new spending is blocked."}
+
+
+def describe(c: sqlite3.Connection) -> dict:
     try:
         ident = _identity_of(c)
         if ident is None:
@@ -505,8 +536,6 @@ def ledger_state() -> dict:
         return {"state": "ok", "kind": "live", "identity": digest[:12] + "…", "detail": "Trusted live ledger."}
     except BudgetRefused as e:
         return {"state": "untrusted", "kind": None, "detail": e.message}
-    finally:
-        c.close()
 
 
 @contextmanager
@@ -699,6 +728,9 @@ def mark_unresolved(c, sid: str, reason: str) -> None:
     event(c, "unresolved", sid, reason)
 
 
+MIN_NOTE = 15          # characters. It makes a person say what was checked; it cannot prove that they did
+
+
 def reconcile_manually(sid: str, actual: int | None, confirmed_unbilled: bool = False, note: str = "") -> dict:
     """The family's reconciliation of an unresolved amount from the OpenAI usage page: either the
     billed amount, or a confirmation that nothing was billed. Allowed while spending is disabled
@@ -709,6 +741,10 @@ def reconcile_manually(sid: str, actual: int | None, confirmed_unbilled: bool = 
             raise BudgetRefused("not_unresolved", "Only an unresolved amount can be reconciled by hand.")
         if confirmed_unbilled and actual is not None:
             raise BudgetRefused("bad_request", "Give either the billed amount or 'not billed', not both.")
+        flyer = c.execute("SELECT i.status FROM ai_job_items i JOIN ai_jobs j ON j.id=i.job_id WHERE i.spend_id=? AND j.kind IN ('count','read')", (sid,)).fetchone()
+        if flyer and (not actual or flyer["status"] != "imported") and len(note.strip()) < MIN_NOTE:
+            raise BudgetRefused("no_evidence", "Closing a flyer request at zero, or one that brought no usable answer, needs --note: what you "
+                                               "checked (OpenAI's usage page and its statement about counting), and when. Nothing was changed.")
         if confirmed_unbilled:
             release(c, sid, "family confirmed unbilled. " + note)
         elif _count(actual) is None:
@@ -722,8 +758,8 @@ def status() -> dict:
     led = ledger_state()
     if led["state"] != "ok":                     # report only: nothing is created or repaired
         return {"ledger": led, "spending": "blocked"}
-    c = read()
-    try:
+
+    def look(c):
         t = totals(c)
         t.update({"ledger": led, "ceiling": CEILING, "pilot_limit": PILOT, "writing_allocation": WRITING,
                   "pacing_allowance": pacing_allowance(), "frozen": frozen(c),
@@ -733,7 +769,10 @@ def status() -> dict:
                                               "AND state IN ('reserved','submitted','unresolved')"),
                   "recent": [dict(r) for r in c.execute(
                       "SELECT id, envelope, purpose, label, reserved, actual, state, bill_month, updated_at "
-                      "FROM ai_spend ORDER BY updated_at DESC, rowid DESC LIMIT 10")]})
+                      "FROM ai_spend ORDER BY updated_at DESC, rowid DESC LIMIT 10")],
+                  "open_jobs": _sum(c, "SELECT COUNT(*) FROM ai_jobs WHERE status NOT IN ('done','refused')")})
         return t
-    finally:
-        c.close()
+    try:
+        return inspect(look)
+    except BudgetRefused as e:
+        return {"ledger": led | {"state": "untrusted", "detail": e.message}, "spending": "blocked"}

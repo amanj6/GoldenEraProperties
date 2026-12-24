@@ -143,9 +143,17 @@ def _approved_item(kind: str, mode: str, endpoint: str, model: str, purpose: str
     if (kind in ("recipe", "clean")) and ai_budget.CREATIVE_APPROVED is not True:
         raise BudgetRefused("provisional", "Creative requests are not approved, so nothing may be sent.")
     if kind in ("count", "read") and ai_budget.READING_APPROVED is not True:
-        raise BudgetRefused("provisional", "The amounts for reading a flyer are provisional and not approved, so nothing may be sent.")
+        raise BudgetRefused("provisional", PROVISIONAL)
+    return covering_item(m["items"], kind, mode, endpoint, model, purpose, envelope, body, amount)
+
+
+PROVISIONAL = "The amounts for reading a flyer are provisional and not approved, so nothing may be sent."
+
+
+def covering_item(items: list, kind: str, mode: str, endpoint: str, model: str, purpose: str, envelope: str, body: dict, amount: int) -> dict:
+    """The one approval on this list for exactly this request and amount, or a refusal. Grants nothing by itself."""
     digest = payload_digest(body)
-    item = next((i for i in m["items"] if isinstance(i, dict) and i.get("payload_sha256") == digest
+    item = next((i for i in items if isinstance(i, dict) and i.get("payload_sha256") == digest
                  and i.get("mode") == mode and i.get("endpoint") == endpoint), None)
     if item is None:
         raise BudgetRefused("not_approved", "This exact request is not on the approved pilot list.")
@@ -654,7 +662,10 @@ def _hold_unsafe(jid: str, e: BudgetRefused) -> str:
 def _resume_private(job: dict) -> str | None:
     """A flyer request whose sending did not finish here. Provably never sent: released. Answer saved: carried on.
     Perhaps still waiting in another window: left alone. None: carry on with the ordinary steps."""
+    from . import flyer_openai
     jid = job["id"]
+    if flyer_openai.is_sending(jid):          # however old: that window is alive (the laptop may have slept) and could still send
+        return "waiting"
     try:
         saved = saved_answer(jid, job["items"][0]["custom_id"])
     except BudgetRefused as e:
@@ -820,7 +831,14 @@ def cancel(job_id: str, *, settings: dict | None = None, transport=None) -> dict
 
 # ---------------------------------------------------------------- standard (synchronous)
 
-def run_standard_request(*, kind: str, endpoint: str, model: str, body: dict, spec: dict, authorised: int,
+def run_standard_request(**request) -> tuple[dict, dict | None]:
+    """_send_standard, with a mark that lasts exactly as long as this window can still send (flyers only)."""
+    from . import flyer_openai
+    with flyer_openai.Sending() as sending:
+        return _send_standard(sending, **request)
+
+
+def _send_standard(sending, *, kind: str, endpoint: str, model: str, body: dict, spec: dict, authorised: int,
                          estimate: int, purpose: str, envelope: str, settings: dict, transport=None,
                          label: str = "") -> tuple[dict, dict | None]:
     """Reserve, send once, then settle from usage. Returns (result, response body or None).
@@ -856,6 +874,7 @@ def run_standard_request(*, kind: str, endpoint: str, model: str, body: dict, sp
         try:
             flyer_openai.keep(record, body)
             flyer_openai.ready_for_answer(job_id)
+            sending.hold(job_id)
         except BudgetRefused as e:
             stop = e.message
         except OSError:
@@ -876,16 +895,22 @@ def run_standard_request(*, kind: str, endpoint: str, model: str, body: dict, sp
             resp = client.response(body)
         else:
             resp = client.image(endpoint, body)
-    except ApiError as e:
+    except Exception as err:
+        # Anything unforeseen (a broken encoding, a fault in the connection library) also came after sending: held, never repeated.
+        e = err if isinstance(err, ApiError) else ApiError("unexpected", "The connection to OpenAI failed in an unexpected way.", ambiguous=True)
         if record:                                                # even a refusal is held until OpenAI's usage page is checked
             e = openai_api.quiet(e)
             _freeze_for(e, "a flyer request")
-            _unresolve_job(job_id, f"no usable answer ({e.code}); may be billed; reconcile")
+            said = ", ".join(filter(None, (e.code, e.reason, e.field and f"field {e.field}")))
+            _unresolve_job(job_id, f"no usable answer ({said}); may be billed; reconcile")
         elif e.refused:
             _release_job(job_id, f"refused ({e.code}); nothing ran", freeze=e.freeze)
         else:
             _unresolve_job(job_id, f"no answer ({e.code}); may be billed; reconcile")
-        return _fallback(e.code, e.message) | {"job_id": job_id, "item_id": item["id"]}, None
+        out = _fallback(e.code, e.message) | {"job_id": job_id, "item_id": item["id"]}
+        if record and e.status and 400 <= e.status < 500:
+            out["rejected"] = {"http_status": e.status, "field": e.field, "reason": e.reason}
+        return out, None
     # keep the answer before anything else, so a restart can finish without asking again
     line = openai_api.jsonl([{"custom_id": item["custom_id"], "response": {"status_code": 200, "body": resp}}])
     if record or _creative(spec["target"]):

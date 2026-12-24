@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from . import config
+from . import config, readonly
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -128,6 +128,21 @@ def reset_connection() -> None:
             _conn.close()
         _conn = None
         _conn_path = None
+
+
+@contextmanager
+def looking() -> Iterator[None]:
+    """Command window only: inside, every query reads the existing database exactly as it is. Nothing is created, updated to a
+    newer layout or written. FileNotFoundError when there is no database here."""
+    global _conn, _conn_path
+    path = config.DATA_DIR / "golden_era.db"
+    with _lock, readonly.opened(path) as c:
+        before = _conn, _conn_path
+        _conn, _conn_path = c, str(path)
+        try:
+            yield
+        finally:
+            _conn, _conn_path = before
 
 
 @contextmanager

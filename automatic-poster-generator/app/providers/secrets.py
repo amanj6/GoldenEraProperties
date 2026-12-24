@@ -88,6 +88,20 @@ def load_openai_key() -> str | None:
     return key.strip() if isinstance(key, str) and key.strip() else None
 
 
+def openai_key_state() -> str:
+    """Whether a key is stored, from the file's name, size and rights only. The file is never opened here, so this cannot
+    say that the key is right."""
+    try:
+        s = os.lstat(config.secrets_dir() / OPENAI_FILE)
+    except OSError:
+        return "missing"
+    if not stat.S_ISREG(s.st_mode) or not s.st_size:
+        return "missing"
+    if os.name == "posix" and (s.st_uid != os.getuid() or s.st_mode & 0o077):
+        return "stored, but others could open it"
+    return "stored, not opened"
+
+
 def save_openai_key(api_key: str) -> None:
     api_key = (api_key or "").strip()
     if not api_key:

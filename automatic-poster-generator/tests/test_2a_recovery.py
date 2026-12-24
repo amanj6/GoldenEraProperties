@@ -215,14 +215,16 @@ def test_a_count_is_settled_at_zero_with_a_note_from_the_command_window(client, 
     assert fo.read_deal(pid, pic)["ok"]
 
 
-def test_the_note_also_goes_with_not_billed_and_stays_optional(client, ai, capsys):
+def test_the_note_also_goes_with_not_billed_and_is_needed_for_zero(client, ai, capsys):
     cli = _cli()
     for n, args in enumerate((["--unbilled", "--note", NOTE], ["--unbilled"], ["--actual-usd", "0.01"])):
         pid = start(client, seed=20 + n)
         fo.count(pid, fo.prepare(pid)["picture"])
         (sid,) = [x["id"] for x in rows("SELECT id FROM ai_spend WHERE state='unresolved'")]
-        assert _run(cli, capsys, "reconcile", sid, *args)[0] == 0
+        assert _run(cli, capsys, "reconcile", sid, *args)[0] == (2 if args == ["--unbilled"] else 0)
         assert (NOTE in rows("SELECT note FROM ai_spend WHERE id=?", sid)[0]["note"]) is ("--note" in args)
+        if args == ["--unbilled"]:                                       # nothing was changed; with a note it can be closed
+            assert _run(cli, capsys, "reconcile", sid, *args, "--note", NOTE)[0] == 0
 
 
 @pytest.mark.parametrize("fail", ["timeout", 400, 500, None])

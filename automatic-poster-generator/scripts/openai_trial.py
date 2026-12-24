@@ -12,14 +12,17 @@
     python scripts/openai_trial.py enable | disable      # new spending switch (openai_enabled)
     python scripts/openai_trial.py set-key | remove-key  # getpass; never in a browser or chat
     python scripts/openai_trial.py live-on | live-off    # the laptop's live setting (openai_live)
-    python scripts/openai_trial.py preflight             # every live condition, offline; changes nothing
+    python scripts/openai_trial.py preflight             # every live condition, offline; only looks, never opens the key
+    python scripts/openai_trial.py ledger-identity       # the trusted ledger's full fingerprint, for a reviewed approval
     python scripts/openai_trial.py init-live-ledger first-time   # deliberate, once per installation
 
 Reading one developer flyer (2A; both deal switches must be set in this window as well):
     python scripts/openai_trial.py read-prepare DEAL                 # saves the exact picture to look at; sends nothing
     python scripts/openai_trial.py [--mock] read-count DEAL --picture FINGERPRINT
     python scripts/openai_trial.py [--mock] read-flyer DEAL --picture FINGERPRINT   # after the count is settled
-    python scripts/openai_trial.py read-recover DEAL                 # after a stop; never sends
+    python scripts/openai_trial.py preflight count|read DEAL --picture FINGERPRINT  # ready? and, separately, permitted? only looks
+    python scripts/openai_trial.py count-recover DEAL                # an interrupted count; never sends, needs no live switch
+    python scripts/openai_trial.py read-recover DEAL                 # an interrupted reading; never sends
     python scripts/openai_trial.py read-tidy DEAL                    # deletes the private files once all costs are settled
 The suggestions appear on the deal's own screen. Live use is refused in code: the amounts are provisional too.
 
@@ -158,40 +161,28 @@ def pilot_candidates() -> list[dict]:
     return out
 
 
-def cmd_preflight(s: dict) -> dict:
-    """Offline: reports every live condition. No network, and nothing is created or changed."""
-    from app.providers import openai_api
-    m = openai_api.PILOT_MANIFEST
-    led = ai_budget.ledger_state()
-    ok, why = openai_api.live_gate(s, "dispatch")
-    out = {"phone_mode": config.PHONE_MODE, "live_authorised_in_code": openai_api.LIVE_AUTHORISED,
-           "pilot_manifest": None if not isinstance(m, dict) else
-           {"id": m.get("id"), "items": [i.get("name") for i in m.get("items") or []]},
-           "ledger": led, "live_setting": bool(s.get("openai_live")),
-           "live_env": os.environ.get("GEP_OPENAI_LIVE") == "1",
-           "key_stored": bool(secrets.load_openai_key()) if not os.environ.get("GEP_OPENAI_API_KEY") else "environment key (refused)",
-           "spending_enabled": bool(s.get("openai_enabled")),
-           "flyer_reading_amounts_approved": ai_budget.READING_APPROVED}
-    blocking = [] if ok else [why]
-    if not s.get("openai_enabled"):
-        blocking.append("New OpenAI spending is switched off (enable).")
-    if led["state"] == "ok":
+def cmd_preflight(s: dict, kind: str | None = None, pid: str = "", picture: str = "") -> dict:
+    """Offline and read only (app/ai_preflight.py): what is missing, and separately what is not permitted."""
+    from app import ai_preflight
+    return ai_preflight.report(s, kind, pid, picture)
+
+
+def _look(cmd: str, args) -> int:
+    """The commands that only look. They run before the ordinary settings are opened, which would create or update files."""
+    from app import ai_preflight
+    if cmd == "ledger-identity":
+        _print({"identity": ai_budget.live_identity(), "note": "The fingerprint of this trusted ledger and installation, for a reviewed approval. It allows nothing by itself."})
+        return 0
+    s = ai_preflight.settings()
+    if cmd == "status":
         st = ai_budget.status()
-        out.update({"frozen": st["frozen"], "pilot_used": ai_budget.usd(st["pilot"]),
-                    "pilot_left": ai_budget.usd(st["pilot_available"]), "month_committed": ai_budget.usd(st["committed"]),
-                    "open_pilot_items": st["open_pilot_items"]})          # every open pilot row, not only recent ones
-        if st["frozen"]:
-            blocking.append(f"Spending is frozen: {st['frozen'].get('reason')}.")
-        if st["open_pilot_items"]:
-            blocking.append("A pilot request is still open; it must be reconciled first.")
-        if st["pilot_available"] <= 0:
-            blocking.append("The pilot allowance is used up.")
-    elif ok is False and led["detail"] not in blocking:
-        blocking.append(led["detail"])
-    # True only when nothing known blocks a send; each request is still checked against its exact
-    # approval, the budget and earlier attempts when it is made.
-    out.update({"dispatch_possible": not blocking, "blocking": blocking})
-    return out
+        _print({"open_jobs": "unknown: the ledger is not available"} | st | {"enabled": ai_preflight.switch(s, "openai_enabled"), "live_setting": ai_preflight.switch(s, "openai_live")})
+        return 0
+    if args.arg and (args.arg not in ("count", "read") or len(args.more) != 1):
+        print("Refused: ask 'preflight', or 'preflight count|read DEAL --picture FINGERPRINT'.", file=sys.stderr)
+        return 2
+    _print(cmd_preflight(s, args.arg, (args.more or [""])[0], args.picture or ""))
+    return 0
 
 
 def cmd_plan() -> dict:
@@ -264,8 +255,8 @@ def _read_flyer(cmd: str, args, transport) -> int:
         return 2
     if cmd == "read-prepare":
         _print(flyer_openai.prepare(args.arg))
-    elif cmd in ("read-recover", "read-tidy"):
-        _print((flyer_openai.recover if cmd == "read-recover" else flyer_openai.tidy)(args.arg))
+    elif cmd in ("read-recover", "read-tidy", "count-recover"):
+        _print({"read-recover": flyer_openai.recover, "read-tidy": flyer_openai.tidy, "count-recover": flyer_openai.recover_count}[cmd](args.arg))
     elif not args.picture:
         print("Refused: look at the picture from read-prepare first, then give its fingerprint with --picture.", file=sys.stderr)
         return 2
@@ -316,18 +307,12 @@ def _creative(cmd: str, args, fake, transport) -> int:
 
 
 def _run(cmd: str, args) -> int:
+    if cmd in ("status", "preflight", "ledger-identity"):
+        return _look(cmd, args)
     s = db.get_settings()
-    if cmd == "status":
-        st = ai_budget.status()
-        st.update({"enabled": bool(s.get("openai_enabled")), "live_setting": bool(s.get("openai_live")),
-                   "open_jobs": len(ai_jobs.jobs(open_only=True)) if st["ledger"]["state"] == "ok"
-                   else "unknown: the ledger is not available"})
-        _print(st)
-    elif cmd == "plan":
+    if cmd == "plan":
         _print(cmd_plan() | {"candidates": [{k: (v[:12] + "…" if k.endswith("sha256") else v) for k, v in r.items()}
                                             for r in pilot_candidates()]})
-    elif cmd == "preflight":
-        _print(cmd_preflight(s))
     elif cmd in ("live-on", "live-off"):
         if config.PHONE_MODE:
             print("Refused: never on the phone.", file=sys.stderr)
@@ -346,8 +331,9 @@ def _run(cmd: str, args) -> int:
     elif cmd == "clear-freeze":
         _print(ai_budget.clear_freeze("command line"))
     elif cmd == "reconcile":
+        note = (args.note or "").strip()
         actual = None if args.actual_usd is None else int(round(args.actual_usd * ai_budget.USD))
-        _print(ai_budget.reconcile_manually(args.arg, actual, args.unbilled, (args.note or "").strip()))
+        _print(ai_budget.reconcile_manually(args.arg, actual, args.unbilled, note))
     elif cmd == "set-key":
         import getpass
         secrets.save_openai_key(getpass.getpass("OpenAI project key (not shown): "))
@@ -359,7 +345,7 @@ def _run(cmd: str, args) -> int:
         t = fake.transport() if fake else None
         if fake:
             fake.copy_output = MOCK_READING if cmd == "read-flyer" else MOCK_DRAFT
-        if cmd in ("read-prepare", "read-count", "read-flyer", "read-recover", "read-tidy"):
+        if cmd in ("read-prepare", "read-count", "read-flyer", "read-recover", "read-tidy", "count-recover"):
             return _read_flyer(cmd, args, t)
         if cmd in ("art-ask", "art-recover", "design-ask", "clean-prepare", "clean-ask", "clean-tidy"):
             if fake:

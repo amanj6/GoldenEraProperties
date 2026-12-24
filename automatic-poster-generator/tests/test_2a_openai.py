@@ -51,7 +51,7 @@ def spends():
 
 def reconcile(**kw):
     (r,) = rows("SELECT id FROM ai_spend WHERE state='unresolved'")
-    ai_budget.reconcile_manually(r["id"], kw.get("actual"), "actual" not in kw)
+    ai_budget.reconcile_manually(r["id"], kw.get("actual"), "actual" not in kw, "synthetic test: usage page checked today")
 
 
 def counted(client, ai, pid=None, settle=True):

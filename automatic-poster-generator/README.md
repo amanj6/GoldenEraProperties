@@ -384,8 +384,10 @@ GEP_NO_BROWSER=1 .venv/bin/python -m app.run
     `openai_mock.py` (synthetic stand-in for tests).
   * `app/ai_budget.py`, `app/ai_jobs.py`, `app/ai_copy.py`, `app/ai_trial.py`: Milestone 1A
     spending ledger, Batch/standard jobs and recovery, copy fixture and isolated trial storage.
-    `python scripts/openai_trial.py status` and `preflight` show the ledger and every live
-    condition (offline; a missing ledger is reported, never created); `--mock` commands run only
+    `python scripts/openai_trial.py status`, `preflight` and `ledger-identity` only look
+    (`app/ai_preflight.py`, `app/readonly.py`): offline, no file is created, repaired or changed,
+    and the key file is never opened. `count-recover` finishes an interrupted token count without
+    sending anything; `--mock` commands run only
     with `GEP_DATA_DIR`, `GEP_SECRETS_DIR` and `GEP_AI_TRIAL_DIR` inside `.local/tmp`.
   * `app/content/`: the 40 topics, 12 swipe posts (`carousels.py`), reply templates and checklists.
   * `app/trust.py`: client stories, team and deals.

@@ -32,14 +32,16 @@ the changing state. Update it at the end of each authorised milestone (see CLAUD
   [PR #20](https://github.com/amanj6/GoldenEraProperties/pull/20), squash-merged into `main` at `97a980b` on 23 Dec 2026. Finished: the free local
   designs, the deal and regular-post choices, and every safeguard. Only shown with stand-ins: AI artwork, AI design suggestions and contact clean-up. No AI
   picture has ever been made, so nothing is known about its quality. **C5, the paid pilot, is not authorised.** All 2A, 2B and 2C switches stay off.
-- **Regulatory safeguards correction: built offline from `97a980b` and accepted by independent review on 24 Dec 2026, classification correction included; on `poster-regulatory-safeguards` as a draft PR, not merged.** Property adverts can
+- **Regulatory safeguards correction (classification correction included) is merged:** [PR #21](https://github.com/amanj6/GoldenEraProperties/pull/21), squash-merged into `main` at `eba694c` on 24 Dec 2026. Property adverts can
   no longer get round the permit rule through a switch, an older route, a copy or an ordinary post. **Consequence: with the switches off, no developer deal,
   post about a deal's project, services advert or listing of ours can be approved, copied, saved or newly posted.** Unchanged guides and fetched news go on as before;
   anything a person types or changes needs one answer first: what is this post for?
+- **Readiness for the first token count, Change A (offline corrections): built on `eba694c` and accepted by independent review, increment 2 included (24 Dec 2026); on `poster-2a-readiness` as a draft PR, not merged.** Remaining limitations: section 9.
+  **Not ready to send:** still needed are its merge, the check of OpenAI's official pages, the owner's decisions and Change B (section 14). Every lock and switch stays off.
 - **Still outstanding from 2A: one genuine flyer reading** (conditions in section 14). No model has read a real flyer.
 - Authorised live AI spend: **USD 0**. Live OpenAI work is refused in code (`LIVE_AUTHORISED =
   False`); no key, upload, live request or pilot has happened.
-- **Next permission needed:** the review of the regulatory correction's PR, then separate decisions on (a) its merge,
+- **Next permission needed:** the independent review of Change A's PR, then separate decisions on (a) its merge,
   (b) installing the tested QR reader package on the Dell, (c) the family trial, (d) the genuine 2A reading, (e) C5, (f) resuming the private
   1A B2 experiment (paused), (g) any live spend.
 
@@ -100,6 +102,7 @@ portrait plus supported square formats. Code layout and environment variables: R
   1B was built on `poster-1b-safeguards`, created from `fea9480` (PR #15). Verify the base before any new branch.
 - Other people's uncommitted work exists in the checkout (contract generator edits, an untracked
   contract test, `Milestone0-evidence.zip`). Leave it alone.
+- **Outstanding: `Milestone0-evidence.zip` could not be found on 24 Dec 2026** (checkout, `.local/`, Downloads and Trash searched by name). Its location is unknown; do not delete, recreate or replace it. The owner is to say where it is.
 - Claude Code sessions: start every marketing session in `automatic-poster-generator/` so
   CLAUDE.md and this file load. Older chats grouped as "gep" in the sidebar used the same folder.
 
@@ -119,7 +122,8 @@ portrait plus supported square formats. Code layout and environment variables: R
 | 2A OpenAI flyer reading, offline half ([PR #18](https://github.com/amanj6/GoldenEraProperties/pull/18), squash `447f446`; off by default, live refused) | `app/flyer_openai.py`: count, then one reading, from the command window only; same picture file shown, counted and read; hash-only ledger record, private request and answer files, recovery that never sends, private-file deletion. Suggestions arrive on the normal deal screen. | Run 23 Dec 2026, switches off, isolated parallel parts: after the corrections **1,312 passed, 0 failed, 0 skipped** (1,165 existing, one expectation changed with the picture format, + 80 in `tests/test_2a_openai.py`, 29 in `tests/test_2a_private_files.py` and 38 in `tests/test_2a_recovery.py`); 30 rules broken one at a time in throwaway copies were each noticed. Command window and app run together on synthetic flyers, checked at laptop and emulated phone width with the largest text. Correctness and safety reviewers saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
 | 2B own permits, QR code, clean advert ([PR #19](https://github.com/amanj6/GoldenEraProperties/pull/19), squash `82589c6`; off by default, needs `GEP_SINGLE_FLYER_DEALS=1` and `GEP_DEAL_PERMITS=1`) | `app/permits.py` (saved permits, the three choices, the one rule), `app/permit_qr.py` (reading and drawing the code), a strip above the footer and one fixed clean design in `app/render/developer.py`, a permit page. The saved picture is read back before it counts as approved. | Run 23 Dec 2026, switches off, isolated parallel parts: **1,507 passed, 0 failed, 0 skipped** (the 1,312 existing, unchanged, + 118 in `tests/test_2b_permits.py` with a stand-in QR reader and 77 in `tests/test_2b_real_reader.py` with the real one); 42 + 24 safeguards broken one at a time in throwaway copies were each noticed. Browser journeys with a sample permit at laptop and emulated phone width with the largest text. macOS's own detectors read the drawn codes. One specialist saw sanitised pseudocode; its findings were fixed with tests. Zero provider traffic |
 | 2C hybrid creative design, C0 to C4 ([PR #20](https://github.com/amanj6/GoldenEraProperties/pull/20), squash `97a980b`; off by default, needs `GEP_CREATIVE_DESIGN=1`; the deal designs need both 2B switches too) | `app/render/deal_design.py` (layouts, palettes, patterns, frames and the check of the finished advert), `app/creative.py` (suggestion, choices, artwork library, the one artwork rule), `app/creative_ai.py` and `app/creative_box.py` (offline requests, private answers), `app/cleanup.py` and `app/cleanup_ai.py` (one marked area). | Run 23 Dec 2026, switches off, 57 isolated parallel parts: 1,681 tests (the 1,507 existing, unchanged, + 174 in `tests/test_2c_*.py`). 1,680 passed and 1 failed (a new test's own picture was wrong; corrected). After the privacy correction: **1,803 passed, 0 failed, 0 skipped** (1,681 + 122 in `tests/test_2c_private.py`, 95 isolated parts). 51 + 27 rules broken one at a time in throwaway copies were each noticed. Browser journeys on synthetic data at laptop and emulated phone width: both deal routes, a regular post, the artwork page and clean-up. Two specialists (gep-safety; gep-correctness for the correction) saw sanitised descriptions; confirmed findings fixed with tests. Zero provider traffic; private ledger not opened |
-| Regulatory safeguards correction (accepted 24 Dec 2026; draft PR from `poster-regulatory-safeguards`) | One permit rule for every property advert; three saved answers; eight items checked on the saved picture (`app/render/proof.py`); what each post is for (`app/content/purpose.py`); fixed company name (`app/company.py`). | Run 23 Dec 2026, switches off, 96 isolated parallel parts: 2,255 tests, 455 of them new in `tests/test_reg_*.py`. 2,252 passed and 3 failed on outdated expectations; those were corrected and their three files rerun (140 passed), with no app change after the full run. 18 ways round the rule reproduced first; 40 rules broken one at a time in throwaway copies were each noticed. Browser checks on synthetic data at laptop and emulated phone width, partly with the largest text. Classification correction, 24 Dec 2026: 2,386 tests in 128 parts, 586 of them in `tests/test_reg_*.py`; 2,385 passed and 1 failed on an outdated phone test script, corrected and its file rerun (passed), no app change after the full run; 13 further rules broken one at a time (12 noticed at once, the last after one added example). Zero provider traffic; private ledger not opened |
+| Regulatory safeguards correction ([PR #21](https://github.com/amanj6/GoldenEraProperties/pull/21), squash `eba694c`) | One permit rule for every property advert; three saved answers; eight items checked on the saved picture (`app/render/proof.py`); what each post is for (`app/content/purpose.py`); fixed company name (`app/company.py`). | Run 23 Dec 2026, switches off, 96 isolated parallel parts: 2,255 tests, 455 of them new in `tests/test_reg_*.py`. 2,252 passed and 3 failed on outdated expectations; those were corrected and their three files rerun (140 passed), with no app change after the full run. 18 ways round the rule reproduced first; 40 rules broken one at a time in throwaway copies were each noticed. Browser checks on synthetic data at laptop and emulated phone width, partly with the largest text. Classification correction, 24 Dec 2026: 2,386 tests in 128 parts, 586 of them in `tests/test_reg_*.py`; 2,385 passed and 1 failed on an outdated phone test script, corrected and its file rerun (passed), no app change after the full run; 13 further rules broken one at a time (12 noticed at once, the last after one added example). Zero provider traffic; private ledger not opened |
+| 2A readiness, Change A (accepted 24 Dec 2026; draft PR from `poster-2a-readiness`) | `ledger-identity`; `count-recover`; preflight for one named request, with readiness and permission apart (`app/ai_preflight.py`); looking that changes no byte (`app/readonly.py`); which of our own fields was refused; a mark while a window can still send. | Run 24 Dec 2026, switches off, 56 isolated parallel parts: **2,496 passed, 0 failed, 0 skipped** (the 2,386 existing + the new ones; one shared test helper and one existing test changed for the new note rule); 110 new in `tests/test_2a_readiness.py`; first run on the unmodified app, where 96 of the first 100 failed. 33 rules broken one at a time in throwaway copies were each noticed. One specialist (gep-safety) saw sanitised descriptions; its confirmed findings were fixed with tests. Zero provider traffic; private ledger, key and B2 not opened |
 
 ## 8. Important decisions (settled; don't reopen without new evidence)
 
@@ -211,6 +215,12 @@ portrait plus supported square formats. Code layout and environment variables: R
   free (research accepted by the owner). On the day, read that statement again, look into any billing that says otherwise, then
   `reconcile SPEND_ID --actual-usd 0 --note "what was checked, and when"`. The USD 0.0275 hold stays until then. A failed or
   unclear count is never treated as free and nothing settles itself.
+- **An interrupted count is finished with every live lock closed (24 Dec 2026):** `count-recover DEAL` never sends. Only a count that the ledger proves was never sent is given back;
+  in every other case the amount stays held until a person decides. While a window can still send, even after the laptop slept, nothing can be called lost.
+- **Closing a flyer request at zero, or one without a usable answer, needs a note (24 Dec 2026):** the ledger itself refuses otherwise. A note shows what somebody says they checked, not that they did.
+- **Ready is not permitted (24 Dec 2026):** `preflight count|read DEAL --picture FINGERPRINT` answers the two separately. Sending checks everything again.
+- **Looking changes nothing (24 Dec 2026):** `status`, `preflight` and `ledger-identity` make, repair and change no file and never open the key file.
+  Where that cannot be certain (the app or another window has the database open, or it was not closed properly) they refuse and say so; waiting changes are never left out.
 - **A flyer is counted, reconciled, then read once (22 Dec 2026):** the count must cover exactly the same model, wording, picture and
   answer format, be at most 20,000 tokens and have its cost settled by a person. Each step sends the picture once.
 - **Only a proven stop before sending gives the reading back:** the ledger's own record is the proof. Anything sent, refused by
@@ -329,7 +339,7 @@ paid again. A clean-up answer that was not private when recovered keeps its cost
    `ai_jobs`, `ai_budget` and `openai_api`. No sending path ran in the check and the live locks still refuse; safety rests on the web app never calling those functions.
 2. *Two throwaway checks should become permanent tests:* `ai_trial.origin()` leaves the ledger unchanged, and ordinary web use outside test mode
    without a ledger creates none. The test setup always allows a synthetic ledger, so the current tests do not show the second for the web app.
-3. *SQLite helper files.* Even reading only can create `ledger.db-wal` and `ledger.db-shm` beside the ledger. Their privacy and compatibility must be considered first.
+3. *SQLite helper files.* The artwork pages' own look (`ai_trial.origin`) can still create `ledger.db-wal` and `ledger.db-shm` beside the ledger. `app/readonly.py` (Change A) avoids that for the command window and could be used there too.
 
 **2A OpenAI flyer reading limitations (offline only):** model name, prices, request fields, the counting address, `original` detail,
 picture size limits and cache settings come from public pages read for the plan and are **unverified by any request**. USD 0.0275 (count)
@@ -340,6 +350,12 @@ permission bits, not special Mac access lists (ACLs) or an administrator. If an 
 be billed; for a count this blocks reading that exact picture. A saved answer that is no longer this user's
 own private file (changed permissions, a link) is not used and its cost stays open; the reading can be recovered once the file is private again. `read-tidy` deletes the files only when asked. A refusal after sending, even a failed connection, uses up the flyer's one reading. An edit during the reading means the paid
 answer is not used. A re-saved copy of a flyer counts as another flyer.
+*After Change A:* putting back an older copy of the ledger by hand (for example from a computer backup) makes it forget attempts, and its fingerprint stays the same: never do that; if it
+happened, treat every approval as void. Preflight cannot know whether the key works, what OpenAI bills or whether anybody looked. **Close the app before
+preflight:** while it is open, or after it stopped badly, looking says "in use" on purpose. `count-recover DEAL` closes the ledger properly, and starting the app once and stopping it with Ctrl-C does the same for
+the app's data. The artwork pages (2C) also hold waiting artwork meanwhile. The look relies on SQLite's documented `immutable` setting and compares size, time and identity of the files before and after; a
+change that alters none of these would be missed. OpenAI's reason names for a refusal are unverified, so an unknown one is dropped. Artwork,
+copy and Batch requests still keep OpenAI's short error code in the ledger. The read-only looking was tested on the Mac only.
 
 **To fix in Milestone 3 (found 24 Dec 2026, already in `97a980b`):** the check for unfinished [placeholder] words stops at 60 characters, so the longer one in a news draft,
 “[Add one sentence in your own words: …]”, does not hold the post. Until then a person must notice it before approving.
@@ -659,6 +675,17 @@ Every milestone remains a separate decision.
 one post, and an unknown name with a price. All were reproduced first (39 of 42 cases got through). The new rule is in `app/content/purpose.py` and `app/content/amounts.py` (section 8). One independent
 check (gep-correctness, made-up examples only) made ten points; the real ones were reproduced and closed. Shared test posts now carry the stored answer (`tests/conftest.py`); the rule itself always runs, and `test_reg_*` get no help.
 The long-placeholder defect found on the way was not fixed (section 9). The independent review accepted the whole correction the same day, and the owner authorised its commit and draft PR; merging is a separate decision.
+
+24 Dec 2026, readiness for the first token count: PR #21 was merged at `eba694c`. A read-only assessment found that the pilot was not ready, and the owner authorised **Change A** only (offline).
+The gaps were reproduced first: the ledger's fingerprint was never shown in full; an interrupted count could not be closed while the locks were shut; preflight said that a request could go although its amounts
+were not approved; looking changed a new ledger's journal setting and opened the key; and a refusal did not say which field was wrong. An oddly shaped refusal also crashed the client.
+The external review then found that looking beside a living writer changed SQLite's helper file (byte 104 of `-shm`; reproduced on the Mac when both are in one process), because the setting used against it,
+`readonly_shm`, is undocumented and did not prevent it. It is gone: looking now refuses instead.
+Before that, the specialist's review showed that a window that had slept could send after its request had been written off, and that a zero could be entered without a reason. Both are closed.
+The independent reviewer checked the new files against their fingerprints, ran the read-only look with SQLite 3.46.1 (open writer refused with nothing changed, reservation kept after closing, concurrent change noticed,
+unfinished journal refused) and accepted Change A. The owner then authorised its commit and draft PR only.
+**Change B is not authorised.** It is a separately reviewed go-live change, best on a branch that never reaches `main`: `LIVE_AUTHORISED`, `READING_APPROVED` and an approval list with **only** the exact count
+(at most 27,500 micro-USD). The reading is a later, separate approval. OpenAI's pages are being checked independently; no model name, price, amount or request field was changed here.
 
 Sessions in this folder are read-only unless the owner says otherwise.
 
