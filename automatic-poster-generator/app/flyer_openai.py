@@ -11,7 +11,7 @@ In plain words:
 * ``count``    asks how many input tokens that exact picture, wording and answer format would use
 * ``read_deal`` asks once for the details; the answer goes through flyer_reading's own checks and appears on the deal's
   normal screen as suggestions. A person still does every check.
-* ``recover``  finishes from what was saved, after a stop. It never sends.
+* ``recover`` and ``recover_count`` finish from what was saved, after a stop. They never send and need no live switch.
 * ``tidy``     deletes the private files once everything is settled
 
 The ledger keeps fingerprints, sizes, amounts and fixed codes. The request and the answer stay in the private trial
@@ -115,6 +115,21 @@ def _private_folder(path):
         os.close(fd)
 
 
+def not_private_yet(picture: str) -> str | None:
+    """Preflight's look at the private folder, from its name and rights only: nothing is made, opened or put right. Sending
+    still tries the whole way first (ready_for_answer)."""
+    if not PRIVATE_STORAGE:
+        return "Private files cannot be kept on this computer, so nothing may be sent from it."
+    try:
+        d, f = os.lstat(folder()), os.lstat(folder() / f"look-{picture[:16]}.png")
+    except OSError:
+        return "The picture that a person has to look at was not saved here. Run read-prepare."
+    if not stat.S_ISDIR(d.st_mode) or not stat.S_ISREG(f.st_mode) or {d.st_uid, f.st_uid} != {os.getuid()} or \
+            stat.S_IMODE(d.st_mode) != 0o700 or stat.S_IMODE(f.st_mode) != 0o600:
+        return "The folder for private files, or the saved picture, is not private. Run read-prepare again."
+    return None
+
+
 def private_write(path, data: bytes) -> None:
     """All or nothing. The temporary file is new, empty and already private before the first byte is written into it,
     and it becomes the final file. If any of that is not certain, nothing is left behind and the caller is told."""
@@ -181,6 +196,45 @@ def ready_for_answer(job_id: str) -> None:
     probe = answer_file(job_id).with_name("probe")
     private_write(probe, b"")
     probe.unlink()
+
+
+class Sending:
+    """"This window may still send." Held from before the attempt is recorded until the outcome is, and given up by the
+    computer itself when the process ends. While it is held, recovery calls nothing lost, so no one can close the amount."""
+    _fd = None
+
+    def __enter__(self):
+        return self
+
+    def hold(self, job_id: str) -> None:
+        import fcntl
+        self._path = answer_file(job_id).with_name("sending")
+        with _private_folder(self._path.parent) as folder_fd:
+            self._fd = os.open("sending", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __exit__(self, *a) -> None:
+        if self._fd is not None:
+            self._path.unlink(missing_ok=True)
+            os.close(self._fd)
+
+
+def is_sending(job_id: str) -> bool:
+    """Does a living window still hold the mark? When that cannot be told, yes."""
+    try:
+        fd = os.open(answer_file(job_id).with_name("sending"), os.O_RDONLY)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except (OSError, ImportError):
+        return True
+    finally:
+        os.close(fd)
 
 
 def _with_leftovers(path) -> set:
@@ -347,7 +401,8 @@ COUNT_FREE = ("OpenAI's Help Centre says that counting input tokens is free. Rea
               "that says otherwise. If it still holds, settle this count: reconcile {id} --actual-usd 0 --note \"what you checked, and "
               "when\". Only then can the flyer be read.")
 COUNT_UNCLEAR = ("This is not a clear count, so it is not settled as free. Its amount stays held until a person has looked into it on "
-                 "OpenAI's usage page. The flyer cannot be read from it.")
+                 "OpenAI's usage page (a charge can appear there later, so not the same hour): then reconcile {id} with --actual-usd AMOUNT or --unbilled, and --note \"what you checked, and "
+                 "when\". The flyer cannot be read from it, and this exact request is never sent again.")
 
 
 def _spend_id(item_id: str) -> str:
@@ -360,8 +415,45 @@ def count(pid: str, picture: str, transport=None) -> dict:
     if resp is not None:
         n = resp.get("input_tokens") if isinstance(resp, dict) else None
         res["input_tokens"] = ai_budget._count(n)
-        res["next"] = COUNT_FREE.format(id=_spend_id(res["item_id"])) if res["input_tokens"] else COUNT_UNCLEAR
+        res["next"] = (f"The answer is saved, but not recorded yet: count-recover {pid}." if res.get("status") == "cost still to record" else
+                       _count_next(_spend_id(res["item_id"]), res["input_tokens"]))
+    elif res.get("item_id") and res.get("sent") is not False:
+        res["next"] = _count_next(_spend_id(res["item_id"]), None)
     return res
+
+
+def _count_next(spend_id: str, tokens: int | None) -> str:
+    return (COUNT_FREE if tokens else COUNT_UNCLEAR).format(id=spend_id)
+
+
+def recover_count(pid: str) -> dict:
+    """After a stop, for the counts of this deal. Works from the ledger and the saved answer alone, so also with every live lock
+    closed. Never sends. A count is released only when the ledger proves that it was never sent. In every other case its whole
+    amount stays held until a person decides."""
+    c = ai_budget.read()
+    try:
+        mine = [i for i in _items(c, "count") if i["target"] == pid and i["spend"] not in ("settled", "released")]
+    finally:
+        c.close()
+    out = []
+    for i in mine:
+        state = ai_jobs._resume_one(ai_jobs._job(i["job_id"]), None)["state"]
+        spend = ai_jobs.item_cost_state(i["id"])
+        one = {"spend_id": spend["id"], "held": ai_budget.usd(spend["reserved"]), "input_tokens": None}
+        if state == "waiting":
+            one |= {"state": "waiting", "next": "It may still be running in another window. Ask again after 15 minutes."}
+        elif spend["state"] == "released":
+            one |= {"state": "not sent", "held": "USD 0", "next": "Nothing was sent, so this count can still be asked for once."}
+        else:
+            c = ai_budget.read()
+            try:
+                r = c.execute("SELECT data FROM ai_trial_results WHERE item_id=? AND kind='count'", (i["id"],)).fetchone()
+            finally:
+                c.close()
+            one["input_tokens"] = ai_budget._count(json.loads(r["data"]).get("input_tokens")) if r else None
+            one |= {"state": "cost open", "next": _count_next(spend["id"], one["input_tokens"])}
+        out.append(one)
+    return {"deal": pid, "sent": False, "counts": out} if out else {"deal": pid, "state": "nothing to recover"}
 
 
 def read_deal(pid: str, picture: str, transport=None) -> dict:
@@ -386,7 +478,8 @@ def read_deal(pid: str, picture: str, transport=None) -> dict:
         raise KeyError(pid)
     p = deals.read(pid, {"version": version["version"], "picture": picture}, send=send, ledger=ledger_mark(), label=flyer_reading.TEST_LABEL if _mock(transport) else LABEL)
     r = p["review"]["deal"]["reading"]
-    return {"ok": r["state"] == "done", "deal": pid, "reading": r["state"], "job_id": result.get("job_id"), "cost": result.get("status") or result.get("code")}
+    return {"ok": r["state"] == "done", "deal": pid, "reading": r["state"], "job_id": result.get("job_id"), "cost": result.get("status") or result.get("code")} | \
+        ({"rejected": result["rejected"]} if "rejected" in result else {})
 
 
 def ledger_mark() -> str:
