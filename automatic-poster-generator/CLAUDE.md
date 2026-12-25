@@ -56,13 +56,17 @@ Detail lives in [USER_GUIDE.md](USER_GUIDE.md), [README.md](README.md) and the h
 - Follow [docs/development/workflow.md](../docs/development/workflow.md): ordinary branches in this
   folder (no worktrees or sibling copies), explicit-path staging, tests on isolated data under
   `.local/tmp/` with `GEP_*` variables, `127.0.0.1` only, never real data.
+- Tests: choose them by risk and run them with `scripts/run_tests.py`, one heavy run at a time
+  ([testing policy](docs/testing-policy.md)). Never skip or weaken a test, or call a targeted run a full
+  pass. Specialist reviewers: [specialist policy](docs/specialists.md).
 - Prefer existing Python, SQLite and rendering facilities. Small changes over rewrites.
 
 ## Data and credentials
 
 Never put secrets, API keys, real client records, raw contact values or receipts in Git, chat,
 logs, backups, shared exports or documentation. Do not read `.local/`, secrets folders or
-customer data unless the task requires it and the owner has said so.
+customer data unless the task requires it and the owner has said so. Standing exception: the synthetic
+test records in `.local/test-runs/`, and nothing else there.
 
 ## Permission boundaries
 

@@ -372,7 +372,8 @@ the PIN, connected-phone keys or the Cloudflare token.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # no network needed (feeds, Cloudflare and OpenAI are mocked)
+.venv/bin/python scripts/run_tests.py full     # on the Mac; see docs/testing-policy.md
+python -m pytest -q                            # on Windows; no network needed (feeds, Cloudflare and OpenAI are mocked)
 GEP_NO_BROWSER=1 .venv/bin/python -m app.run
 ```
 
