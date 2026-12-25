@@ -71,11 +71,13 @@ deal** and one picture is checked and approved on a single screen:
 **Our own advert permit (screens being tested, normally switched off).** Every developer deal needs Golden Era's
 own Trakheesi permit, also while these screens are off: it then waits. A developer's permit is not enough. Press **Add our permit QR code** on the deal and choose one:
 
-* **Add our QR code.** Pick a saved permit for the same project, or add a new one: its QR code, a picture of the
-  document, its number, dates and location. Say whether the project is still being built, whether the permit covers the
-  whole project or one unit, and whether the advert offers something extra (an ordinary payment plan is not extra). Then
-  compare everything once and tick **Yes, they all match**. The app puts the details above our contact bar. Then **scan the code on our
-  advert with a phone** and tick that it opened our own permit. The app never opens the code itself.
+* **Add our QR code.** Pick a saved permit for the same project, or add a new one. The QR code is the only file you add;
+  no permit document is needed. Type the permit's number and its start and end dates, and check the location. Say whether
+  the project is still being built, whether the permit covers the whole project or one unit, whether it is for a promotion,
+  and whether the advert offers something extra (an ordinary payment plan is not extra). What the app already knows is filled in: check it.
+  Then open the code once with a phone and tick **Yes, this is our permit and these details are right**. The app puts the
+  details above our contact bar and checks the code on every finished picture itself. You do not scan it again. The app
+  never opens the code's address.
 * **QR code not required.** Only with a written confirmation from DLD or RERA. A flyer without a code proves nothing.
   If the project is still being built, the advert waits for now, even with that confirmation.
 * **Not sure — finish later.** The deal waits under **To finish**.

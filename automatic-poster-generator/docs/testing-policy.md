@@ -79,8 +79,8 @@ The groups are defined once, in `scripts/run_tests.py` (`GROUPS`). A test fails 
 - **Results.** `PASSED`, `FAILED` or `INCOMPLETE`. Every test that was found must have exactly one result. A crash, a missing or
   repeated test, a part without progress for 10 minutes, a changed source file, or a test that disappeared or now checks less than in the
   last complete full run makes it `INCOMPLETE`. An intended change needs `--accept-changed-tests "reason"`, which is recorded.
-- **The first full run.** There is no earlier full run to compare with, so it must agree with `scripts/accepted_tests.json`: the 2,688 app
-  tests as merged in `fc5f50b` (2,646 in their last full run, 42 added to `test_2c_readiness.py` after it), the runner's own tests, and
+- **The first full run.** There is no earlier full run to compare with, so it must agree with `scripts/accepted_tests.json`: the 2,758 app
+  tests (2,688 as merged in `fc5f50b`, 70 of the QR-only permit correction, taken from its complete full run of 25 Dec 2026), the runner's own tests, and
   the 11 recognised skips, all "a standard request has no upload". A lost test, any other skip or another reason makes it `INCOMPLETE`,
   and `--accept-changed-tests` does not help: only a reviewed change of that file does. New tests are allowed and listed. Until then
   targeted runs use the same file. A quick or targeted run never makes or replaces the list of known tests, and a damaged list is never

@@ -10,6 +10,17 @@ from . import claims
 DEVELOPER_CHECKS = {"old_contact", "project_details", "current_offer", "broker_lines", "permission", "permit"}
 
 
+def code_by_app(deal: dict | None) -> bool:
+    """Our own permit's QR code is on this deal and nobody doubts it. The app then checks the code on every finished picture
+    itself (permits.check_picture), so nobody is asked to scan it again, and no scan is recorded that did not happen."""
+    d = deal or {}
+    return (d.get("permit") or {}).get("choice") == "qr" and not (d.get("unsure") or {}).get("permit")
+
+
+def developer_checks(deal: dict | None) -> set[str]:
+    return DEVELOPER_CHECKS - ({"permit"} if code_by_app(deal) else set())
+
+
 def to_compare(post: dict) -> str:
     """The post's own specific claims, for the tick that compares them with the source or original."""
     found = claims.find(post)["compare"]
@@ -92,8 +103,9 @@ def checklist_for(post: dict, settings: dict) -> list[dict]:
             {"id": "current_offer", "text": "This promotion is still current."},
             {"id": "broker_lines", "text": "No broker-only lines remain (for example “Push your clients now” or agent commission), and any “last day” or deadline wording has a real date that has not passed."},
             {"id": "permission", "text": "We have permission to adapt and share this developer material."},
-            {"id": "permit", "text": "The advert permit / QR code (if required) is correct for this revised advert and scans."},
         ]
+        if not code_by_app(deal):
+            items.append({"id": "permit", "text": "The advert permit / QR code (if required) is correct for this revised advert and scans."})
     elif layouts & {"listing"}:
         pass   # covered by listing_permit above
     elif (comp.get("qr") or {}).get("asset_id"):

@@ -526,7 +526,7 @@ def _permit_view(p: dict, d: dict) -> dict | None:
     return {"on": permits.on(), "sample": permits.demo(), "choice": rec.get("choice"), "permit": permits.public(m) if m else None,
             "exempt": {k: rec.get(k) for k in ("reference", "confirmed_by", "number", "ends")} if rec.get("choice") == "exempt" else None,
             "hold": {"code": why[0], "reason": why[1]} if why else None, "suggestions": permits.suggestions(d, words) if d.get("project") and d.get("developer") else [],
-            "promotion": permits.promoted(d, words), "ends": permits.day(permits.last_day(d))}
+            "doubt": bool((d.get("unsure") or {}).get("permit")), "known": permits.known(d), "promotion": permits.promoted(d, words), "ends": permits.day(permits.last_day(d))}
 
 
 def _design_view(p: dict, d: dict, info: dict) -> dict | None:
@@ -686,7 +686,7 @@ def _covered(p: dict, s: dict, body: dict) -> list[str]:
         raise DealError("Please tick each check once you have done it. Not sure? Press “Finish later”.")
     if (claims.deal_of(p) or {}).get("attention") and posts.FINDINGS not in given:
         raise DealError("Please look for what was noticed on the picture, and tick that it is not on our advert. Not sure? Press “Finish later”.")
-    if body.get("permit") != "checked":
+    if body.get("permit") not in (("checked", None) if checks.code_by_app(claims.deal_of(p)) else ("checked",)):
         raise DealError("Please answer the advert permit question. Not sure? Press “Finish later”.")
     if body.get("statement") is not True:
         raise DealError("Please read the caption, the advert and our contact details before approving.")

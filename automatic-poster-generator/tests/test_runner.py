@@ -834,7 +834,7 @@ def test_the_apps_accepted_list_is_the_one_that_was_reviewed():
     count = {f: len(names) for f, names in accepted["tests"].items()}
     assert set(count) == {f"tests/{p.name}" for p in (APP / "tests").glob("test_*.py")}
     assert all(len(set(names)) == len(names) for names in accepted["tests"].values())
-    assert sum(n for f, n in count.items() if f != "tests/test_runner.py") == 2688                 # 2,646 in the last full run + 42 added after it
+    assert sum(n for f, n in count.items() if f != "tests/test_runner.py") == 2758                 # 2,688 as merged in fc5f50b + 70 of the QR-only permit correction
     assert len(accepted["skips"]) == 11 and set(accepted["skips"].values()) == {"a standard request has no upload"}
     assert {i.split("::")[0] for i in accepted["skips"]} == {"tests/test_2c_readiness.py"}
 

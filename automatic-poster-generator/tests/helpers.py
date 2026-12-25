@@ -147,8 +147,7 @@ def give_permit(client, pid, project="Demo Tower", developer="Sample Developers"
             number = "71" + str(int(hashlib.sha256(f"{d['project']}|{d['developer']}|{new}".encode()).hexdigest(), 16))[:8]
             address = f"https://permit.example.test/advert?id={number}"
             code = ok(client.post("/api/permits/files/code", files={"file": ("c.png", qr_reader.png(qr_reader.code(address)), "image/png")}))
-            doc = ok(client.post("/api/permits/files/document", files={"file": ("d.jpg", flyer(900, 5), "image/jpeg")}))
-            body["new"] = {"qr_asset": code["id"], "doc_asset": doc["id"], "number": number, "starts": "2020-01-01", "ends": "2031-12-31", "promotion": False, "off_plan": False,
+            body["new"] = {"qr_asset": code["id"], "number": number, "starts": "2020-01-01", "ends": "2031-12-31", "promotion": False, "off_plan": False,
                            "ours": True, "compared": True, "location": (d.get("facts") or {}).get("location") or "Dubai Marina", "scope": "project"} | new
         ok(client.post(f"/api/deals/{pid}/permit", json=body))
     return posts.get(pid)

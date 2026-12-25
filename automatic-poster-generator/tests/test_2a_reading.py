@@ -82,7 +82,7 @@ def test_a_reading_fills_in_a_draft_and_a_person_still_does_everything(client, r
     r = posts.get(pid)["review"]
     assert not {"checked", "family_checked", "family_verified"} & set(r) and posts.get(pid)["status"] == "draft"
     old_routes_refuse(client, pid)
-    for kw in ({"offer_end": None}, {"permit": None}, {"confirmed": []}, {"statement": False}):
+    for kw in ({"offer_end": None}, {"permit": "yes"}, {"confirmed": []}, {"statement": False}):
         assert press(client, pid, v, **kw).status_code == 400
     p = press(client, pid, v, offer_end={"choice": "date", "date": "2099-01-31"}).json()
     assert p["status"] == "ready" and p["caption"] == v["caption"] and handed_over(client, pid) == {200}

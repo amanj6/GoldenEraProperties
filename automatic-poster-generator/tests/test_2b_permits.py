@@ -71,9 +71,9 @@ def view(client, pid):
 
 
 def new_permit(client, text=OURS, **kw):
-    a, d = upload(client, "code", code_file(text)), upload(client, "document", flyer(900, 5))
-    assert a.status_code == 200 and d.status_code == 200, a.text + d.text
-    return {"qr_asset": a.json()["id"], "doc_asset": d.json()["id"], "number": "7100000001", "starts": "2026-12-01", "ends": "2027-03-31",
+    a = upload(client, "code", code_file(text))
+    assert a.status_code == 200, a.text
+    return {"qr_asset": a.json()["id"], "number": "7100000001", "starts": "2026-12-01", "ends": "2027-03-31",
             "promotion": False, "off_plan": False, "ours": True, "compared": True, "location": "Dubai Marina", "scope": "project"} | kw
 
 
@@ -189,11 +189,11 @@ def test_off_plan_details_are_required_together(client):
 
 @pytest.mark.parametrize("change", [{"ours": None}, {"ours": "true"}, {"number": ""}, {"number": "abc"}, {"starts": ""}, {"ends": "31/03/2027"}, {"ends": "2026-11-30"},
                                     {"starts": "2026-11-01", "ends": "2026-12-22"}, {"promotion": None}, {"off_plan": None}, {"qr_asset": None},
-                                    {"doc_asset": None}, {"doc_asset": "swap"}])
+                                    {"location": None}, {"qr_asset": "swap"}])
 def test_an_incomplete_or_ended_permit_is_not_saved(client, change):
     pid = start(client)
     new = new_permit(client)
-    r = decide(client, pid, choice="qr", covers=True, new=new | ({"doc_asset": new["qr_asset"]} if change == {"doc_asset": "swap"} else change))
+    r = decide(client, pid, choice="qr", covers=True, new=new | ({"qr_asset": upload(client, "document", flyer(900, 5)).json()["id"]} if change == {"qr_asset": "swap"} else change))
     assert r.status_code == 400 and db.query("SELECT * FROM permits") == [] and hold(pid) == "permit"
 
 
@@ -376,8 +376,9 @@ def test_an_old_page_cannot_change_the_permit(client):
 
 
 def test_the_scan_tick_is_asked_for_each_approval(client):
+    """Only for a written confirmation: a QR code is checked by the app itself (tests/test_reg_permits.py)."""
     pid = start(client)
-    settle(client, pid)
+    assert decide(client, pid, **exempt(client)).status_code == 200
     for answer in (None, "", True):
         assert press(client, pid, permit=answer).status_code == 400
     assert press(client, pid, permit="unsure").status_code == 200 and posts.get(pid)["status"] == "draft" and hold(pid) == "unsure"
