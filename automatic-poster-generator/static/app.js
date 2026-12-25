@@ -1552,12 +1552,12 @@ async function viewDealCheck(pid, at) {
     const open = ticks.map((l) => l.querySelector('input')).find((i) => !i.checked);
     if (open) { say('Tick each check once you have done it. Not sure? Press “Finish later”.', open); return; }
     if (v.permit && v.permit.hold) { say(v.permit.hold.reason, v.permit.hold.code === 'permit_sample' ? null : permit.querySelector('#permit-open')); return; }
-    if (!permitValue()) { say(v.permit ? 'Finish the permit check, then tick it.' : 'Please answer the advert permit question.', permit.querySelector('input')); return; }
+    if (!permitValue() && !(v.permit && v.permit.choice === 'qr' && !v.permit.doubt)) { say(v.permit ? 'Finish the permit check, then tick it.' : 'Please answer the advert permit question.', permit.querySelector('input')); return; }
     approve.disabled = later.disabled = true;
     out.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'spinner small-spin', 'aria-hidden': 'true' }), h('span', {}, 'Making the final picture…')));
     try {
       await POST(`/api/deals/${pid}/approve`, { version: v.version, review_token: v.review_token, contacts_token: v.contacts_token, statement: true,
-        confirmed: ticks.map((l) => l.querySelector('input').value), permit: 'checked', offer_end: { choice: end.choice, date: end.date, time: end.time } });
+        confirmed: ticks.map((l) => l.querySelector('input').value), permit: permitValue(), offer_end: { choice: end.choice, date: end.date, time: end.time } });
       await viewDeal(pid);
     } catch (e) { approve.disabled = later.disabled = false; failed(e); }
   } }, 'Approve this advert');
@@ -1837,15 +1837,16 @@ async function viewCleanup(pid) {
   draw(); setTimeout(paint, 30);
 }
 
-// The permit on the deal's own screen: settled (then one tick after scanning), or the way to settle it.
+// The permit on the deal's own screen: settled, or the way to settle it. The app checks our QR code on the finished picture
+// itself, so only a written confirmation, or a doubt someone recorded, needs a tick here.
 function permitCard(v, pid, before, failed) {
   const m = v.permit, go = async () => { try { await before(); location.hash = '#/permit/' + pid; } catch (e) { failed(e); } };
   const open = m.hold && m.hold.code !== 'permit_sample';
-  const tick = m.choice && !open ? h('label', { class: 'check-line' }, h('input', { type: 'checkbox', id: 'deal-permit', value: 'checked' }), h('span', {}, h('strong', {}, m.choice === 'qr' ? 'I scanned our QR code. ' : 'No QR code is needed. '),
-    m.choice === 'qr' ? 'I scanned the code on our advert with a phone. It opened our own permit, for this advert.' : 'I read the written confirmation. It covers this advert.')) : null;
+  const tick = m.choice && !open && (m.choice !== 'qr' || m.doubt) ? h('label', { class: 'check-line' }, h('input', { type: 'checkbox', id: 'deal-permit', value: 'checked' }), h('span', {}, h('strong', {}, m.choice === 'qr' ? 'The permit is right. ' : 'No QR code is needed. '),
+    m.choice === 'qr' ? 'Someone was not sure about it. I checked: this is our own permit, and it covers this advert.' : 'I read the written confirmation. It covers this advert.')) : null;
   const el = h('fieldset', { class: 'offer-end permit-card' }, h('legend', {}, 'Advert permit'),
     m.sample ? h('p', { class: 'notice bad' }, h('strong', {}, 'SAMPLE — NOT FOR POSTING. '), 'This demonstration can never be approved.') : null,
-    m.choice === 'qr' && m.permit ? h('p', {}, h('strong', {}, permitLine(m.permit))) : m.choice === 'exempt' ? h('p', {}, h('strong', {}, 'QR code not required'), ` (${m.exempt.reference}, ${m.exempt.confirmed_by})`) : null,
+    m.choice === 'qr' && m.permit ? h('p', {}, h('strong', {}, permitLine(m.permit)), open ? null : h('span', { class: 'small' }, ' The app checks its QR code on the finished picture.')) : m.choice === 'exempt' ? h('p', {}, h('strong', {}, 'QR code not required'), ` (${m.exempt.reference}, ${m.exempt.confirmed_by})`) : null,
     open ? h('p', { class: 'notice warn' }, m.hold.reason) : null, tick,
     m.on ? h('button', { type: 'button', id: 'permit-open', class: open ? 'btn primary' : 'btn small', onclick: go }, m.choice ? 'Change the permit' : 'Add our permit QR code →') : null);
   return el;
@@ -1866,7 +1867,7 @@ async function viewPermit(pid) {
     const el = h('fieldset', { class: 'offer-end' }, h('legend', {}, legend), (answers || [[true, 'Yes'], [false, 'No']]).concat(doubt ? [['unsure', 'Not sure']] : []).map(([val, t]) => h('label', { class: 'check-line' }, h('input', { type: 'radio', name, value: String(val), onchange: () => on && on(val) }), h('span', {}, t))), hint ? h('p', { class: 'small' }, hint) : null);
     return { el, value: () => { const c = el.querySelector('input:checked'); return !c ? null : c.value === 'true' ? true : c.value === 'false' ? false : c.value; } };
   };
-  let compare = () => {};               // shows the four things to compare as soon as they are all there
+  let compare = () => {};               // shows the details to confirm, as they are typed
   const upload = (id, kind, label, hint) => {
     const shown = h('div', { 'aria-live': 'polite' }), r = { id: null };
     r.el = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', id, onchange: async () => {
@@ -1878,25 +1879,25 @@ async function viewPermit(pid) {
         shown.replaceChildren(h('img', { class: 'permit-file', src: `/api/assets/${a.id}/image?w=900`, alt: label }),
           kind !== 'code' ? '' : a.sample ? h('p', { class: 'notice bad' }, 'Sample code. Not for posting.')
             : a.official ? h('p', { class: 'notice ok' }, `The code can be read. It leads to the Dubai Land Department site ${a.site}. The app did not open it.`)
-              : h('p', { class: 'notice warn' }, `The code can be read. It leads to ${a.site}. The app does not know this site, so scan the code with a phone and check that our permit opens.`));
+              : h('p', { class: 'notice warn' }, `The code can be read. It leads to ${a.site}. The app does not know this site, so check that our own permit opens.`));
       } catch (e) { r.el.value = ''; shown.replaceChildren(errorBox(e)); }
     } });
     r.row = h('label', { class: 'field' }, label, h('span', { class: 'hint' }, hint), r.el, shown);
     return r;
   };
-  const covers = (name) => tick(name, 'It covers this advert.', `The permit document is for ${v.project} by ${v.developer}, and it fits the price, payment plan, offer and conditions on this advert.`);
+  const covers = (name) => tick(name, 'It covers this advert.', `It is for ${v.project} by ${v.developer}, and it fits the price, payment plan, offer and conditions on this advert.`);
   const extraAsk = (name) => yesNo(name, 'Does this advert offer something extra?', 'Such as a discount, a paid fee or a gift. An ordinary payment plan is not extra.', null, true);
   const samePlace = (name, where, ours) => tick(name, 'Both names mean the same place.', `The advert says “${where}”, the permit says “${ours}”.`);
 
   // a new permit
   const qr = upload('permit-qr', 'code', 'The permit’s QR code', 'The file or a straight screenshot of the code.');
-  const doc = upload('permit-doc', 'document', 'The permit document', 'A screenshot or photo. Private, never posted.');
+  const known = m.known || {}, prefilled = (key, hint) => (known[key] ? `Already filled in from ${known[key] === v.facts[key] ? 'the deal' : 'an earlier permit'}. Check it against this permit.` : hint);
   const number = field('Permit number', null, { id: 'permit-number', maxlength: 40 });
   const starts = field('Start date', null, { type: 'date', id: 'permit-starts' }), ends = field('End date', null, { type: 'date', id: 'permit-ends' });
-  const place = field('Location', 'The community or area, as printed on the permit.', { id: 'permit-location', maxlength: 120 });
-  const projectNo = field('Project registration number', null, { id: 'permit-project-no', maxlength: 40 }), escrow = field('Escrow account number', null, { id: 'permit-escrow', maxlength: 40 });
-  const plan = h('div', { hidden: true }, h('p', { class: 'small' }, 'Our advert shows these as well. Copy them from the permit.'), projectNo.row, escrow.row);
-  const unit = field('Unit number', 'As printed on the permit.', { id: 'permit-unit', maxlength: 12 });
+  const place = field('Location', prefilled('location', 'The community or area, as the permit says it.'), { id: 'permit-location', maxlength: 120, value: known.location || '' });
+  const projectNo = field('Project registration number', prefilled('project_no', null), { id: 'permit-project-no', maxlength: 40, value: known.project_no || '' }), escrow = field('Escrow account number', prefilled('escrow_no', null), { id: 'permit-escrow', maxlength: 40, value: known.escrow_no || '' });
+  const plan = h('div', { hidden: true }, h('p', { class: 'small' }, 'Our advert shows these as well.'), projectNo.row, escrow.row);
+  const unit = field('Unit number', 'As the permit says it.', { id: 'permit-unit', maxlength: 12 });
   unit.row.hidden = true;
   const promo = yesNo('permit-promo', 'Is this permit for a promotion?', 'For example a discount, a waived fee or a gift.');
   const off = yesNo('permit-off', 'Is the project still being built (off-plan)?', null, (yes) => { plan.hidden = yes !== true; }, true);
@@ -1904,29 +1905,27 @@ async function viewPermit(pid) {
   const newExtra = extraAsk('permit-extra');
   const newPlace = samePlace('permit-same-place', v.facts.location || 'another name', 'the location typed above');
   newPlace.row.hidden = true;
-  const numberChecked = tick('permit-number-checked', 'Both numbers belong to this permit.', 'The number typed above is not in the QR code’s address.');
-  const match = tick('permit-match', 'Yes, they all match.', `The permit was issued to Golden Era Properties, not to the developer. The document, the number and the page that opens belong together, and the permit covers this advert for ${v.project} by ${v.developer}.`);
+  const numberNote = h('p', { class: 'notice info', role: 'status' }, 'The number you typed is not in the QR code’s address. That can be normal. Check the number once more before you tick.');
+  const match = tick('permit-match', 'Yes, this is our permit and these details are right.', `I opened the QR code and its page shows this permit. It was issued to Golden Era Properties, not to the developer, and it covers this advert for ${v.project} by ${v.developer}.`);
   const compareBox = h('div', { class: 'card permit-compare' });
   const digits = (t) => String(t || '').replace(/\D/g, '');
   const numberElsewhere = () => { const inCode = String(qr.address || '').match(/\d{6,}/g); return !!inCode && !!digits(number.el.value) && !inCode.includes(digits(number.el.value)); };
   compare = () => {
-    match.el.checked = false;                                    // a change means comparing again
+    match.el.checked = false;                                    // a change means confirming again
     const line = (label, text) => h('li', {}, h('strong', {}, label + ': '), text || '…');
     const sc = scope.value();
-    numberChecked.row.hidden = !numberElsewhere();
-    if (numberChecked.row.hidden) numberChecked.el.checked = false;
-    compareBox.replaceChildren(h('h2', {}, 'Now compare them'),
-      doc.id ? h('button', { type: 'button', class: 'permit-doc-btn', onclick: () => showBig(`/api/assets/${doc.id}/image?w=1600`, 'Permit document') }, h('img', { src: `/api/assets/${doc.id}/image?w=900`, alt: 'The permit document. Press to make it bigger.' })) : h('p', { class: 'small' }, 'The permit document appears here once you add it.'),
+    numberNote.hidden = !numberElsewhere();
+    compareBox.replaceChildren(h('h2', {}, 'Confirm once'),
       h('ul', { class: 'permit-facts' }, line('Permit number', number.el.value.trim()), line('The QR code opens', qr.address),
         line('It covers', sc === 'unit' ? `unit ${unit.el.value.trim() || '…'} of ${v.project}` : sc === 'project' ? `the whole of ${v.project}` : ''),
-        line('Location', place.el.value.trim()), off.value() === true ? [line('Project registration number', projectNo.el.value.trim()), line('Escrow account', escrow.el.value.trim())] : null, line('Dates', starts.el.value && ends.el.value ? `${fmtDate(starts.el.value)} to ${fmtDate(ends.el.value)}` : '')),
-      h('p', {}, 'Scan the QR code with a phone as well. Its page must show the same permit.'),
-      numberChecked.row, match.row,
-      h('p', { class: 'small' }, 'The app does not check permits with Dubai Land Department. Only this comparison does.'));
+        line('Location', place.el.value.trim()), line('For a promotion', promo.value() === true ? 'yes' : promo.value() === false ? 'no' : ''), off.value() === true ? [line('Project registration number', projectNo.el.value.trim()), line('Escrow account', escrow.el.value.trim())] : null, line('Dates', starts.el.value && ends.el.value ? `${fmtDate(starts.el.value)} to ${fmtDate(ends.el.value)}` : '')),
+      h('p', {}, 'Open the QR code once with a phone and compare its page with this list.'),
+      numberNote, match.row,
+      h('p', { class: 'small' }, 'The app does not check permits with Dubai Land Department, so this answer matters. It is asked once for this permit.'));
   };
-  const newForm = h('div', {}, qr.row, doc.row, number.row, h('div', { class: 'grid2' }, starts.row, ends.row), place.row, off.el, plan, scope.el, unit.row, promo.el, newExtra.el, newPlace.row, compareBox);
+  const newForm = h('div', {}, qr.row, number.row, h('div', { class: 'grid2' }, starts.row, ends.row), place.row, off.el, plan, scope.el, unit.row, promo.el, newExtra.el, newPlace.row, compareBox);
   [number.el, starts.el, ends.el, place.el, unit.el, projectNo.el, escrow.el].forEach((el) => el.addEventListener('input', () => compare()));
-  for (const q of [scope, off]) q.el.addEventListener('change', () => compare());
+  for (const q of [scope, off, promo]) q.el.addEventListener('change', () => compare());
   compare();
 
   // a saved one
@@ -1934,7 +1933,7 @@ async function viewPermit(pid) {
     const again = s.known ? null : covers('permit-covers-' + s.id);
     const extra = s.known && typeof s.extra === 'boolean' ? null : extraAsk('permit-extra-' + s.id);
     const same = s.ask_place ? samePlace('permit-place-' + s.id, s.ask_place, s.location) : null;
-    const more = h('div', { class: 'inner', hidden: true }, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => showBig(`/api/assets/${s.doc_asset}/image?w=1600`, 'Permit document') }, '🔍 See the permit document')),
+    const more = h('div', { class: 'inner', hidden: true }, s.doc_asset ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn small', onclick: () => showBig(`/api/assets/${s.doc_asset}/image?w=1600`, 'Permit document') }, '🔍 See the saved permit document')) : null,
       extra ? extra.el : null, same ? same.row : null, again ? again.row : h('p', { class: 'small' }, 'This permit was already confirmed for these details.'),
       h('button', { type: 'button', class: 'btn small danger', onclick: async () => {
         if (!confirm('Stop using this permit? Adverts that use it wait until another permit is added.')) return;
@@ -1982,17 +1981,16 @@ async function viewPermit(pid) {
       if (x) {
         if (unanswered([x.extra])) return;
         if (x.same && !x.same.el.checked) { say('Check whether both names mean the same place, then tick it.', x.same.el); return; }
-        if (x.again && !x.again.el.checked) { say('Compare the permit document with this advert, then tick that it covers it.', x.again.el); return; }
+        if (x.again && !x.again.el.checked) { say('Check that this permit covers this advert, then tick it.', x.again.el); return; }
         Object.assign(send, { permit_id: w, covers: true, same_place: !!x.same }, x.extra ? { extra: x.extra.value() } : {});
       } else {
-        for (const [f, t] of [[qr, 'Add the permit’s QR code.'], [doc, 'Add a picture of the permit document.']]) if (!f.id) { say(t, f.el); return; }
-        for (const [f, t] of [[number, 'Type the permit number.'], [starts, 'Enter the start date.'], [ends, 'Enter the end date.'], [place, 'Type the location printed on the permit.']]) if (!f.el.value.trim()) { say(t, f.el); return; }
+        if (!qr.id) { say('Add the permit’s QR code.', qr.el); return; }
+        for (const [f, t] of [[number, 'Type the permit number.'], [starts, 'Enter the start date.'], [ends, 'Enter the end date.'], [place, 'Type the permit’s location.']]) if (!f.el.value.trim()) { say(t, f.el); return; }
         if (unanswered([off, scope, promo, newExtra])) return;
         if (scope.value() === 'unit' && !unit.el.value.trim()) { say('Type the unit number.', unit.el); return; }
-        if (!numberChecked.row.hidden && !numberChecked.el.checked) { say('The number is not in the QR code’s address. Check it, or tick that both belong to this permit.', numberChecked.el); return; }
-        if (!match.el.checked) { say('Compare the document, the number and the page that opens, then tick that they match. Not sure? Choose “Not sure — finish later” at the top.', match.el); return; }
-        Object.assign(send, { covers: true, extra: newExtra.value(), same_place: newPlace.el.checked, new: { qr_asset: qr.id, doc_asset: doc.id, number: number.el.value, starts: starts.el.value, ends: ends.el.value, promotion: promo.value(), off_plan: off.value(),
-          location: place.el.value, project_no: projectNo.el.value, escrow_no: escrow.el.value, scope: scope.value(), unit: unit.el.value, number_checked: numberChecked.el.checked, ours: true, compared: true } });
+        if (!match.el.checked) { say('Check the details once, then tick that they are right. Not sure? Choose “Not sure — finish later” at the top.', match.el); return; }
+        Object.assign(send, { covers: true, extra: newExtra.value(), same_place: newPlace.el.checked, new: { qr_asset: qr.id, number: number.el.value, starts: starts.el.value, ends: ends.el.value, promotion: promo.value(), off_plan: off.value(),
+          location: place.el.value, project_no: projectNo.el.value, escrow_no: escrow.el.value, scope: scope.value(), unit: unit.el.value, number_checked: !numberNote.hidden, ours: true, compared: true } });
       }
     } else if (c === 'exempt') {
       if (!letter.id) { say('Add the written confirmation. Without it, add the QR code or finish later.', letter.el); return; }
@@ -2003,7 +2001,7 @@ async function viewPermit(pid) {
     try {
       await POST(`/api/deals/${pid}/permit`, send);
       if (c === 'unsure') { toast('Saved. It waits under “To finish”.', 4000); location.hash = '#/developer'; return; }
-      sessionStorage.setItem('gep_flash', c === 'exempt' ? 'The confirmation is saved.' : 'The permit is on our advert. Now scan it and finish the checks.'); location.hash = back;
+      sessionStorage.setItem('gep_flash', c === 'exempt' ? 'The confirmation is saved.' : 'The permit is on our advert. Now finish the checks.'); location.hash = back;
     } catch (e) { done.disabled = false; if (e.status === 409) { await viewPermit(pid); toast(e.message, 5000); return; }
       if (/mean the same place, confirm it/.test(e.message)) { newPlace.row.hidden = false; newPlace.row.querySelector('span').replaceChildren(h('strong', {}, 'Both names mean the same place.')); say(e.message, newPlace.el); return; }
       done.parentElement.before(out); out.replaceChildren(errorBox(e)); out.scrollIntoView({ behavior: 'smooth', block: 'center' }); }

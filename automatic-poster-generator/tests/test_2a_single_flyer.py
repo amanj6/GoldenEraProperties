@@ -132,14 +132,14 @@ def test_one_approval_gives_exactly_the_caption_and_picture_shown(client):
     assert [x["id"] for x in d["verified"]] == [pid] and not d["held"]
     code = p["review"]["cta_code"]
     assert code and code in p["caption"]                              # an enquiry can still be traced to this post
-    assert set(p["review"]["family_checked"]) >= {"old_contact", "project_details", "current_offer", "broker_lines", "permission", "permit"}
+    assert set(p["review"]["family_checked"]) >= {"old_contact", "project_details", "current_offer", "broker_lines", "permission"}
 
 
 def test_each_answer_is_needed_and_the_server_ignores_claims_of_its_own(client):
     pid = named(client)
     v = view(client, pid)
     for kw in ({"confirmed": ALL[1:]}, {"confirmed": ALL[:3]}, {"confirmed": []}, {"confirmed": "facts"}, {"confirmed": [["facts"]]},
-               {"statement": False}, {"statement": "yes"}, {"permit": None}, {"offer_end": None}, {"offer_end": {"choice": "date"}},
+               {"statement": False}, {"statement": "yes"}, {"permit": "yes"}, {"offer_end": None}, {"offer_end": {"choice": "date"}},
                {"confirmed": [], "verified": True, "checked": ["permit"]}):
         assert press(client, pid, v, **kw).status_code == 400, kw
     for kw in ({"version": None}, {"review_token": None}, {"review_token": "x"}, {"contacts_token": None}, {"contacts_token": "x"}):
@@ -371,7 +371,7 @@ def test_whatsapp_words_are_bound_but_no_scan_is_invented(client):
     pid = named(client)
     v = view(client, pid)
     ids = {i["id"] for i in checklist_for(posts.get(pid), db.get_settings())}
-    assert "971501508601" in v["caption"] and "whatsapp" not in ids and "permit" in ids
+    assert "971501508601" in v["caption"] and "whatsapp" not in ids and "permit" not in ids
     db.set_settings({"whatsapp": "+971502223333", "whatsapp_confirmed": "971502223333"})
     assert press(client, pid, v).status_code == 409
     r = press(client, pid)

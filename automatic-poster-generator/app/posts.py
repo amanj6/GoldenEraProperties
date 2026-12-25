@@ -16,7 +16,7 @@ from PIL import Image
 
 from . import config, creative, db, permit_qr, permits, storage
 from .content import claims, deal_facts, offers, purpose
-from .content.checks import DEVELOPER_CHECKS, checklist_for
+from .content.checks import checklist_for, developer_checks
 from .render import deal_design, engine, proof
 
 EDITABLE = {"title", "category", "composition", "caption", "hashtags", "planned_date", "note", "source"}
@@ -717,7 +717,7 @@ def cleared(p: dict) -> bool:
     r = p.get("review") or {}
     done = set(r.get("family_checked") or [])
     return bool(done) and r.get("family_cfp") == clearance_fp(p) and \
-        (not claims.is_developer(p) or DEVELOPER_CHECKS <= done)     # generic ticks never clear a deal
+        (not claims.is_developer(p) or developer_checks(claims.deal_of(p)) <= done)     # generic ticks never clear a deal
 
 
 def _hold(code: str, reason: str, action: str) -> dict:

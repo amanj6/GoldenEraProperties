@@ -10,8 +10,10 @@ In plain words:
 * A permit is offered again only for the same project and developer, inside its dates. A new flyer, price or
   offer needs a person's confirmation that the permit covers it. Nothing is ever attached by itself.
 * These rules are cautious policies of this app. Which of them the law requires is still an open question to DLD.
-* The app does not verify a permit with Dubai Land Department and does not judge its terms: a person compares the
-  permit document and scans the code with a phone.
+* The permit's QR code is the only permit file a person adds (owner's decision, 25 Dec 2026). When a permit is saved, a
+  person confirms its details once; the app then checks the code on every finished picture itself. A document saved with
+  an older permit is kept and can still be opened, but nothing depends on it.
+* The app does not verify a permit with Dubai Land Department and does not judge its terms: that confirmation does.
 * Sample permits exist only in a demonstration data folder, are stamped on the picture and can never be approved.
 """
 from __future__ import annotations
@@ -28,11 +30,12 @@ NEEDED = "This advert needs our own advert permit. Add its QR code, or say why n
 AGAIN = "The flyer or the deal’s details changed after the permit was confirmed. Confirm the permit for this advert again."
 OTHER = "The permit is for another project or developer. Choose or add the permit for this one."
 GONE = "This permit is no longer used. Choose or add another one."
-FILES = "The permit’s QR code or document is missing or was changed on this computer. Add the permit again."
+FILES = "The permit’s QR code is missing or was changed on this computer. Add the permit again."
+LETTER = "The written confirmation is missing or was changed on this computer. Settle the permit again."
 PROMOTION = "This advert shows a promotion, but its permit was saved without one. Add the permit that covers the promotion."
 DESIGN = "This design cannot show our advert permit. Start again with the developer’s flyer."
 STRAY = "This design has a permit strip that does not belong to a checked developer deal. Start again with the developer’s flyer."
-OLD = "This permit was saved before the app asked what it covers. Add it again; it takes the same two files."
+OLD = "This permit was saved before the app asked what it covers. Add it again with its QR code."
 GAPS = "This permit was saved without everything our advert must show. Add it again with every detail."
 UNKNOWN = "Adverts made from a developer’s flyer need our own advert permit. Open this post, type the project and developer, then add the permit."
 NOW_OFF = " The permit screens are switched off on this computer; ask the family member who looks after the app."
@@ -98,7 +101,12 @@ def _files(asset_id: str) -> dict[str, str | None]:
 
 
 def _files_ok(want: dict | None) -> bool:
-    return bool(want) and all(None not in v.values() and _files(i) == v for i, v in want.items())
+    return bool(want) and all(v and None not in v.values() and _files(i) == v for i, v in want.items())
+
+
+def _code_file(m: dict) -> dict:
+    """The one file a permit needs. An older permit also has its document on record; that one is never asked for."""
+    return {m["qr_asset"]: m["files"].get(m["qr_asset"])}
 
 
 def add_code(data: bytes) -> dict:
@@ -160,16 +168,13 @@ def add(d: dict, body: dict) -> dict:
     if not (d.get("project") and d.get("developer")):
         raise PermitError("Add the project and developer names to the deal first.")
     qr = _asset(body.get("qr_asset"), "permit_qr", "Add the permit’s QR code.")
-    doc = _asset(body.get("doc_asset"), "permit_document", "Add a picture of the permit document.")
     if body.get("ours") is not True:
         raise PermitError("Confirm that this permit was issued to Golden Era Properties. A developer’s own permit is not enough.")
     meta = qr["meta"]
     if bool(meta.get("sample")) != demo():
         raise PermitError(SAMPLE)
     if body.get("compared") is not True:
-        raise PermitError("Compare the document, the number and the page that the QR code opens, then confirm that they belong together.")
-    if {(_files(doc["id"]))["kept"]} & {d.get("sha256"), _files(qr["id"])["kept"]}:
-        raise PermitError("That is the flyer or the QR code, not the permit document. Add a picture of the document itself.")
+        raise PermitError("Open the QR code once, then confirm that these details are the ones of this permit.")
     row = {"number": _code(body.get("number"), "permit number"), "project": d["project"], "developer": d["developer"],
            "starts": _date(body.get("starts"), "start date"), "ends": _date(body.get("ends"), "end date"),
            "promotion": _yes_no(body.get("promotion"), "Say whether the permit is for a promotion, such as a discount."),
@@ -179,7 +184,7 @@ def add(d: dict, body: dict) -> dict:
     if row["ends"] < _today():
         raise PermitError(f"This permit ended on {day(row['ends'])}, so it cannot be used.")
     if meta.get("numbers") and permit_qr.digest(re.sub(r"\D", "", row["number"])) not in meta["numbers"] and body.get("number_checked") is not True:
-        raise PermitError("The number you typed is not the number in the QR code’s address. Check the permit number, or confirm that both belong to this permit.")
+        raise PermitError("The number you typed is not in the QR code’s address. That can be normal: check the permit number once more, then confirm it.")
     answers = {"scope": body.get("scope"), "places": [], "extra": {}}
     if answers["scope"] not in ("project", "unit"):
         raise PermitError("Say whether the permit covers the whole project or one unit. Not sure? Finish later.")
@@ -201,7 +206,7 @@ def add(d: dict, body: dict) -> dict:
     for old in db.query("SELECT * FROM permits WHERE withdrawn_at IS NULL AND ends >= ?", (_today(),)):
         if old["answers"].get("scope") and (_same(old["number"], row["number"]) or old["payload_sha256"] == meta["payload_sha256"]):
             raise PermitError(f"This permit is already saved for {old['project']} by {old['developer']}. If that one is wrong, stop using it first.")
-    row |= {"id": db.new_id(), "qr_asset": qr["id"], "doc_asset": doc["id"], "files": {i: _files(i) for i in (qr["id"], doc["id"])},
+    row |= {"id": db.new_id(), "qr_asset": qr["id"], "doc_asset": "", "files": {qr["id"]: _files(qr["id"])},
             "payload_sha256": meta["payload_sha256"], "site": meta["site"], "side": meta["side"], "modules": meta["modules"],
             "sample": int(demo()), "covers": [], "answers": answers, "created_at": db.now_iso()}
     db.insert("permits", row)
@@ -322,10 +327,20 @@ def suggestions(d: dict, words: str) -> list[dict]:
     """Saved permits for the same project and developer that can be used today. The person chooses."""
     key, out = cover_key(d, words), []
     for m in db.query("SELECT * FROM permits ORDER BY ends DESC"):
-        if not refusal(m, d, words) and not conflict(m, d, words, same_place=True) and bool(m["sample"]) == demo() and _files_ok(m["files"]):
+        if not refusal(m, d, words) and not conflict(m, d, words, same_place=True) and bool(m["sample"]) == demo() and _files_ok(_code_file(m)):
             where = _elsewhere(m, d, words)
             out.append(public(m) | {"known": key in m["covers"] and not where, "extra": (m["answers"].get("extra") or {}).get(key), "ask_place": where[1] if where else None})
     return out
+
+
+def known(d: dict) -> dict:
+    """What the app already knows for a new permit of this project, to look over and correct: the place, and the project's
+    own numbers from an earlier permit. Never a permit number or a date: those belong to one permit only."""
+    out = {"location": (d.get("facts") or {}).get("location")}
+    for m in db.query("SELECT * FROM permits WHERE withdrawn_at IS NULL AND sample=? ORDER BY created_at, rowid", (int(demo()),)):
+        if _same(m["project"], d.get("project")) and _same(m["developer"], d.get("developer")):
+            out |= {k: m[k] for k in ("location", "project_no", "escrow_no") if m[k]}
+    return {k: v for k, v in out.items() if v}
 
 
 def public(m: dict) -> dict:
@@ -351,7 +366,7 @@ def decide_qr(d: dict, body: dict, words: str) -> dict:
         raise PermitError(why[1])
     if bool(m["sample"]) != demo():
         raise PermitError(SAMPLE)
-    if not _files_ok(m["files"]):
+    if not _files_ok(_code_file(m)):
         raise PermitError(FILES)
     key, kept = cover_key(d, words), dict(m["answers"])
     known = key in m["covers"]
@@ -364,7 +379,7 @@ def decide_qr(d: dict, body: dict, words: str) -> dict:
         if _elsewhere(m | {"answers": kept}, d, words):
             raise PermitError("The advert names more than one place. Use only the project’s location.")
     if not known and body.get("covers") is not True:
-        raise PermitError("Compare the permit document with this advert, then confirm that it covers it.")
+        raise PermitError("Check this permit against this advert, then confirm that it covers it.")
     for other in db.query("SELECT id, answers FROM permits WHERE id<>?", (m["id"],)):          # the latest answer about these words counts
         if key in (other["answers"].get("extra") or {}):
             db.update("permits", "id", other["id"], {"answers": other["answers"] | {"extra": {k: v for k, v in other["answers"]["extra"].items() if k != key}}})
@@ -472,9 +487,9 @@ def hold(p: dict, d: dict | None, words: str, ended_ok: bool = False) -> tuple[s
         why = conflict(m, d, words)
         if why:
             return why
-        files, sample = m["files"], m["sample"]
+        files, sample, gone = _code_file(m), m["sample"], FILES
     elif rec.get("choice") == "exempt":
-        files, sample = rec["files"], rec.get("sample")
+        files, sample, gone = rec["files"], rec.get("sample"), LETTER
         if rec.get("ends") and rec["ends"] < _today() and not ended_ok:
             return "permit_ended", f"The written confirmation ended on {day(rec['ends'])}. Settle the permit again before using this advert."
         if rec.get("off_plan"):
@@ -490,7 +505,7 @@ def hold(p: dict, d: dict | None, words: str, ended_ok: bool = False) -> tuple[s
     if rec.get("for") != cover_key(d, words) or not isinstance(rec.get("extra"), bool) or (promoted(d, words) and not rec["extra"]):
         return "permit", AGAIN
     if p.get("status") == "draft" and not _files_ok(files):
-        return "permit", FILES
+        return "permit", gone
     if comp != composed(comp, d) or not picture_ok(comp.get("picture")) or not creative.design_ok(comp.get("design")):
         return "permit", "The design does not match the deal’s details. Open the deal and save it again."
     return None
